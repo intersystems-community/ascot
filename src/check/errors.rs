@@ -281,10 +281,11 @@ type_error_kinds! {
         suggestions: Suggestions,
         dynamic: DynamicGet,
     },
-    /// The receiver's class is abstract and declares no such member, so the value, always some
-    /// subclass's, may still have it; the nearest declared names follow as suggestions. IRIS
-    /// compiles the call and resolves the member when it runs. Declare the member on the abstract
-    /// class, or type the value as the subclass that has it.
+    /// The value's declared class is abstract, and neither it nor any superclass declares the
+    /// member. The nearest declared names follow as suggestions. When the code runs, the value is
+    /// an instance of some subclass, which may have the member. IRIS compiles the reference and
+    /// raises `<PROPERTY DOES NOT EXIST>` or `<METHOD DOES NOT EXIST>` when that subclass lacks it.
+    /// Declare the member on the abstract class, or declare the value as the subclass that has it.
     ///
     /// ```objectscript compiles
     /// Class Demo.CannotFindMemberOnAbstract Extends %RegisteredObject [ Abstract ]
@@ -390,15 +391,12 @@ type_error_kinds! {
         name: String,
         cls: String,
     },
-    /// A method of the same name as one a superclass declares overrides it and is reached through
-    /// the superclass's signature: a caller holding the superclass passes the formal arguments it
-    /// declares. An override that drops one of them, adds one without a default, or takes one in
-    /// another mode (by value, `ByRef`, `Output`), leaves that caller passing what the override does
-    /// not take, or not passing what it needs. IRIS compiles and runs it all the same, dropping an
-    /// extra argument and leaving a missing one undefined. An added formal argument with a default,
-    /// or an `Output` one, is fine: the superclass's call still fits. `%OnNew` is exempt: `%New`
-    /// alone calls it, with `%New`'s own arguments, so each class declares what it is built with. A
-    /// formal argument or return of another class is A3604.
+    /// The method overrides one a superclass declares, but its formal arguments differ. It drops
+    /// one, adds one without a default, or takes one differently (by value, `ByRef`, `Output`).
+    /// IRIS compiles and runs the override. A caller that knows only the superclass passes the
+    /// arguments the superclass declares. An argument the override does not declare is dropped, and
+    /// one the caller does not pass is undefined. Keep the superclass's formal arguments. A formal
+    /// argument added with a default, or as `Output`, is fine.
     ///
     /// ```objectscript compiles
     /// Class Demo.OverrideSignature Extends %Persistent
@@ -564,10 +562,11 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Label '{label}' is outside this procedure block, which GOTO cannot leave"]
     GotoOutOfBlock { label: String },
-    /// IRIS takes a label inside a `{ }` block as a label of the whole body, which the braces hide;
-    /// ascot reads it where it stands, so its checks of the lines after the label may not match
-    /// what IRIS runs. The routine compiles and runs as IRIS reads it: the warning is about ascot's
-    /// reading, and a label at the top level of the body is read alike by both.
+    /// The label `Next` stands inside the braces of an `If` or similar block in a routine or method
+    /// body. IRIS compiles and runs such code, and any `Goto` or `Do` in the body reaches the
+    /// label. ascot does not follow a label inside braces, so the checks after it may be
+    /// incomplete. Move the label to the top level of the body, or replace the `Goto` with a
+    /// `While` loop.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.LabelInBlock
@@ -585,11 +584,11 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Label '{label}' is inside braces, where ascot does not follow labels, so the checks after it may be incomplete"]
     LabelInBlock { label: String },
-    /// `Label^Routine` or `^Routine` names a routine that isn't open in the workspace, and there is
-    /// no environment (`--iris none`) to look it up in, so the call is checked as untyped. IRIS
-    /// compiles a call into any routine, and raises `<NOROUTINE>` when it runs if the routine
-    /// doesn't exist; open the routine in the workspace, or check against an IRIS instance or its
-    /// declarations.
+    /// `Label^Routine` or `^Routine` names a routine that is not in the workspace. With
+    /// `--iris none` there is no IRIS instance to look it up in, so ascot cannot check the call's
+    /// label or arguments. IRIS compiles the call, and raises `<NOROUTINE>` when it runs if the
+    /// routine does not exist. Open the routine in the workspace, or check against an IRIS instance
+    /// with `--iris`.
     ///
     /// ```objectscript env=none compiles
     /// ROUTINE Demo.UnknownRoutine
@@ -868,9 +867,10 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Variable '{name}' is already declared"]
     RedeclareVariable { name: String },
-    /// A `New` of a variable the same body has already `New`'d. IRIS compiles and runs it; all it
-    /// does is leave the variable undefined until it is set again, its current value gone, which
-    /// `Kill` says outright. Delete the second `New`, or write the `Kill` it stands for.
+    /// A `New` names a variable the same method or routine has already `New`'d. IRIS compiles and
+    /// runs the code. The second `New` discards the variable's current value, as `Kill` does, and
+    /// leaves the variable undefined until it is set again. Delete the second `New`, or write
+    /// `Kill` if the value should go.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.RedundantNew
@@ -910,11 +910,11 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Cannot NEW the private variable '{name}' in a procedure block"]
     NewInProcedureBlock { name: String },
-    /// An entry in the class's `[ ... ]` keyword list is no class keyword as written: misspelled,
-    /// or a member's keyword in the wrong list. IRIS compiles the class without the entry, so what
-    /// it was meant to do silently doesn't happen; worse, its loader (2026.1) drops the header's
-    /// `Extends` clause with it, leaving the class with no superclass. Fix the spelling, or move
-    /// the keyword to the member it belongs to.
+    /// An entry in the class's `[ ... ]` keyword list is not a class keyword as written. It is
+    /// misspelled, or it is a member's keyword in the wrong list. IRIS compiles the class but drops
+    /// the entry, every keyword after it and the `Extends` clause. The class loses its superclass,
+    /// so `%New()` raises `<METHOD DOES NOT EXIST>`. Fix the spelling, or move the keyword to the
+    /// member it belongs to.
     ///
     /// ```objectscript compiles
     /// Class Demo.UnrecognizedClassKeyword Extends %RegisteredObject [ Abstact ] //! A6203
@@ -948,10 +948,10 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "A Caché Direct callback raises <_CALLBACK SYNTAX>: IRIS has no client to call"]
     CacheDirectCallback,
-    /// A form the documentation doesn't give, which IRIS compiles all the same: `list Of` before a
-    /// relationship's class, which it ignores, or an empty entry in `Extends`, `Import` or
-    /// `Include`, which it drops. Write the documented form; what the extra was meant to do
-    /// doesn't happen.
+    /// The code uses a form the IRIS documentation does not give, though IRIS compiles it. Two such
+    /// forms are `list Of` before a relationship's class, and an empty entry in `Extends`, `Import`
+    /// or `Include`. The relationship is what it would be without `list Of`, and the empty entry
+    /// has no effect. Write the documented form.
     ///
     /// ```objectscript compiles
     /// Class Demo.UndocumentedSyntax Extends (, %Persistent) //! A6194
@@ -996,11 +996,11 @@ type_error_kinds! {
         class: String,
         hint: TypeParamHint,
     },
-    /// A type in a method's or query's signature, `a As %String(MAXLEN = 50)` or `As %Integer(MINVAL
-    /// = 0)`, may carry the type's parameters, and this name is none of them. IRIS compiles the
-    /// class: a signature's type parameters are kept as documentation and neither checked nor
-    /// applied, so a misspelling that a property would be refused for (A2357) passes unnoticed.
-    /// Fix the spelling, or drop the parameter.
+    /// A formal argument or return type of a method or class query carries a parameter the type
+    /// class does not declare. The `( ... )` after the type may carry the type class's parameters,
+    /// as in `name As %String(MAXLEN = 50)`. IRIS compiles the class and keeps the parameters but
+    /// neither checks nor applies them, so a misspelling it refuses on a property (A2357) passes
+    /// here. Fix the spelling, or drop the parameter.
     ///
     /// ```objectscript compiles
     /// Class Demo.UnrecognizedSignatureTypeParam Extends %RegisteredObject
@@ -1039,9 +1039,10 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "'{entry}' is not {kind} keyword IRIS accepts"]
     UnrecognizedKeyword { kind: &'static str, entry: String },
-    /// A class parameter's `As` clause takes a compiler meta-type (`STRING`, `INTEGER`,
-    /// `BOOLEAN`, `CLASSNAME`, ...), not a datatype class, and this name is none of them. IRIS
-    /// compiles the parameter all the same; pick the listed name that fits, or drop the clause.
+    /// A class parameter's `As` clause names a type that is not one of IRIS's parameter types, such
+    /// as `STRING`, `INTEGER`, `BOOLEAN` or `CLASSNAME`. The clause takes no class name, so a data
+    /// type class such as `%String` is reported too. IRIS compiles the parameter all the same and
+    /// ignores the type. Use one of the listed types, or leave the clause out.
     ///
     /// ```objectscript compiles
     /// Class Demo.UnrecognizedParameterType Extends %RegisteredObject
@@ -1055,12 +1056,10 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "'{meta_type}' is not a recognized parameter type; available: {available}"]
     UnrecognizedParameterType { meta_type: String, available: Available },
-    /// ObjectScript has no operator precedence: `a + b * c` is `(a + b) * c`. The warning marks an
-    /// expression in which an operator that convention binds loosely is directly followed by one it
-    /// binds tightly (`+` then `*`, `=` then `+`, `&&` then `=`), since that is where left-to-right
-    /// evaluation departs from the conventional reading; `a * b + c` comes out the same either way.
-    /// IRIS compiles and computes the expression as written; add parentheses to say which reading
-    /// is meant.
+    /// In this expression, an operator that usually binds loosely is directly followed by one that
+    /// usually binds tightly. Such pairs include `+` then `*`, `=` then `+` and `&&` then `=`. IRIS
+    /// compiles the expression and computes it strictly left to right, so `a + b * c` is
+    /// `(a + b) * c`. Add parentheses to say which reading is meant.
     ///
     /// ```objectscript compiles
     /// Class Demo.MixedPrecedence
@@ -1077,13 +1076,11 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "ObjectScript evaluates operators strictly left to right, without precedence; this may not compute what you expect"]
     MixedPrecedence,
-    /// A `Set` whose value no path reads before the variable is assigned again, killed or out of
-    /// scope; a formal argument the body never reads is reported the same way, its value being
-    /// the caller's assignment. IRIS compiles and runs the code; the assignment is dead. Delete it,
-    /// or read the variable where it was meant to be read. A `Catch` variable and the control
-    /// variable of a ranged `For` are not reported: the handler often needs nothing from the one,
-    /// and the increment reads the other. A formal argument of a method that overrides one is
-    /// A4269 instead: it cannot go.
+    /// The `Set` assigns a value that nothing reads, because the variable is set again or killed
+    /// before any read, or is never used again. A formal argument the method never reads is
+    /// reported the same way, or as A4269 when the method overrides a superclass's method. IRIS
+    /// compiles and runs the code. Remove the assignment or the formal argument, or read the
+    /// variable where it was meant to be read.
     ///
     /// ```objectscript compiles
     /// Class Demo.UnreadAssignment
@@ -1365,11 +1362,10 @@ type_error_kinds! {
     #[severity = Information]
     #[message = "ascot cannot confirm {what}: the IRIS environment in use carries no SQL names"]
     SqlUnconfirmed { what: String },
-    /// An input host variable of embedded SQL, `:name` anywhere but an `INTO` list, that no path
-    /// assigns before the statement. IRIS compiles and runs the code, and the documentation says
-    /// what it does: an undefined input host variable is read as SQL NULL, so a `WHERE Name =
-    /// :name` matches nothing and a `VALUES (:name)` stores NULL. Assign the variable first, or
-    /// use `NULL` when NULL is meant.
+    /// An embedded SQL statement reads an input host variable, written `:name`, that nothing
+    /// assigns beforehand. IRIS compiles the code and runs the statement with NULL for the
+    /// variable. A `WHERE Name = :name` then matches no row (`SQLCODE 100`), and a `VALUES (:name)`
+    /// stores NULL. Assign the variable first, or write `NULL` where NULL is meant.
     ///
     /// ```objectscript compiles
     /// Class Demo.UndefinedHostVariable
@@ -1407,10 +1403,10 @@ type_error_kinds! {
     #[severity = Information]
     #[message = "{role} '{name}' is never read"]
     UnreadRequired { role: UnreadRole, name: String },
-    /// An `Output` parameter no path of the body assigns. The caller passes a variable to receive a
-    /// value and gets none, so its first read of the variable raises `<UNDEFINED>`; IRIS compiles
-    /// the method all the same, since `Output` only documents intent. Assign the parameter on every
-    /// path, or take it out of the signature.
+    /// The method never assigns this `Output` formal argument. IRIS compiles the method all the
+    /// same, and a caller that passes a variable with `.` to receive a value gets none. The
+    /// variable keeps what it held, and if it was undefined before the call, reading it raises
+    /// `<UNDEFINED>`. Assign the formal argument, or remove it from the method.
     ///
     /// ```objectscript raises=<UNDEFINED> do ##class(Demo.OutputNeverAssigned).Double(5, .result) write result
     /// Class Demo.OutputNeverAssigned
@@ -1559,12 +1555,12 @@ type_error_kinds! {
         source: Ty,
         target: Ty,
     },
-    /// A constant that doesn't match the `PATTERN` of the type it is assigned to, passed as or
-    /// returned as, or declared as a property's `InitialExpression` or a parameter's default:
-    /// `"12"` for a `%String(PATTERN = "3N")`. IRIS holds a property to its pattern
-    /// only when the object is validated or saved, which fails with ERROR #7209, and a method
-    /// argument, a local or a return value never, so the value goes through. Match the pattern, or
-    /// widen it where it is declared.
+    /// A constant is assigned, passed or returned where the declared type has a `PATTERN` it does
+    /// not match, like `"12"` for `%String(PATTERN = "3N")`. The constant may also be a property's
+    /// `InitialExpression` or a formal argument's default value. IRIS checks a property's pattern
+    /// only when the object is validated or saved, and a mismatch then fails with `ERROR #7209`. It
+    /// never checks a formal argument or a return value. Match the pattern, or change it where the
+    /// type is declared.
     ///
     /// ```objectscript
     /// Class Demo.PatternMismatch Extends %RegisteredObject
@@ -1590,11 +1586,11 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "{value} doesn't match the pattern of {what}"]
     PatternMismatch { value: String, what: String },
-    /// `Set` gives a `#Dim`'d variable, or a call gives a typed parameter, a value typed as an
-    /// abstract class where a subclass of it is declared. No instance is of the abstract class
-    /// itself, so the value is some subclass's, which may be the declared one: IRIS compiles and
-    /// runs the code, and it fails only when another subclass's instance arrives. Test `%IsA`
-    /// first where one can.
+    /// A `#Dim`'d variable, property or formal argument declared as a subclass of an abstract class
+    /// is given a value typed as the abstract class. An abstract class has no instances of its own,
+    /// so the value is an instance of some subclass, which may be the declared one. IRIS compiles
+    /// and runs the code, which fails only when the value is another subclass's instance, here on
+    /// reading `Radius` with `<PROPERTY DOES NOT EXIST>`. Check the value with `%IsA` first.
     ///
     /// ```objectscript
     /// Class Demo.DowncastFromAbstract Extends %RegisteredObject [ Abstract ]
@@ -1631,11 +1627,12 @@ type_error_kinds! {
         source: Ty,
         target: Ty,
     },
-    /// A `Quit` or `Return` value typed as an abstract class leaves a method whose declared return
-    /// class is a subclass of it; a variable or a parameter given such a value is A6274, which
-    /// names it. No instance is of the abstract class itself, so the value is some subclass's,
-    /// which may be the declared one: IRIS compiles and runs the code, and the caller fails only
-    /// when another subclass's instance arrives. Test `%IsA` first where one can.
+    /// A method whose return type is a subclass of an abstract class has a `Quit` or `Return` value
+    /// typed as the abstract class. An abstract class has no instances of its own, so the value is
+    /// an instance of some subclass, which may be the declared one. IRIS compiles the method and
+    /// does not check the returned object's class. The caller fails only when the value is another
+    /// subclass's instance and it uses a member that instance lacks (`<PROPERTY DOES NOT EXIST>`).
+    /// Check the value with `%IsA` first.
     ///
     /// ```objectscript
     /// Class Demo.TypeDowncast Extends %RegisteredObject [ Abstract ]
@@ -1663,9 +1660,9 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "{source} is abstract, so this value may not be the {target} it is taken for"]
     TypeDowncast { source: Ty, target: Ty },
-    /// Every path to this statement has already quit, returned or thrown, so it never runs. IRIS
-    /// compiles it all the same. Delete the statement, or move it before the exit that precedes
-    /// it.
+    /// This statement never runs, because every branch before it has already quit, returned or
+    /// thrown. IRIS compiles it all the same. Delete the statement, or move it before the exit that
+    /// precedes it.
     ///
     /// ```objectscript compiles
     /// Class Demo.Unreachable
@@ -1683,9 +1680,9 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Unreachable: every path before this statement has quit, returned or thrown"]
     Unreachable,
-    /// Every value the condition can hold decides it the same way, so one of its branches never
-    /// runs. IRIS compiles and runs the code as written. A loop's own condition is exempt, since
-    /// `While 1 { ... Quit }` is an idiom; for an `If`, remove the test or let the value vary.
+    /// Every value the condition can hold is true, or every one is false, so one branch of the
+    /// `If`, `ElseIf` or postconditional never runs. IRIS compiles and runs the code as written.
+    /// Remove the test, or let the value vary.
     ///
     /// ```objectscript compiles
     /// Class Demo.ConditionAlways
@@ -1772,9 +1769,11 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "MultiDimensional property '{name}' takes a subscript, not empty parentheses"]
     NodeWithoutSubscripts { name: String },
-    /// A function is called with more arguments than its documentation names: `$ZF(-1, command)`
-    /// with a third, `$ZBITSET` or `$VIEW` in mode -7 with a fourth. IRIS compiles and runs the call
-    /// all the same, and the documentation gives the extra argument no meaning. Drop it.
+    /// A call passes more arguments than the function is documented to take. The extra is a third
+    /// argument to `$ZF(-1, command)`, or a fourth to `$ZBITSET` or to `$VIEW` in mode `-7`. IRIS
+    /// compiles the call, but `$ZBITSET` with some values of the fourth argument raises
+    /// `<FUNCTION>` when it runs. Drop the extra argument, to which the documentation gives no
+    /// meaning.
     ///
     /// ```objectscript
     /// Class Demo.UndocumentedArgument
@@ -1791,10 +1790,11 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "${function} is documented to take at most {documented} argument(s), but was given {given}; IRIS tolerates the extra"]
     UndocumentedArgument { function: String, documented: usize, given: usize },
-    /// The leading literal arguments make this `$ZUTIL` (`$ZU`) call one that the "Replacements
-    /// for ObjectScript $ZUTIL Functions" list supersedes or deprecates. IRIS compiles and runs it
-    /// all the same; use the replacement the message names. A `$ZU` a macro expands to is not
-    /// reported.
+    /// The call uses a `$ZUTIL` (`$ZU`) function that is on the "Replacements for ObjectScript
+    /// $ZUTIL Functions" list. A class method or special variable supersedes it, or it is
+    /// deprecated with no replacement. IRIS compiles the call, which runs if the IRIS kernel still
+    /// has the function and otherwise raises `<FUNCTION>`. Use the replacement the message names,
+    /// or remove the call when the function has none.
     ///
     /// ```objectscript compiles
     /// Class Demo.LegacyZUtil
@@ -1893,10 +1893,10 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Parameter '{name}' is a constant: it takes no arguments and can't be assigned"]
     ParameterIsConstant { name: String },
-    /// The call leaves out a parameter that has no default and isn't `Output`, so the callee
-    /// finds it undefined, and reading it raises `<UNDEFINED>` unless the callee tests `$Data`
-    /// first. IRIS compiles the call, as it does any call with fewer arguments than parameters.
-    /// Pass the argument, or give the parameter a default.
+    /// The call passes no argument for a formal argument that has no default value and is not
+    /// `Output`. IRIS compiles the call, but the formal argument is undefined in the callee.
+    /// Reading it there raises `<UNDEFINED>` unless the callee tests `$Data` or reads it with
+    /// `$Get` first. Pass the argument, or give the formal argument a default value.
     ///
     /// ```objectscript raises=<UNDEFINED> do ##class(Demo.TooFewArguments).Call()
     /// Class Demo.TooFewArguments
@@ -1981,12 +1981,9 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "$CASE needs a case:value arm or a :default after its target"]
     CaseWithoutArms,
-    /// The `$CASE` has no `:default` arm, and its target can hold a value no arm lists. IRIS
-    /// compiles it and raises `<ILLEGAL VALUE>` when it runs with such a target. The value of a
-    /// `$CASE` is never undefined, so nothing is reported where it is used. Add a trailing
-    /// `:default` arm, unless the `$CASE` is meant to fail outside the listed values. A target
-    /// known to hold only the listed values, such as a `%Boolean` with arms for `0` and `1` or a
-    /// `VALUELIST` datatype with an arm per value, is not reported.
+    /// The `$CASE` has no `:default`, and its target can hold a value that no `case` lists. IRIS
+    /// compiles it and raises `<ILLEGAL VALUE>` when it runs with such a value. Add a `:default` as
+    /// the last pair, unless the `$CASE` is meant to fail outside the listed values.
     ///
     /// ```objectscript raises=<ILLEGAL VALUE> write ##class(Demo.CaseWithoutDefault).Name(4)
     /// Class Demo.CaseWithoutDefault
@@ -2003,10 +2000,9 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "$CASE without a default raises <ILLEGAL VALUE> when no case matches"]
     CaseWithoutDefault,
-    /// No condition of the `$SELECT` is a constant true, so when every condition is false there
-    /// is no value to take: IRIS compiles it and raises `<SELECT>` when it runs. The value of a
-    /// `$SELECT` is never undefined, so nothing is reported where it is used. End the `$SELECT`
-    /// with a `1:value` pair, unless it is meant to fail outside its conditions.
+    /// This `$SELECT` has no condition that is a constant true, so it has no value when every
+    /// condition is false. IRIS compiles the `$SELECT` and raises `<SELECT>` when it runs and no
+    /// condition holds. End the `$SELECT` with a `1:value` pair, unless that failure is intended.
     ///
     /// ```objectscript raises=<SELECT> write ##class(Demo.SelectWithoutDefault).Sign(0)
     /// Class Demo.SelectWithoutDefault
@@ -2110,10 +2106,11 @@ type_error_kinds! {
         action: String,
         reason: &'static str,
     },
-    /// `$ZSTRIP`'s action and `$FNUMBER`'s format are strings with a grammar of their own, and
-    /// this one is a bare number, which IRIS turns into its string form when the call runs. No
-    /// number spells a valid action or format, so A3286 or A7895 comes with this and IRIS raises
-    /// `<FUNCTION>`; write the action or format as a quoted string.
+    /// The action of `$ZSTRIP` or the format of `$FNUMBER` is a number here, such as `2`. IRIS
+    /// compiles the call and converts the number to the string `"2"` when it runs. No number is a
+    /// valid action or format, so IRIS raises `<FUNCTION>`. Write the action or format as a quoted
+    /// string. `$FNUMBER` takes the number of decimal places as its third argument,
+    /// `$FNUMBER(value, "", 2)`.
     ///
     /// ```objectscript raises=<FUNCTION> do ##class(Demo.NumberImplicitlyConvertedToString).Amount(1234.5)
     /// Class Demo.NumberImplicitlyConvertedToString
@@ -2514,9 +2511,10 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Returns nothing where '{wanted}' is declared"]
     ReturnNothingForX { wanted: Ty },
-    /// The method declares no return type, and this `Quit` or `Return` carries a value: a caller
-    /// that asks for one gets it, but nothing in the signature says so. IRIS compiles and runs
-    /// it. Declare the type with `As`, or drop the value.
+    /// This `Quit` or `Return` carries a value in a method that declares no return type. In a
+    /// label, the same is reported when an earlier `Quit` carries no value and this one does. IRIS
+    /// compiles and runs the code, and a call that takes the value gets it. Declare the return type
+    /// with `As`, or drop the value. In a label, give every `Quit` a value or none.
     ///
     /// ```objectscript compiles
     /// Class Demo.ReturnXForNothing
@@ -2560,13 +2558,11 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Quit inside a loop or Try block takes no value; this one carries {actual}"]
     QuitXInControl { actual: Ty },
-    /// The argument and the parameter disagree on by-reference passing: a plain argument where
-    /// the parameter is `Output`, so the callee's result never reaches the caller, or a dotted one
-    /// where the parameter is neither `ByRef` nor `Output`, so the callee's assignments do without
-    /// the signature saying so. Only the caller's `.` passes by reference; `ByRef` and `Output`
-    /// just declare the intent, so IRIS compiles and runs either way. Add or drop the `.`, or
-    /// correct the declaration. A plain variable where `ByRef` is declared is A6204, an
-    /// Information, since it is as often meant as not.
+    /// This call passes an argument without a `.` to an `Output` formal argument, or with a `.` to
+    /// one that is neither `ByRef` nor `Output`. Only the `.` in the call passes by reference,
+    /// whatever `ByRef`, `Output` or a label's `&` declares. IRIS compiles and runs either call.
+    /// Add or drop the `.`, or declare the formal argument to match. A plain variable passed to a
+    /// `ByRef` formal argument is A6204 instead.
     ///
     /// ```objectscript compiles
     /// Class Demo.MismatchArgumentAndArgumentMode
@@ -2623,10 +2619,11 @@ type_error_kinds! {
     #[severity = Information]
     #[message = "'{name}' is a ByRef formal argument and gets a copy of the argument: an assignment the callee makes to it stays there, which may be intended"]
     ByValueToByRef { name: String },
-    /// The variable has a value on some of the paths that reach this use and none on the others:
-    /// an assignment under a condition, or a `Kill` on one branch. IRIS compiles the code and raises
-    /// `<UNDEFINED>` when it runs along a path without the value. Assign it on every path, or read
-    /// it through `$Get`.
+    /// The variable has a value on some branches that reach this use and none on others. This
+    /// happens when it is assigned under a condition or killed on one branch. A `$Data`, `$Order`
+    /// or `$ListNext` call that found nothing to fetch also leaves its value argument undefined.
+    /// IRIS compiles the code and raises `<UNDEFINED>` when a branch without the value runs. Assign
+    /// the variable on every branch, or read it through `$Get`.
     ///
     /// ```objectscript raises=<UNDEFINED> do ##class(Demo.MaybeUndefined).Label(1)
     /// Class Demo.MaybeUndefined
@@ -2667,11 +2664,10 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "This value is undefined{expr}"]
     Undefined { expr: Detail },
-    /// `..Member` or `$this` in a routine, which has no class to resolve the member against, so the
-    /// value is taken as `Any`. IRIS compiles it and binds `$this` when it runs, to the object of a
-    /// method that called the routine, if one did; with no current object, `..Member` raises `<NO
-    /// CURRENT OBJECT>`. Called only from methods, the code works; passing the object in as an
-    /// argument makes the dependency explicit and lets ascot check the member.
+    /// `..Member`, `$this` or `##this` appears in a routine, which belongs to no class. IRIS
+    /// compiles the routine, and at run time `$this` is the current object of the method that
+    /// called it, if a method did. With no current object, `..Member` raises `<NO CURRENT OBJECT>`.
+    /// Pass the object in as an argument instead, which lets ascot check the member.
     ///
     /// ```objectscript raises=<NO CURRENT OBJECT> do Main^Demo.NotInClass
     /// ROUTINE Demo.NotInClass
@@ -2726,10 +2722,11 @@ type_error_kinds! {
     #[severity = Information]
     #[message = "Type checking not implemented for '{what}'"]
     Unimplemented { what: String },
-    /// A `#define` in one method's body is used from another method. IRIS compiles a class's
-    /// methods in name order into one routine and keeps a body's definitions for the rest of it,
-    /// so the macro reaches the methods after it alphabetically and no other, and renaming either
-    /// method changes what compiles. Define it in an include file the class `Include`s.
+    /// A method uses a macro that another method's body `#define`s. IRIS compiles a class's methods
+    /// into one routine in name order, and a `#define` holds for the rest of the routine. In a
+    /// method that sorts before the defining one, the macro is undefined, and IRIS refuses to
+    /// compile the line (`MPP5610: Referenced macro not defined`). Renaming either method can
+    /// reverse that order. Define the macro in an include file the class `Include`s.
     ///
     /// ```objectscript compiles
     /// Class Demo.MacroFromMethodBody
@@ -2851,10 +2848,9 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Method '{name}' has the name of a label in include file '{include}', which IRIS refuses (<LABELREDEF>)"]
     MethodNamedLikeIncludedLabel { name: String, include: String },
-    /// Another open document declares a class of this name, so the workspace holds two definitions
-    /// and whichever claimed the name last answers for it wherever the class is looked up. IRIS
-    /// keeps one definition per class name, so loading both makes the second overwrite the first.
-    /// Keep one file, or rename one class.
+    /// Another open file declares a class of this name, so the workspace holds two definitions.
+    /// IRIS stores one definition per class name, so loading both files makes the second overwrite
+    /// the first. Keep one file, or rename one class.
     #[code = "A3717"]
     #[severity = Warning]
     #[message = "Class '{name}' is also declared in {other_uri}"]
@@ -2921,10 +2917,11 @@ type_error_kinds! {
         scope: SyntaxScope,
         detail: SyntaxErrorText,
     },
-    /// The body of a label, or a routine's main body, runs off its end without a `Quit` or
-    /// `Return`, and no label follows for it to fall into: it is the last, or a procedure block
-    /// comes next. IRIS compiles it and quits there implicitly, so the code runs; an explicit `Quit`
-    /// says the body ends on purpose.
+    /// The body of a label, or a routine's main body, ends without a `Quit` or `Return`, and no
+    /// label follows for it to fall into. A label's body is reported when the label is the last one
+    /// or a procedure block comes next. A main body is reported only when a procedure block comes
+    /// next. IRIS compiles the body and quits at its end implicitly, so the code runs. End the body
+    /// with an explicit `Quit` to show that it ends on purpose.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.MissingQuit
@@ -2974,10 +2971,10 @@ type_error_kinds! {
         context: &'static str,
         iris: &'static str,
     },
-    /// `ZQUIT` takes an integer of 1 or more; a literal below 1, such as `0`, a negative or a
-    /// non-number, acts as a bare `ZQUIT` and clears the whole stack, and a fraction is truncated,
-    /// so `1.5` is `1`. IRIS compiles it. Write the integer meant, or a bare `ZQUIT` if clearing
-    /// the stack is what is meant.
+    /// The argument of `ZQUIT` is a literal below 1, such as `0` or a negative, or a non-number.
+    /// `ZQUIT n` removes `n` stack levels, and `n` must be an integer of 1 or more. IRIS compiles
+    /// the command, but such an argument acts as a bare `ZQUIT` and clears the whole stack. Write
+    /// the integer meant, or a bare `ZQUIT` to clear the stack on purpose.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.ZQuitArgument
@@ -2999,10 +2996,12 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "ZQUIT takes an integer of 1 or more; {value} acts as a bare ZQUIT and clears the whole stack"]
     ZQuitArgument { value: String },
-    /// An error raised on purpose (`ZTrap`, `Throw` outside a `Try`, a non-empty `$ECODE`) inside
-    /// the handler the trap still names, or a `$ETRAP` command that raises one. IRIS compiles it,
-    /// and the error enters the same handler again, and so on without end. Clearing the trap first
-    /// (`Set $ZTrap = ""`) lets the error go up to the caller.
+    /// An error is raised on purpose inside the handler the trap still names, or inside the
+    /// `$ETRAP` code itself. It comes from `ZTrap`, a `Throw` outside a `Try`, or `$ECODE` set to a
+    /// non-empty value. IRIS compiles it. With `$ZTRAP`, the new error re-enters the handler, and
+    /// so on without end. With `$ETRAP`, it goes up to the caller, and each frame on the way that
+    /// holds the same `$ETRAP` runs the handler once more. Clear `$ZTRAP` first (`Set $ZTrap = ""`)
+    /// so the error goes to the caller.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.TrapReenters
