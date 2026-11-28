@@ -1,6 +1,5 @@
-//! The desugaring into the core level of the SQL grammar: a node a rule synthesizes stands at the source
-//! of the node it replaces. The statements each level accepts, the core text each rule gives and that
-//! text's being a fixed point of the desugaring are corpus documents under ByFeature/SQL.
+//! The desugaring into the core form of the SQL grammar: a node a rule synthesizes stands at the source
+//! of the node it replaces, and a leaf keeps its own.
 
 use tygr::{Parse, Ranged};
 use tygr_objectscript::sql::desugar::{Desugar, Sugar};
