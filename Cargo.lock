@@ -1594,9 +1594,9 @@ dependencies = [
 
 [[package]]
 name = "tygr"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e30f33a49d5075fc7bd5e0efa91db51c60547e82786257de162cdef53d61b66a"
+checksum = "70cbeb851e322a1417b7adf90bb746f04633eadfcea20789352b6d30a6a3059c"
 dependencies = [
  "either",
  "tygr-derive",
@@ -1604,13 +1604,13 @@ dependencies = [
 
 [[package]]
 name = "tygr-derive"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b11526c17c636ae9c3756e6cabe88b7c710e0818d53cefa55771690dff93c69d"
+checksum = "50e8e7a4edaa3885b2263a34edd2714f1efd6828e0d92fb13ad947e11ffe1784"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.5",
 ]
 
 [[package]]

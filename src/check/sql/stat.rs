@@ -1,5 +1,6 @@
 use either::Either;
 use tygr::{Grammar, Print};
+use tygr_objectscript::sql::desugar::Sugar;
 use tygr_objectscript::sql::*;
 
 use super::{SqlProcedureUse, Walk, Walker, name_of};
@@ -379,7 +380,10 @@ impl Walk for ReturnValueCore {
     }
 }
 
-impl<Body: Walk + Grammar> Walk for CodeSpecificationCore<Body> {
+impl<Body: Grammar + Sugar> Walk for CodeSpecificationCore<Body>
+where
+    Body::Core: Walk,
+{
     fn walk(&self, w: &mut Walker) {
         self.params.walk(w);
         self.body.1.walk(w)

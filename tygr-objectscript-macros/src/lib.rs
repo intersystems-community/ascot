@@ -1,30 +1,19 @@
-//! `#[levels]` on the inline module of the SQL grammar emits it twice: `full`, every spelling IRIS
-//! accepts, and `core`, the same minus its syntactic sugar, with an impl of `Desugar` per unmarked
-//! struct and enum and per literal, a keyword's core copy being its declared, upper-case spelling
-//! and a `Spellings!(A, …)` or `Kw!("A", …)` type's its canonical `A`; fns, traits, macros, impls of
-//! `Desugar` and `#[sugar]` items go to `full` alone.
+//! The derives of the SQL grammar's two levels. `#[derive(Sugar)]` writes a type's core form beside it,
+//! `NameCore`: the same type without the fields and variants marked `#[sugar]`, each kept field's type
+//! `<Type as Sugar>::Core`. `#[derive(Desugar)]` writes the map from the type to that core, field by
+//! field. A type whose conversion is written by hand, or an enum with a variant nothing of its own type
+//! stands for, derives `Sugar` alone.
 #![forbid(unsafe_code)]
-
-use std::collections::BTreeSet;
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
-use quote::{ToTokens, format_ident, quote};
+use quote::{format_ident, quote};
 use syn::punctuated::Punctuated;
-use syn::visit::Visit;
-use syn::visit_mut::VisitMut;
 use syn::{
-    Attribute, Error, Field, Fields, Generics, Ident, Index, Item, ItemEnum, ItemImpl, ItemMod,
-    ItemStruct, LitStr, Macro, Meta, Path, Token, Type, TypeMacro, Variant, WherePredicate,
-    parse_quote,
+    Attribute, Data, DeriveInput, Error, Fields, Generics, Ident, LitStr, Meta, Path, Token,
+    Variant, parse_macro_input, parse_quote,
 };
 
-/// `#[sugar(f)]` on a variant leaves it out of the core, `f` taking the variant's fields by value to the
-/// enclosing core type; with `#[sugar]` fields inside, the core keeps the variant without them and `f`
-/// takes those fields and the converted variant. `#[sugar]` alone on a variant leaves it out of the core
-/// and names no conversion: nothing of the enum's type stands for it, so the enum gets no `Desugar` and
-/// the type above it that can say what the variant becomes converts by hand. `#[sugar]` on a field drops
-/// it; on a struct or enum, both levels keep it and the author writes the conversion.
 /// `Kw!("READ ONLY", "READONLY")`: a keyword, its words a blank apart and none the start of a longer
 /// word, in its canonical spelling or others, a phrase one `Phrase` and the spellings one `Spellings`.
 #[proc_macro]
@@ -67,155 +56,128 @@ fn keyword(spelling: &LitStr) -> TokenStream2 {
     }
 }
 
-#[proc_macro_attribute]
-pub fn levels(_: TokenStream, item: TokenStream) -> TokenStream {
-    let module = syn::parse_macro_input!(item as ItemMod);
-    expand(module)
+/// `None`: unmarked; `Some(None)`: `#[sugar]`; `Some(Some(f))`: `#[sugar(f)]`.
+fn mark(attrs: &[Attribute]) -> syn::Result<Option<Option<Path>>> {
+    let Some(attr) = attrs.iter().find(|attr| attr.path().is_ident("sugar")) else {
+        return Ok(None);
+    };
+    match &attr.meta {
+        Meta::Path(_) => Ok(Some(None)),
+        Meta::List(list) => Ok(Some(Some(list.parse_args()?))),
+        Meta::NameValue(meta) => Err(Error::new_spanned(meta, "`#[sugar]` or `#[sugar(f)]`")),
+    }
+}
+
+/// Whether the core keeps each field: every one but those marked `#[sugar]`.
+fn kept(fields: &Fields) -> syn::Result<Vec<bool>> {
+    (fields.iter())
+        .map(|field| match mark(&field.attrs)? {
+            None => Ok(true),
+            Some(None) => Ok(false),
+            Some(Some(f)) => Err(Error::new_spanned(f, "`#[sugar(f)]` goes on a variant")),
+        })
+        .collect()
+}
+
+/// Whether the core keeps the variant: unmarked, or converted by a hook over its dropped fields.
+fn variant_kept(variant: &Variant) -> syn::Result<bool> {
+    Ok(match mark(&variant.attrs)? {
+        None => true,
+        Some(None) => false,
+        Some(Some(_)) => kept(&variant.fields)?.contains(&false),
+    })
+}
+
+/// The generics with `bound` asked of each type parameter beside what the type asks.
+fn bounded(generics: &Generics, bound: TokenStream2) -> Generics {
+    let mut out = generics.clone();
+    for param in out.type_params_mut() {
+        param.bounds.push(parse_quote!(#bound));
+    }
+    out
+}
+
+fn tygr_attrs(attrs: &[Attribute]) -> impl Iterator<Item = &Attribute> {
+    attrs.iter().filter(|attr| attr.path().is_ident("tygr"))
+}
+
+/// The kept fields, each type its core.
+fn core_fields(fields: &Fields) -> syn::Result<TokenStream2> {
+    let keep = kept(fields)?;
+    let each = fields
+        .iter()
+        .zip(&keep)
+        .filter(|(_, keep)| **keep)
+        .map(|(field, _)| {
+            let (vis, ty, tygr) = (&field.vis, &field.ty, tygr_attrs(&field.attrs));
+            let ty = quote!(<#ty as crate::sql::desugar::Sugar>::Core);
+            match &field.ident {
+                Some(name) => quote!(#(#tygr)* #vis #name: #ty),
+                None => quote!(#(#tygr)* #vis #ty),
+            }
+        });
+    Ok(match fields {
+        Fields::Named(_) => quote!({ #(#each,)* }),
+        Fields::Unnamed(_) => quote!(( #(#each,)* )),
+        Fields::Unit => quote!(),
+    })
+}
+
+/// The core form of a type, `NameCore`, and `impl Sugar { type Core = NameCore }`; the core's rule in the
+/// grammar keeps the type's name.
+#[proc_macro_derive(Sugar, attributes(sugar))]
+pub fn derive_sugar(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    sugar(&input)
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }
 
-fn expand(module: ItemMod) -> syn::Result<TokenStream2> {
-    let Some((_, items)) = module.content else {
-        let message = "`#[levels]` goes on an inline module, `mod name { … }`";
-        return Err(Error::new(module.mod_token.span, message));
-    };
-    let mut out = Output::default();
-    for item in items {
-        out.item(item)?;
-    }
-    let vis = &module.vis;
-    let Output {
-        full, core, impls, ..
-    } = out;
-    let names = core.names.iter();
-    let core_names = core.names.iter().map(|name| format_ident!("{name}Core"));
-    let (full, core) = (full.items, &core.items);
-    Ok(quote! {
-        #vis mod full {
-            use super::core;
-            use super::desugar::*;
-            #(#full)* #(#impls)*
+fn sugar(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let (vis, name) = (&input.vis, &input.ident);
+    let core = format_ident!("{name}Core");
+    let rule = name.to_string();
+    let tygr = tygr_attrs(&input.attrs);
+    let generics = bounded(&input.generics, quote!(crate::sql::desugar::Sugar));
+    let (params, where_clause) = (&generics.params, &generics.where_clause);
+    let item = match &input.data {
+        Data::Struct(data) => {
+            let fields = core_fields(&data.fields)?;
+            match &data.fields {
+                Fields::Named(_) => quote!(#vis struct #core<#params> #where_clause #fields),
+                _ => quote!(#vis struct #core<#params> #fields #where_clause;),
+            }
         }
-        #vis mod core { #(#core)* }
-        #vis use self::core::{#(#names as #core_names),*};
+        Data::Enum(data) => {
+            let mut variants = Vec::new();
+            for variant in &data.variants {
+                if variant_kept(variant)? {
+                    let (ident, tygr) = (&variant.ident, tygr_attrs(&variant.attrs));
+                    let fields = core_fields(&variant.fields)?;
+                    variants.push(quote!(#(#tygr)* #ident #fields));
+                }
+            }
+            quote!(#vis enum #core<#params> #where_clause { #(#variants,)* })
+        }
+        Data::Union(_) => return Err(Error::new_spanned(name, "a struct or an enum")),
+    };
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    Ok(quote! {
+        #[derive(::tygr::Grammar)]
+        #[tygr(name = #rule)]
+        #(#tygr)*
+        #item
+        impl #impl_generics crate::sql::desugar::Sugar for #name #ty_generics #where_clause {
+            type Core = #core #ty_generics;
+        }
     })
 }
 
-fn desugar() -> TokenStream2 {
-    quote!(crate::sql::desugar::Desugar)
-}
-
-/// `Some(None)` for `#[sugar]`, `Some(Some(f))` for `#[sugar(f)]`.
-fn take_mark(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Option<Path>>> {
-    let Some(i) = attrs.iter().position(|attr| attr.path().is_ident("sugar")) else {
-        return Ok(None);
-    };
-    let attr = attrs.remove(i);
-    match &attr.meta {
-        Meta::Path(_) => Ok(Some(None)),
-        Meta::List(list) => Ok(Some(Some(list.parse_args()?))),
-        _ => Err(Error::new_spanned(
-            attr,
-            "expected `#[sugar]` or `#[sugar(f)]`",
-        )),
-    }
-}
-
-/// `#[sugar]` alone, where no conversion is named.
-fn plain_mark(attrs: &mut Vec<Attribute>) -> syn::Result<bool> {
-    match take_mark(attrs)? {
-        Some(Some(path)) => Err(Error::new_spanned(path, "`#[sugar(f)]` goes on a variant")),
-        mark => Ok(mark.is_some()),
-    }
-}
-
-fn implements(item: &ItemImpl, name: &str) -> bool {
-    (item.trait_.as_ref())
-        .is_some_and(|(_, path, _)| path.segments.last().is_some_and(|s| s.ident == name))
-}
-
-fn spellings(mac: &Macro) -> Option<Punctuated<Type, Token![,]>> {
-    (mac.path.is_ident("Spellings"))
-        .then(|| mac.parse_body_with(Punctuated::parse_terminated).ok())
-        .flatten()
-}
-
-/// `Spellings!(A, …)` in `ty` is `A` and `Kw!("A", …)` is `Kw!("A")`, the canonical spelling, in the core.
-fn canonical(ty: &mut Type) {
-    struct Canonical;
-    impl VisitMut for Canonical {
-        fn visit_type_mut(&mut self, ty: &mut Type) {
-            if let Type::Macro(TypeMacro { mac }) = ty {
-                if let Some(first) = spellings(mac).and_then(|s| s.into_iter().next()) {
-                    *ty = first;
-                } else if let Some(first) =
-                    keyword_spellings(mac).and_then(|s| s.into_iter().next())
-                {
-                    *ty = parse_quote!(Kw!(#first));
-                }
-            }
-            syn::visit_mut::visit_type_mut(self, ty);
-        }
-    }
-    Canonical.visit_type_mut(ty);
-}
-
-/// The spellings of a `Kw!("A", "B", …)` with more than one.
-fn keyword_spellings(mac: &Macro) -> Option<Punctuated<LitStr, Token![,]>> {
-    (mac.path.is_ident("Kw"))
-        .then(|| mac.parse_body_with(Punctuated::parse_terminated).ok())
-        .flatten()
-        .filter(|spellings| spellings.len() > 1)
-}
-
-/// The fields kept in the core, each type in its canonical spelling.
-fn core_fields(fields: &mut Fields, dropped: &[usize]) {
-    let keep = |fields: &mut Punctuated<Field, Token![,]>| {
-        *fields = std::mem::take(fields)
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| !dropped.contains(i))
-            .map(|(_, field)| field)
-            .collect();
-    };
-    match fields {
-        Fields::Named(named) => keep(&mut named.named),
-        Fields::Unnamed(unnamed) => keep(&mut unnamed.unnamed),
-        Fields::Unit => {}
-    }
-    for field in fields.iter_mut() {
-        canonical(&mut field.ty);
-    }
-}
-
-/// `{ f: desugar(value), … }`, `(desugar(value), …)` or nothing over the fields kept, `value` the
-/// full field.
-fn fields_desugar(
-    fields: &Fields,
-    dropped: &[usize],
-    value: impl Fn(usize, &Field) -> TokenStream2,
-) -> TokenStream2 {
-    let desugar = desugar();
-    let kept = (fields.iter().enumerate()).filter(|(i, _)| !dropped.contains(i));
-    let parts = kept.map(|(i, field)| {
-        let value = value(i, field);
-        match &field.ident {
-            Some(name) => quote!(#name: #desugar::desugar(#value)),
-            None => quote!(#desugar::desugar(#value)),
-        }
-    });
-    match fields {
-        Fields::Named(_) => quote!({ #(#parts,)* }),
-        Fields::Unnamed(_) => quote!(( #(#parts,)* )),
-        Fields::Unit => quote!(),
-    }
-}
-
-/// `Self::Name { a, b: _ }` or `Self::Name(__f0, _)`, a `_` for a dropped field, and the names bound.
-fn variant_pattern(variant: &Variant, dropped: &[usize]) -> (TokenStream2, Vec<Ident>) {
-    let name = &variant.ident;
-    let binds: Vec<Ident> = (variant.fields.iter().enumerate())
+/// The pattern binding the kept fields, and the dropped ones when `hook` takes them, those fields'
+/// bindings, and the core's fields converted.
+fn arm_parts(fields: &Fields, hook: bool) -> syn::Result<(TokenStream2, Vec<Ident>, TokenStream2)> {
+    let keep = kept(fields)?;
+    let names: Vec<Ident> = (fields.iter().enumerate())
         .map(|(i, field)| {
             field
                 .ident
@@ -223,329 +185,156 @@ fn variant_pattern(variant: &Variant, dropped: &[usize]) -> (TokenStream2, Vec<I
                 .unwrap_or_else(|| format_ident!("__f{i}"))
         })
         .collect();
-    let fields =
-        binds
-            .iter()
-            .enumerate()
-            .map(|(i, bind)| match (dropped.contains(&i), &variant.fields) {
-                (true, Fields::Named(_)) => quote!(#bind: _),
-                (true, _) => quote!(_),
-                (false, _) => quote!(#bind),
-            });
-    let pattern = match &variant.fields {
-        Fields::Named(_) => quote!(Self::#name { #(#fields),* }),
-        Fields::Unnamed(_) => quote!(Self::#name(#(#fields),*)),
-        Fields::Unit => quote!(Self::#name),
-    };
-    (pattern, binds)
-}
-
-fn plain_arm(enum_name: &Ident, variant: &Variant, dropped: &[usize]) -> TokenStream2 {
-    let name = &variant.ident;
-    let (pattern, binds) = variant_pattern(variant, dropped);
-    let body = fields_desugar(&variant.fields, dropped, |i, _| binds[i].to_token_stream());
-    quote!(#pattern => super::core::#enum_name::#name #body,)
-}
-
-/// `Self::V(a, n, b) => f(n, core::E::V(a, b))`, `n` the dropped field, for a variant the core keeps.
-fn hook_arm(f: &Path, enum_name: &Ident, variant: &Variant, dropped: &[usize]) -> TokenStream2 {
-    let name = &variant.ident;
-    let (pattern, binds) = variant_pattern(variant, &[]);
-    let body = fields_desugar(&variant.fields, dropped, |i, _| binds[i].to_token_stream());
-    let passed = dropped.iter().map(|&i| &binds[i]);
-    quote!(#pattern => #f(#(#passed,)* super::core::#enum_name::#name #body),)
-}
-
-/// `Self::V(a, b) => f(a, b)`.
-fn sugar_arm(f: &Path, variant: &Variant) -> TokenStream2 {
-    let (pattern, binds) = variant_pattern(variant, &[]);
-    quote!(#pattern => #f(#(#binds),*),)
-}
-
-/// `impl Clone` written out, as the derive refuses a generic item with a `Kw!` field.
-fn clone_impl(name: &Ident, generics: &Generics, body: TokenStream2) -> TokenStream2 {
-    let mut generics = generics.clone();
-    for param in generics.type_params_mut() {
-        param.bounds.push(parse_quote!(::core::clone::Clone));
-    }
-    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
-    quote! {
-        impl #impl_generics ::core::clone::Clone for #name #ty_generics #where_clause {
-            fn clone(&self) -> Self { #body }
-        }
-    }
-}
-
-/// `Path { f: f.clone(), … }`, `Path(a.clone(), …)` or `Path`, each field's value by `access`.
-fn clone_fields(
-    path: TokenStream2,
-    fields: &Fields,
-    access: impl Fn(usize, &Field) -> TokenStream2,
-) -> TokenStream2 {
-    let clone = quote!(::core::clone::Clone::clone);
-    let values = fields.iter().enumerate().map(|(i, field)| {
-        let value = access(i, field);
-        match &field.ident {
-            Some(name) => quote!(#name: #clone(#value)),
-            None => quote!(#clone(#value)),
-        }
+    let dropped = (names.iter().zip(&keep))
+        .filter(|(_, keep)| !**keep)
+        .map(|(name, _)| name.clone())
+        .collect();
+    let binds = names.iter().zip(&keep).map(|(name, keep)| match fields {
+        _ if *keep || hook => quote!(#name),
+        Fields::Named(_) => quote!(#name: _),
+        _ => quote!(_),
     });
-    match fields {
-        Fields::Named(_) => quote!(#path { #(#values),* }),
-        Fields::Unnamed(_) => quote!(#path(#(#values),*)),
-        Fields::Unit => path,
-    }
-}
-
-fn clone_struct(item: &ItemStruct) -> TokenStream2 {
-    let body = clone_fields(quote!(Self), &item.fields, |i, field| match &field.ident {
-        Some(name) => quote!(&self.#name),
-        None => {
-            let index = Index::from(i);
-            quote!(&self.#index)
-        }
-    });
-    clone_impl(&item.ident, &item.generics, body)
-}
-
-fn clone_enum(item: &ItemEnum) -> TokenStream2 {
-    let arms = item.variants.iter().map(|variant| {
-        let name = &variant.ident;
-        let binds: Vec<Ident> = (0..variant.fields.len())
-            .map(|i| format_ident!("f{i}"))
-            .collect();
-        let pattern = match &variant.fields {
-            Fields::Named(fields) => {
-                let fields = fields.named.iter().zip(&binds).map(|(field, bind)| {
-                    let name = &field.ident;
-                    quote!(#name: #bind)
-                });
-                quote!(Self::#name { #(#fields),* })
-            }
-            Fields::Unnamed(_) => quote!(Self::#name(#(#binds),*)),
-            Fields::Unit => quote!(Self::#name),
-        };
-        let value = clone_fields(quote!(Self::#name), &variant.fields, |i, _| {
-            binds[i].to_token_stream()
+    let desugar = quote!(crate::sql::desugar::Desugar::desugar);
+    let converted = (names.iter().zip(&keep))
+        .filter(|(_, keep)| **keep)
+        .map(|(name, _)| match fields {
+            Fields::Named(_) => quote!(#name: #desugar(#name)),
+            _ => quote!(#desugar(#name)),
         });
-        quote!(#pattern => #value,)
-    });
-    clone_impl(
-        &item.ident,
-        &item.generics,
-        quote!(match self { #(#arms)* }),
-    )
+    Ok(match fields {
+        Fields::Named(_) => (
+            quote!({ #(#binds,)* }),
+            dropped,
+            quote!({ #(#converted,)* }),
+        ),
+        Fields::Unnamed(_) => (
+            quote!(( #(#binds,)* )),
+            dropped,
+            quote!(( #(#converted,)* )),
+        ),
+        Fields::Unit => (quote!(), dropped, quote!()),
+    })
 }
 
-/// `impl<T: Desugar> Desugar for Name<T>`, `T`'s bounds carried to `T::Core`, converting by `body`.
-fn impl_of(name: &Ident, generics: &Generics, body: TokenStream2) -> TokenStream2 {
-    let desugar = desugar();
-    let mut generics = generics.clone();
-    let (mut core_args, mut carried): (Vec<TokenStream2>, Vec<WherePredicate>) = (vec![], vec![]);
-    for param in generics.type_params_mut() {
-        param.eq_token = None;
-        param.default = None;
-        let (ident, bounds) = (&param.ident, &param.bounds);
-        if !bounds.is_empty() {
-            carried.push(parse_quote!(<#ident as #desugar>::Core: #bounds));
-        }
-        core_args.push(quote!(<#ident as #desugar>::Core));
-        param.bounds.push(parse_quote!(#desugar));
-    }
-    generics.make_where_clause().predicates.extend(carried);
-    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
-    let core_args = (!core_args.is_empty()).then(|| quote!(<#(#core_args),*>));
-    quote! {
-        impl #impl_generics #desugar for #name #ty_generics #where_clause {
-            type Core = super::core::#name #core_args;
-            fn desugar(self) -> Self::Core { #body }
-        }
-    }
+/// The map to the core, field by field. `#[sugar(f)]` on a variant names its conversion: `f` takes the
+/// variant's fields and gives the core type; when the variant has `#[sugar]` fields the core keeps it
+/// without them, and `f` takes those fields and the converted variant.
+#[proc_macro_derive(Desugar, attributes(sugar))]
+pub fn derive_desugar(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    desugar(&input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
 }
 
-#[derive(Default)]
-struct Level {
-    items: Vec<TokenStream2>,
-    /// The types and aliases defined, each renamed `NameCore` beside the core module.
-    names: Vec<Ident>,
-}
-
-#[derive(Default)]
-struct Output {
-    full: Level,
-    core: Level,
-    impls: Vec<TokenStream2>,
-    /// The literals given an impl, as `(has a cased char, text)`.
-    literals: BTreeSet<(bool, String)>,
-}
-
-impl Output {
-    fn item(&mut self, item: Item) -> syn::Result<()> {
-        let mut item = match item {
-            Item::Struct(item) => return self.structure(item),
-            Item::Enum(item) => return self.enumeration(item),
-            item => item,
-        };
-        let full_only = match &item {
-            Item::Fn(_) | Item::Const(_) | Item::Static(_) | Item::Trait(_) | Item::Macro(_) => {
-                true
-            }
-            Item::Impl(item) => implements(item, "Desugar"),
-            _ => false,
-        };
-        let attrs = match &mut item {
-            Item::Type(alias) => {
-                self.literals(&alias.ty);
-                Some(&mut alias.attrs)
-            }
-            Item::Impl(item) => Some(&mut item.attrs),
-            Item::Use(item) => Some(&mut item.attrs),
-            _ => None,
-        };
-        let marked = attrs.map_or(Ok(false), plain_mark)?;
-        self.full.items.push(item.to_token_stream());
-        if let Item::Type(alias) = &mut item {
-            canonical(&mut alias.ty);
+fn desugar(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let name = &input.ident;
+    let core = format_ident!("{name}Core");
+    let body = match &input.data {
+        Data::Struct(data) => {
+            let (pattern, _, converted) = arm_parts(&data.fields, false)?;
+            quote!(let Self #pattern = self; #core #converted)
         }
-        if !marked && !full_only {
-            if let Item::Type(alias) = &item
-                && matches!(alias.vis, syn::Visibility::Public(_))
-            {
-                self.core.names.push(alias.ident.clone());
-            }
-            self.core.items.push(item.to_token_stream());
-        }
-        Ok(())
-    }
-
-    fn structure(&mut self, mut item: ItemStruct) -> syn::Result<()> {
-        let marked = plain_mark(&mut item.attrs)?;
-        let dropped = self.fields(&mut item.fields)?;
-        self.full.items.push(item.to_token_stream());
-        self.full.items.push(clone_struct(&item));
-        let body = fields_desugar(&item.fields, &dropped, |i, field| match &field.ident {
-            Some(name) => quote!(self.#name),
-            None => {
-                let index = Index::from(i);
-                quote!(self.#index)
-            }
-        });
-        core_fields(&mut item.fields, &dropped);
-        self.core.names.push(item.ident.clone());
-        self.core.items.push(item.to_token_stream());
-        self.core.items.push(clone_struct(&item));
-        if !marked {
-            let (name, generics) = (&item.ident, &item.generics);
-            let body = quote!(super::core::#name #body);
-            self.impls.push(impl_of(name, generics, body));
-        }
-        Ok(())
-    }
-
-    fn enumeration(&mut self, mut item: ItemEnum) -> syn::Result<()> {
-        let marked = plain_mark(&mut item.attrs)?;
-        let mut partial = false;
-        let mut core_variants = Punctuated::new();
-        let mut arms = Vec::new();
-        for variant in &mut item.variants {
-            let mark = take_mark(&mut variant.attrs)?;
-            let dropped = self.fields(&mut variant.fields)?;
-            match mark {
-                Some(Some(f)) if !dropped.is_empty() => {
-                    let mut core_variant = variant.clone();
-                    core_fields(&mut core_variant.fields, &dropped);
-                    core_variants.push(core_variant);
-                    arms.push(hook_arm(&f, &item.ident, variant, &dropped));
-                }
-                Some(Some(f)) => arms.push(sugar_arm(&f, variant)),
-                Some(None) => partial = true,
-                None => {
-                    let mut core_variant = variant.clone();
-                    core_fields(&mut core_variant.fields, &dropped);
-                    core_variants.push(core_variant);
-                    arms.push(plain_arm(&item.ident, variant, &dropped));
-                }
-            }
-        }
-        self.full.items.push(item.to_token_stream());
-        self.full.items.push(clone_enum(&item));
-        item.variants = core_variants;
-        self.core.names.push(item.ident.clone());
-        self.core.items.push(item.to_token_stream());
-        self.core.items.push(clone_enum(&item));
-        if marked || partial {
-            return Ok(());
-        }
-        let body = quote!(match self { #(#arms)* });
-        self.impls.push(impl_of(&item.ident, &item.generics, body));
-        Ok(())
-    }
-
-    /// Strips the field marks, returning the indices of the sugar fields.
-    fn fields(&mut self, fields: &mut Fields) -> syn::Result<Vec<usize>> {
-        let mut dropped = Vec::new();
-        for (i, field) in fields.iter_mut().enumerate() {
-            self.literals(&field.ty);
-            if plain_mark(&mut field.attrs)? {
-                dropped.push(i);
-            }
-        }
-        Ok(dropped)
-    }
-
-    /// Gives each literal in `ty` not seen before an identity impl.
-    fn literals(&mut self, ty: &Type) {
-        struct Scan<'a>(&'a mut Output);
-        impl<'ast> Visit<'ast> for Scan<'_> {
-            fn visit_type_macro(&mut self, ty: &'ast TypeMacro) {
-                self.0.literal(&ty.mac);
-            }
-        }
-        Scan(self).visit_type(ty);
-    }
-
-    fn literal(&mut self, mac: &Macro) {
-        if let Some(spellings) = spellings(mac) {
-            for ty in &spellings {
-                self.literals(ty);
-            }
-            return;
-        }
-        let Some(name) = mac.path.segments.last() else {
-            return;
-        };
-        let case_insensitive = match name.ident.to_string().as_str() {
-            "StringEq" => false,
-            "StringEqCI" | "Kw" => true,
-            _ => return,
-        };
-        let Ok(words) = mac.parse_body_with(Punctuated::<LitStr, Token![,]>::parse_terminated)
-        else {
-            return;
-        };
-        for word in words.iter().flat_map(|phrase| {
-            (phrase
-                .value()
-                .split(' ')
-                .map(|word| LitStr::new(word, phrase.span())))
-            .collect::<Vec<_>>()
-        }) {
-            let text = word.value();
-            // `StringEqCI!` of a text without cased chars is the `StringEq!` type.
-            let cased = case_insensitive
-                && text.chars().any(|ch| {
-                    let ch = ch.to_string();
-                    ch.to_lowercase() != ch || ch.to_uppercase() != ch
-                });
-            if self.literals.insert((cased, text)) {
-                let (desugar, path) = (desugar(), &mac.path);
-                self.impls.push(quote! {
-                    impl #desugar for #path!(#word) {
-                        type Core = Self;
-                        fn desugar(self) -> Self { ::core::default::Default::default() }
+        Data::Enum(data) => {
+            let mut arms = Vec::new();
+            for variant in &data.variants {
+                let ident = &variant.ident;
+                let mark = mark(&variant.attrs)?;
+                let hook = matches!(mark, Some(Some(_)));
+                let (pattern, dropped, converted) = arm_parts(&variant.fields, hook)?;
+                arms.push(match mark {
+                    None => quote!(Self::#ident #pattern => #core::#ident #converted),
+                    Some(Some(f)) if !dropped.is_empty() => {
+                        quote!(Self::#ident #pattern => #f(#(#dropped,)* #core::#ident #converted))
+                    }
+                    Some(Some(f)) => {
+                        let names = (variant.fields.iter().enumerate()).map(|(i, field)| {
+                            field.ident.clone().unwrap_or_else(|| format_ident!("__f{i}"))
+                        });
+                        quote!(Self::#ident #pattern => #f(#(#names,)*))
+                    }
+                    Some(None) => {
+                        let message = "nothing of this type stands for a `#[sugar]` variant: derive `Sugar` alone, and convert it in the type above";
+                        return Err(Error::new_spanned(ident, message));
                     }
                 });
             }
+            quote!(match self { #(#arms,)* })
         }
+        Data::Union(_) => return Err(Error::new_spanned(name, "a struct or an enum")),
+    };
+    // What the type asks of a parameter beyond `Grammar`, which a core is by `Sugar`, a conversion may
+    // ask of the parameter's core: a blank's default.
+    let mut generics = bounded(&input.generics, quote!(crate::sql::desugar::Desugar));
+    let carried: Vec<TokenStream2> = (input.generics.type_params())
+        .filter_map(|param| {
+            let bounds: Vec<_> = (param.bounds.iter())
+                .filter(|bound| !quote!(#bound).to_string().ends_with("Grammar"))
+                .collect();
+            let ident = &param.ident;
+            (!bounds.is_empty())
+                .then(|| quote!(<#ident as crate::sql::desugar::Sugar>::Core: #(#bounds)+*))
+        })
+        .collect();
+    let where_clause = generics.make_where_clause();
+    for predicate in carried {
+        where_clause.predicates.push(parse_quote!(#predicate));
     }
+    let (impl_generics, _, where_clause) = generics.split_for_impl();
+    let (_, ty_generics, _) = input.generics.split_for_impl();
+    Ok(quote! {
+        impl #impl_generics crate::sql::desugar::Desugar for #name #ty_generics #where_clause {
+            fn desugar(self) -> <Self as crate::sql::desugar::Sugar>::Core { #body }
+        }
+    })
+}
+
+/// `Clone`, for a generic type with a `Kw!` or `StringEq!` field, on which the built-in derive is refused.
+#[proc_macro_derive(Cloned)]
+pub fn derive_cloned(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    cloned(&input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+fn cloned(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let name = &input.ident;
+    let clone = quote!(::core::clone::Clone::clone);
+    let fields = |path: TokenStream2, fields: &Fields| {
+        let names: Vec<Ident> = (fields.iter().enumerate())
+            .map(|(i, field)| {
+                field
+                    .ident
+                    .clone()
+                    .unwrap_or_else(|| format_ident!("__f{i}"))
+            })
+            .collect();
+        match fields {
+            Fields::Named(_) => {
+                quote!(#path { #(#names,)* } => #path { #(#names: #clone(#names),)* })
+            }
+            Fields::Unnamed(_) => quote!(#path( #(#names,)* ) => #path( #(#clone(#names),)* )),
+            Fields::Unit => quote!(#path => #path),
+        }
+    };
+    let arms: Vec<TokenStream2> = match &input.data {
+        Data::Struct(data) => vec![fields(quote!(Self), &data.fields)],
+        Data::Enum(data) => (data.variants.iter())
+            .map(|variant| {
+                let ident = &variant.ident;
+                fields(quote!(Self::#ident), &variant.fields)
+            })
+            .collect(),
+        Data::Union(_) => return Err(Error::new_spanned(name, "a struct or an enum")),
+    };
+    let generics = bounded(&input.generics, quote!(::core::clone::Clone));
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    Ok(quote! {
+        impl #impl_generics ::core::clone::Clone for #name #ty_generics #where_clause {
+            fn clone(&self) -> Self {
+                match self { #(#arms,)* }
+            }
+        }
+    })
 }

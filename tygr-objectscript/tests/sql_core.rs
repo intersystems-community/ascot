@@ -3,7 +3,7 @@
 //! text's being a fixed point of the desugaring are corpus documents under ByFeature/SQL.
 
 use tygr::{Parse, Ranged};
-use tygr_objectscript::sql::desugar::Desugar;
+use tygr_objectscript::sql::desugar::{Desugar, Sugar};
 use tygr_objectscript::sql::*;
 
 fn core_query(text: &str) -> QuerySpecificationCore {
@@ -18,7 +18,7 @@ fn core_query(text: &str) -> QuerySpecificationCore {
     query.ranged
 }
 
-fn term_of<B: tygr::Grammar + Default>(
+fn term_of<B: tygr::Grammar + Default + Sugar>(
     expr: &ValueExpressionCore<B>,
 ) -> &Ranged<ValueExpressionPrimaryCore> {
     let OperandCore::Plain(_, term) = &expr.first else {

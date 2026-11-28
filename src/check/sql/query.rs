@@ -1,9 +1,13 @@
+use tygr_objectscript::sql::desugar::Sugar;
 use tygr_objectscript::sql::*;
 
 use super::{SqlProcedureUse, Walk, Walker, name_of};
 
 // The CTEs are tables of every query under the `WITH`.
-impl<T: Walk + tygr::Grammar> Walk for WithStatementCore<T> {
+impl<T: tygr::Grammar + Sugar> Walk for WithStatementCore<T>
+where
+    T::Core: Walk,
+{
     fn walk(&self, w: &mut Walker) {
         w.push_frame();
         if let Some((with, _)) = &self.with_clause {
@@ -106,20 +110,20 @@ impl Walk for FromClauseCore {
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for TableReferenceListCore<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for TableReferenceListCore<B> {
     fn walk(&self, w: &mut Walker) {
         self.first.walk(w)
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for TableReferenceCore<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for TableReferenceCore<B> {
     fn walk(&self, w: &mut Walker) {
         let TableReferenceCore::Join(table) = self;
         table.walk(w)
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for JoinedTableCore<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for JoinedTableCore<B> {
     fn walk(&self, w: &mut Walker) {
         self.primary.walk(w);
         for (_, join) in &self.joins {
@@ -142,7 +146,7 @@ impl Walk for JoinCore {
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for TablePrimaryCore<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for TablePrimaryCore<B> {
     fn walk(&self, w: &mut Walker) {
         match self {
             TablePrimaryCore::Plain(_, table) => table.walk(w),

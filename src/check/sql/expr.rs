@@ -1,9 +1,10 @@
 use either::Either;
+use tygr_objectscript::sql::desugar::Sugar;
 use tygr_objectscript::sql::*;
 
 use super::{Walk, Walker};
 
-impl<B: tygr::Grammar + Default> Walk for ValueExpressionCore<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for ValueExpressionCore<B> {
     fn walk(&self, w: &mut Walker) {
         self.first.walk(w);
         for (.., operand) in &self.rest {
@@ -12,7 +13,7 @@ impl<B: tygr::Grammar + Default> Walk for ValueExpressionCore<B> {
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for OperandCore<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for OperandCore<B> {
     fn walk(&self, w: &mut Walker) {
         match self {
             OperandCore::Paren(_, expression) => expression.walk(w),
@@ -47,15 +48,23 @@ impl Walk for ValueExpressionPrimaryCore {
     }
 }
 
-impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar> Walk for RRCore<T1, T2> {
+impl<T1: tygr::Grammar + Sugar, T2: tygr::Grammar + Sugar> Walk for RRCore<T1, T2>
+where
+    T1::Core: Walk,
+    T2::Core: Walk,
+{
     fn walk(&self, w: &mut Walker) {
         self.arg1.walk(w);
         self.arg2.walk(w)
     }
 }
 
-impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar, T3: Walk + tygr::Grammar> Walk
+impl<T1: tygr::Grammar + Sugar, T2: tygr::Grammar + Sugar, T3: tygr::Grammar + Sugar> Walk
     for RRRCore<T1, T2, T3>
+where
+    T1::Core: Walk,
+    T2::Core: Walk,
+    T3::Core: Walk,
 {
     fn walk(&self, w: &mut Walker) {
         self.arg1.walk(w);
@@ -64,7 +73,11 @@ impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar, T3: Walk + tygr::Gramma
     }
 }
 
-impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar> Walk for ROCore<T1, T2> {
+impl<T1: tygr::Grammar + Sugar, T2: tygr::Grammar + Sugar> Walk for ROCore<T1, T2>
+where
+    T1::Core: Walk,
+    T2::Core: Walk,
+{
     fn walk(&self, w: &mut Walker) {
         self.arg1.walk(w);
         if let Some((_, arg2)) = &self.arg2 {
@@ -73,8 +86,12 @@ impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar> Walk for ROCore<T1, T2>
     }
 }
 
-impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar, T3: Walk + tygr::Grammar> Walk
+impl<T1: tygr::Grammar + Sugar, T2: tygr::Grammar + Sugar, T3: tygr::Grammar + Sugar> Walk
     for ROOCore<T1, T2, T3>
+where
+    T1::Core: Walk,
+    T2::Core: Walk,
+    T3::Core: Walk,
 {
     fn walk(&self, w: &mut Walker) {
         self.arg1.walk(w);
@@ -87,8 +104,12 @@ impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar, T3: Walk + tygr::Gramma
     }
 }
 
-impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar, T3: Walk + tygr::Grammar> Walk
+impl<T1: tygr::Grammar + Sugar, T2: tygr::Grammar + Sugar, T3: tygr::Grammar + Sugar> Walk
     for RROCore<T1, T2, T3>
+where
+    T1::Core: Walk,
+    T2::Core: Walk,
+    T3::Core: Walk,
 {
     fn walk(&self, w: &mut Walker) {
         self.arg1.walk(w);
@@ -355,7 +376,10 @@ impl Walk for CaseCore {
     }
 }
 
-impl<T: Walk + tygr::Grammar> Walk for WhenCore<T> {
+impl<T: tygr::Grammar + Sugar> Walk for WhenCore<T>
+where
+    T::Core: Walk,
+{
     fn walk(&self, w: &mut Walker) {
         self.operand.walk(w);
         self.result.walk(w)
@@ -368,7 +392,7 @@ impl Walk for ElseClauseCore {
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for BooleanValueExpressionCore<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for BooleanValueExpressionCore<B> {
     fn walk(&self, w: &mut Walker) {
         self.first.walk(w);
         for OrBooleanTermCore::Or(_, _, and) in &self.rest {
@@ -377,7 +401,7 @@ impl<B: tygr::Grammar + Default> Walk for BooleanValueExpressionCore<B> {
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for BooleanTermCore<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for BooleanTermCore<B> {
     fn walk(&self, w: &mut Walker) {
         self.first.walk(w);
         for AndBooleanFactorCore::And(_, _, cond) in &self.rest {
@@ -386,7 +410,7 @@ impl<B: tygr::Grammar + Default> Walk for BooleanTermCore<B> {
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for BooleanFactorCore<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for BooleanFactorCore<B> {
     fn walk(&self, w: &mut Walker) {
         match self {
             BooleanFactorCore::Paren(_, condition) => condition.walk(w),

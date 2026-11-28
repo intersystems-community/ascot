@@ -11,6 +11,7 @@ use crate::bindings::{ClassInfo, MemberKind, SqlProjection};
 use crate::check::errors::{Arity, SqlProcedureUse, TypeErrorKind};
 use resolve::{Columns, Lookup, ProcInfo};
 use tygr_objectscript::cos::VecSep;
+use tygr_objectscript::sql::desugar::Sugar;
 use tygr_objectscript::sql::*;
 use tygr_objectscript::sql::{
     DottedIdent, Host, HostVariable, Ident, Integer, SQLIdentNonKeyword, Space, Space1, Subscript,
@@ -398,8 +399,8 @@ macro_rules! leaf {
 leaf!(
     Integer,
     VectorDataTypeCore,
-    DoubleQuotableCore<TimestampAddIntervalCore>,
-    DoubleQuotableCore<TimestampDiffIntervalCore>,
+    DoubleQuotableCore<TimestampAddInterval>,
+    DoubleQuotableCore<TimestampDiffInterval>,
     ODBCConvertTypeCore
 );
 
@@ -427,7 +428,10 @@ impl<T: Walk> Walk for Vec1<T> {
     }
 }
 
-impl<T: Walk + tygr::Grammar, B: tygr::Grammar + Default> Walk for NestedCore<T, B> {
+impl<T: tygr::Grammar + Sugar, B: tygr::Grammar + Default + Sugar> Walk for NestedCore<T, B>
+where
+    T::Core: Walk,
+{
     fn walk(&self, w: &mut Walker) {
         let NestedCore::Bare(_, t) = self;
         t.walk(w)
