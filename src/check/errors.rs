@@ -1106,7 +1106,7 @@ type_error_kinds! {
     /// package and the table's name as its own or as its `SqlTableName`, and no class query of
     /// the package is a `SqlView` of that name. IRIS compiles the statement and gives it SQLCODE
     /// -30 when it runs. The schema is the package with dots as underscores, `SQLUser` for `User`,
-    /// and an unqualified table is in `SQLUser`.
+    /// and an unqualified table is in the class's own schema, a routine's in `SQLUser`.
     ///
     /// ```objectscript env=none compiles
     /// Class Demo.SqlTableNotFound
@@ -1274,6 +1274,88 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Too many arguments: '{name}' takes {takes}; the statement fails when it runs"]
     SqlTooManyArguments { name: String, takes: ArgCount },
+    /// An option of `TRUNCATE TABLE` or a hint of `LOAD` written twice, such as `%NOLOCK %NOLOCK`.
+    /// INSERT, UPDATE, DELETE and SELECT accept a repeated option; these two statements do not, and
+    /// IRIS refuses to compile the class (SQLCODE -1).
+    ///
+    /// ```objectscript
+    /// Class Demo.SqlRepeatedOption
+    /// {
+    ///
+    /// ClassMethod Clear()
+    /// {
+    ///     &sql(TRUNCATE TABLE %NOLOCK %NOLOCK Demo.Person) //! A3825
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A3825"]
+    #[severity = Error]
+    #[message = "Option '{option}' is given twice; TRUNCATE TABLE and LOAD accept each option once"]
+    SqlRepeatedOption { option: String },
+    /// A built-in SQL function called with the wrong number of arguments, such as `ROUND` with one
+    /// argument or `CONCAT` with three. IRIS compiles the class, and the statement fails when it
+    /// first runs (SQLCODE -1). A function that is not built in is taken as user-defined and is not
+    /// checked; a `$` function that SQL does not provide is A7471.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.SqlArgumentCount
+    /// {
+    ///
+    /// ClassMethod Rounded() As %Numeric
+    /// {
+    ///     &sql(SELECT ROUND(3.14159) INTO :rounded) //! A6071
+    ///     Quit rounded
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A6071"]
+    #[severity = Error]
+    #[message = "Wrong number of arguments: '{name}' takes {takes}; the statement fails when it runs"]
+    SqlArgumentCount { name: String, takes: Arity },
+    /// A `$` function that SQL does not provide. SQL can call a fixed set of ObjectScript functions,
+    /// such as `$EXTRACT`, `$FIND`, `$LENGTH`, `$PIECE`, `$TRANSLATE` and the `$LIST` functions. IRIS
+    /// compiles the class, and a call to any other `$` function fails when the statement first runs
+    /// (SQLCODE -12).
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.SqlDollarFunctionNotFound
+    /// {
+    ///
+    /// ClassMethod Code() As %Integer
+    /// {
+    ///     &sql(SELECT $ASCII('A') INTO :code) //! A7471
+    ///     Quit code
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A7471"]
+    #[severity = Error]
+    #[message = "No function '{name}': SQL provides no ObjectScript function of that name; the statement fails when it runs"]
+    SqlDollarFunctionNotFound { name: String },
+    /// `%STRING`, `%SQLSTRING`, `%SQLUPPER` and `%TRUNCATE` take an optional second argument, the
+    /// length to truncate to. It must be a literal or a host variable; a column or any other
+    /// expression is not allowed. IRIS compiles the class, and the statement fails when it first runs
+    /// (SQLCODE -1).
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.SqlLengthNotLiteral
+    /// {
+    ///
+    /// ClassMethod Upper() As %String
+    /// {
+    ///     &sql(SELECT %SQLUPPER('Ann', 1 + 1) INTO :upper) //! A3473
+    ///     Quit upper
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A3473"]
+    #[severity = Error]
+    #[message = "The length of '{name}' must be a literal or a host variable; the statement fails when it runs"]
+    SqlLengthNotLiteral { name: String },
     /// A table, field or procedure of embedded SQL the workspace doesn't settle, checked against
     /// IRIS declarations from before ascot recorded SQL names (format 1.0): the schema's package
     /// has classes there, and any of them may project the name through a `SqlTableName`,
@@ -3257,6 +3339,22 @@ pub struct Detail(pub Option<String>);
 /// "no arguments", "1 argument", "2 arguments".
 #[derive(Debug)]
 pub struct ArgCount(pub usize);
+
+/// "1 argument", "at most 1 argument", "1 or 2 arguments", "2 to 4 arguments", "at least 1 argument".
+#[derive(Debug)]
+pub struct Arity(pub usize, pub Option<usize>);
+
+impl std::fmt::Display for Arity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Arity(min, Some(max)) if min == max => ArgCount(min).fmt(f),
+            Arity(0, Some(max)) => write!(f, "at most {}", ArgCount(max)),
+            Arity(min, Some(max)) if max == min + 1 => write!(f, "{min} or {max} arguments"),
+            Arity(min, Some(max)) => write!(f, "{min} to {max} arguments"),
+            Arity(min, None) => write!(f, "at least {}", ArgCount(min)),
+        }
+    }
+}
 
 impl std::fmt::Display for ArgCount {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

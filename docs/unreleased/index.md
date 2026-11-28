@@ -19,8 +19,10 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A3139](A3139.md) | Cannot find member '{mem}' in {cls}{suggestions}{dynamic} |
 | [A3261](A3261.md) | Table '{table}' not found; the statement gets SQLCODE -30 when it runs |
 | [A3286](A3286.md) | '{action}' is not a valid $ZSTRIP action: {reason} |
+| [A3473](A3473.md) | The length of '{name}' must be a literal or a host variable; the statement fails when it runs |
 | [A3485](A3485.md) | {function} can't take the private variable '{name}' |
 | [A3604](A3604.md) | Method '{name}' overrides {cls}'s but {difference} |
+| [A3825](A3825.md) | Option '{option}' is given twice; TRUNCATE TABLE and LOAD accept each option once |
 | [A3850](A3850.md) | ${name} is not a recognized function{suggestions} |
 | [A3942](A3942.md) | MultiDimensional property '{name}' takes a subscript, not empty parentheses |
 | [A4025](A4025.md) | The callee's public list names '{name}', which is private here |
@@ -38,6 +40,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A5523](A5523.md) | Too many arguments: the callee takes {takes} |
 | [A5789](A5789.md) | CONTINUE is not within a loop |
 | [A5967](A5967.md) | {source} is incompatible with {target} |
+| [A6071](A6071.md) | Wrong number of arguments: '{name}' takes {takes}; the statement fails when it runs |
 | [A6127](A6127.md) | Not enough arguments to the macro '{name}', which takes {expected} |
 | [A6319](A6319.md) | Parameter '{name}' is a constant: it takes no arguments and can't be assigned |
 | [A6418](A6418.md) | '{name}' is a {actual}, which cannot serve as a {used}; the statement fails when it runs |
@@ -53,6 +56,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A7342](A7342.md) | Argument {position} of {function} can't be left empty |
 | [A7415](A7415.md) | Argument default '{default}' is neither a literal nor an expression in braces, which IRIS refuses (ERROR #5559) |
 | [A7461](A7461.md) | No superclass of {cls} has a method '{method}' for ##super to call |
+| [A7471](A7471.md) | No function '{name}': SQL provides no ObjectScript function of that name; the statement fails when it runs |
 | [A7604](A7604.md) | Label '{label}' has no formal argument list, so $$ cannot call it (IRIS: `<PARAMETER>`) |
 | [A7831](A7831.md) | Cannot find include file '{name}' in the workspace or on the IRIS instance |
 | [A7895](A7895.md) | '{format}' is not a valid $FNUMBER format: {reason} |
