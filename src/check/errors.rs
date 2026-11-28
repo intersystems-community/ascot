@@ -1274,11 +1274,11 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Too many arguments: '{name}' takes {takes}; the statement fails when it runs"]
     SqlTooManyArguments { name: String, takes: ArgCount },
-    /// A `TRUNCATE TABLE` option or a `LOAD` hint written twice. INSERT, UPDATE, DELETE and SELECT
-    /// take an option twice; these two statements take each of theirs once, and IRIS refuses to
-    /// compile the statement (SQLCODE -1, `IDENTIFIER expected, reserved word %NOLOCK found`).
+    /// An option of `TRUNCATE TABLE` or a hint of `LOAD` written twice, such as `%NOLOCK %NOLOCK`.
+    /// INSERT, UPDATE, DELETE and SELECT accept a repeated option; these two statements do not, and
+    /// IRIS refuses to compile the class (SQLCODE -1).
     ///
-    /// ```objectscript env=none
+    /// ```objectscript
     /// Class Demo.SqlRepeatedOption
     /// {
     ///
@@ -1291,31 +1291,20 @@ type_error_kinds! {
     /// ```
     #[code = "A3825"]
     #[severity = Error]
-    #[message = "Option '{option}' is given twice; TRUNCATE TABLE and LOAD take each of theirs once"]
+    #[message = "Option '{option}' is given twice; TRUNCATE TABLE and LOAD accept each option once"]
     SqlRepeatedOption { option: String },
-    /// A built-in function with the wrong number of arguments, `ROUND(a)` or `CONCAT(a, b, c)`: IRIS
-    /// compiles the statement with its class and refuses it at its first run (SQLCODE -1). A function
-    /// IRIS does not provide is taken as user-defined and left alone, unless a `$` begins its name
-    /// (A7471).
-    ///
-    /// ```objectscript
-    /// Class Demo.SqlPerson Extends %Persistent
-    /// {
-    ///
-    /// Property Name As %String;
-    ///
-    /// Property Age As %Integer;
-    ///
-    /// }
-    /// ```
+    /// A built-in SQL function called with the wrong number of arguments, such as `ROUND` with one
+    /// argument or `CONCAT` with three. IRIS compiles the class, and the statement fails when it
+    /// first runs (SQLCODE -1). A function that is not built in is taken as user-defined and is not
+    /// checked; a `$` function that SQL does not provide is A7471.
     ///
     /// ```objectscript compiles
     /// Class Demo.SqlArgumentCount
     /// {
     ///
-    /// ClassMethod Rounded() As %Integer
+    /// ClassMethod Rounded() As %Numeric
     /// {
-    ///     &sql(SELECT ROUND(Age) INTO :rounded FROM Demo.SqlPerson) //! A6071
+    ///     &sql(SELECT ROUND(3.14159) INTO :rounded) //! A6071
     ///     Quit rounded
     /// }
     ///
@@ -1323,20 +1312,12 @@ type_error_kinds! {
     /// ```
     #[code = "A6071"]
     #[severity = Error]
-    #[message = "Wrong number of arguments: '{name}' takes {takes}"]
+    #[message = "Wrong number of arguments: '{name}' takes {takes}; the statement fails when it runs"]
     SqlArgumentCount { name: String, takes: Arity },
-    /// A `$` function SQL does not provide: SQL calls a fixed set of ObjectScript functions,
-    /// `$EXTRACT`, `$LENGTH`, `$PIECE`, `$TRANSLATE`, the `$LIST` family and the `$TSQL_` functions;
-    /// IRIS compiles a call to any other with its class and refuses it at its first run (SQLCODE -1).
-    ///
-    /// ```objectscript
-    /// Class Demo.SqlPerson Extends %Persistent
-    /// {
-    ///
-    /// Property Name As %String;
-    ///
-    /// }
-    /// ```
+    /// A `$` function that SQL does not provide. SQL can call a fixed set of ObjectScript functions,
+    /// such as `$EXTRACT`, `$FIND`, `$LENGTH`, `$PIECE`, `$TRANSLATE` and the `$LIST` functions. IRIS
+    /// compiles the class, and a call to any other `$` function fails when the statement first runs
+    /// (SQLCODE -12).
     ///
     /// ```objectscript compiles
     /// Class Demo.SqlDollarFunctionNotFound
@@ -1344,7 +1325,7 @@ type_error_kinds! {
     ///
     /// ClassMethod Code() As %Integer
     /// {
-    ///     &sql(SELECT $ASCII(Name) INTO :code FROM Demo.SqlPerson) //! A7471
+    ///     &sql(SELECT $ASCII('A') INTO :code) //! A7471
     ///     Quit code
     /// }
     ///
@@ -1352,22 +1333,12 @@ type_error_kinds! {
     /// ```
     #[code = "A7471"]
     #[severity = Error]
-    #[message = "No function '{name}': SQL calls no ObjectScript function of that name"]
+    #[message = "No function '{name}': SQL provides no ObjectScript function of that name; the statement fails when it runs"]
     SqlDollarFunctionNotFound { name: String },
-    /// The truncation length of `%STRING`, `%SQLSTRING`, `%SQLUPPER` or `%TRUNCATE` given as an
-    /// expression: IRIS takes a literal or a host variable there, compiles anything else with its class
-    /// and refuses it at its first run (SQLCODE -1, `LITERAL expected`).
-    ///
-    /// ```objectscript
-    /// Class Demo.SqlPerson Extends %Persistent
-    /// {
-    ///
-    /// Property Name As %String;
-    ///
-    /// Property Age As %Integer;
-    ///
-    /// }
-    /// ```
+    /// `%STRING`, `%SQLSTRING`, `%SQLUPPER` and `%TRUNCATE` take an optional second argument, the
+    /// length to truncate to. It must be a literal or a host variable; a column or any other
+    /// expression is not allowed. IRIS compiles the class, and the statement fails when it first runs
+    /// (SQLCODE -1).
     ///
     /// ```objectscript compiles
     /// Class Demo.SqlLengthNotLiteral
@@ -1375,7 +1346,7 @@ type_error_kinds! {
     ///
     /// ClassMethod Upper() As %String
     /// {
-    ///     &sql(SELECT %SQLUPPER(Name, Age) INTO :upper FROM Demo.SqlPerson) //! A3473
+    ///     &sql(SELECT %SQLUPPER('Ann', 1 + 1) INTO :upper) //! A3473
     ///     Quit upper
     /// }
     ///
@@ -1383,7 +1354,7 @@ type_error_kinds! {
     /// ```
     #[code = "A3473"]
     #[severity = Error]
-    #[message = "The length of '{name}' must be a literal or a host variable"]
+    #[message = "The length of '{name}' must be a literal or a host variable; the statement fails when it runs"]
     SqlLengthNotLiteral { name: String },
     /// A table, field or procedure of embedded SQL the workspace doesn't settle, checked against
     /// IRIS declarations from before ascot recorded SQL names (format 1.0): the schema's package
