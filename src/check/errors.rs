@@ -1113,12 +1113,12 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Variable '{name}' is assigned but never read"]
     UnreadAssignment { name: String },
-    /// The `FROM`, `INSERT INTO`, `UPDATE` or `DELETE FROM` of embedded SQL names a table no class
-    /// projects: no persistent class in the workspace or on the IRIS instance has the schema's
-    /// package and the table's name as its own or as its `SqlTableName`, and no class query of
-    /// the package is a `SqlView` of that name. IRIS compiles the statement and gives it SQLCODE
-    /// -30 when it runs. The schema is the package with dots as underscores, `SQLUser` for `User`,
-    /// and an unqualified table is in the class's own schema, a routine's in `SQLUser`.
+    /// An embedded SQL statement's `FROM`, `INSERT INTO`, `UPDATE` or `DELETE FROM` names a table
+    /// no class projects. A persistent class projects a table under its own name, or its
+    /// `SqlTableName` instead. The schema is the package with `_` for `.`, and `SQLUser` for
+    /// `User`. An unqualified table is in the class's own schema, or in `SQLUser` from a routine.
+    /// IRIS compiles the class or routine, and the statement gets SQLCODE -30 when it runs. Spell
+    /// the table as its class projects it, or add the class to the workspace.
     ///
     /// ```objectscript env=none compiles
     /// Class Demo.SqlTableNotFound
@@ -1136,10 +1136,12 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Table '{table}' not found; the statement gets SQLCODE -30 when it runs"]
     SqlTableNotFound { table: String },
-    /// A column that none of the applicable tables has: the table is a class, and no property of
-    /// it or of its ancestors is projected under that name -- a property's `SqlFieldName` or its
-    /// own name, `ID` or the class's `SqlRowIdName`, a serial property's fields as
-    /// `Property_Field`. IRIS compiles the statement and gives it SQLCODE -29 when it runs.
+    /// An embedded SQL statement names a column that none of its tables has. A table's columns are
+    /// the properties of its class, inherited ones included, each under its own name, or its
+    /// `SqlFieldName` instead. A serial property's fields are columns named `Property_Field`. The
+    /// row ID column is `ID`, or the class's `SqlRowIdName` instead. IRIS compiles the class or
+    /// routine, and the statement gets SQLCODE -29 when it runs. Spell the column as the class
+    /// projects it.
     ///
     /// ```objectscript
     /// Class Demo.SqlPerson Extends %Persistent
@@ -1168,11 +1170,13 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Field '{field}' not found in the applicable tables ({tables}); the statement gets SQLCODE -29 when it runs"]
     SqlFieldNotFound { field: String, tables: String },
-    /// A qualified column, `label.column` or `label.*`, whose label is neither a table of the
-    /// statement's `FROM` nor an alias of one; a table given an alias goes by the alias alone.
-    /// IRIS compiles the statement and gives it SQLCODE -23 when it runs.
+    /// The label in `label.column` or `label.*` is neither a table of the statement nor an alias of
+    /// one. A table given an alias goes by the alias alone. IRIS compiles the class or routine, and
+    /// the statement gets SQLCODE -23 when it runs. In a cursor's `SELECT`, the class fails to
+    /// compile instead. Qualify the column with the alias, or with the table's name when it has
+    /// none.
     ///
-    /// ```objectscript
+    /// ```objectscript compiles
     /// Class Demo.SqlPerson Extends %Persistent
     /// {
     ///
@@ -1197,12 +1201,13 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Label '{label}' is not listed among the applicable tables; the statement gets SQLCODE -23 when it runs"]
     SqlLabelNotFound { label: String },
-    /// `CALL schema.name(...)`, `schema.name(...)` in an expression or `FROM schema.name(...)`
-    /// names a stored procedure no class provides: no method or class query of the schema's
-    /// package, inherited ones included, is `[ SqlProc ]` under that name -- `Class_Member` by
-    /// default, a leading `%` spelled `sys_`, or the member's own `SqlName`. IRIS refuses to
-    /// compile the `CALL`; the other two compile and get SQLCODE -359 or -30 when the statement
-    /// runs. A function without a schema is left alone: it may be a built-in.
+    /// `CALL schema.name(...)`, the function `schema.name(...)` or `FROM schema.name(...)` names a
+    /// stored procedure no class provides. A `SqlProc` method or class query of the schema's
+    /// package, inherited ones included, provides `Class_Member`, or its `SqlName` instead. A
+    /// leading `%` is spelled `sys_`. IRIS refuses to compile a `CALL` (SQLCODE -428). For a
+    /// function or table-valued function, IRIS compiles the class or routine, and the statement
+    /// gets SQLCODE -359 or -30 when it runs. In a cursor's `SELECT`, the class fails to compile
+    /// instead. Fix the name, or mark the member `SqlProc`.
     ///
     /// ```objectscript env=none
     /// Class Demo.SqlProcedureNotFound
@@ -1225,12 +1230,13 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "No {used} '{name}': no method or class query of the schema's package is SqlProc under that name"]
     SqlProcedureNotFound { name: String, used: SqlProcedureUse },
-    /// A class query's stored procedure used as a function in an expression, or a method's used as
-    /// a table-valued function in `FROM`: SQL calls a method as a function, and a class query with
-    /// `CALL` or in `FROM`. IRIS compiles the statement and gives it SQLCODE -357 (a class query
-    /// as a function) or -30 (a method in `FROM`) when it runs.
+    /// An embedded SQL statement uses a class query's stored procedure as a function, or a method's
+    /// as a table-valued function in `FROM`. IRIS compiles the class or routine, and the statement
+    /// fails when it runs. It gets SQLCODE -357 for a class query used as a function, and SQLCODE
+    /// -30 for a method in `FROM`. In a cursor's `SELECT`, the class fails to compile instead. Call
+    /// a method as a function or with `CALL`, and a class query with `CALL` or in `FROM`.
     ///
-    /// ```objectscript
+    /// ```objectscript compiles
     /// Class Demo.SqlPerson Extends %Persistent
     /// {
     ///
@@ -1260,10 +1266,11 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "'{name}' is a {actual}, which cannot serve as a {used}; the statement fails when it runs"]
     SqlProcedureMisused { name: String, actual: SqlMemberKind, used: SqlProcedureUse },
-    /// A stored procedure called with more arguments than its method or class query declares,
-    /// and no `args...` to take the rest. IRIS refuses to compile a `CALL` with too many arguments
-    /// (SQLCODE -370); a function compiles and fails inside the method with `<PARAMETER>`, SQLCODE
-    /// -149, when the statement runs.
+    /// A stored procedure is called with more arguments than its method or class query declares. A
+    /// member declared with `args...` is not reported. IRIS refuses to compile a `CALL` (SQLCODE
+    /// -370). For a function or a class query in `FROM`, IRIS compiles the class or routine, and
+    /// the member raises `<PARAMETER>` when the statement runs. The statement gets SQLCODE -149 for
+    /// a function and SQLCODE -400 for a class query. Pass only the arguments the member declares.
     ///
     /// ```objectscript env=none compiles
     /// Class Demo.SqlTooManyArguments
@@ -1286,9 +1293,9 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Too many arguments: '{name}' takes {takes}; the statement fails when it runs"]
     SqlTooManyArguments { name: String, takes: ArgCount },
-    /// An option of `TRUNCATE TABLE` or a hint of `LOAD` written twice, such as `%NOLOCK %NOLOCK`.
-    /// INSERT, UPDATE, DELETE and SELECT accept a repeated option; these two statements do not, and
-    /// IRIS refuses to compile the class (SQLCODE -1).
+    /// A `TRUNCATE TABLE` or `LOAD` statement gives an option twice, such as `%NOLOCK %NOLOCK`.
+    /// `INSERT`, `UPDATE`, `DELETE` and `SELECT` accept a repeated option, but these two statements
+    /// do not. IRIS refuses to compile the class or routine (SQLCODE -1). Write each option once.
     ///
     /// ```objectscript
     /// Class Demo.SqlRepeatedOption
@@ -1305,10 +1312,9 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Option '{option}' is given twice; TRUNCATE TABLE and LOAD accept each option once"]
     SqlRepeatedOption { option: String },
-    /// A built-in SQL function called with the wrong number of arguments, such as `ROUND` with one
-    /// argument or `CONCAT` with three. IRIS compiles the class, and the statement fails when it
-    /// first runs (SQLCODE -1). A function that is not built in is taken as user-defined and is not
-    /// checked; a `$` function that SQL does not provide is A7471.
+    /// A built-in SQL function is called with a number of arguments it does not take, such as
+    /// `ROUND` with one argument or `CONCAT` with three. IRIS compiles the class or routine, and
+    /// the statement gets SQLCODE -1 when it runs. Pass as many arguments as the function takes.
     ///
     /// ```objectscript compiles
     /// Class Demo.SqlArgumentCount
@@ -1326,10 +1332,11 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Wrong number of arguments: '{name}' takes {takes}; the statement fails when it runs"]
     SqlArgumentCount { name: String, takes: Arity },
-    /// A `$` function that SQL does not provide. SQL can call a fixed set of ObjectScript functions,
-    /// such as `$EXTRACT`, `$FIND`, `$LENGTH`, `$PIECE`, `$TRANSLATE` and the `$LIST` functions. IRIS
-    /// compiles the class, and a call to any other `$` function fails when the statement first runs
-    /// (SQLCODE -12).
+    /// An embedded SQL statement calls a `$` function that IRIS SQL does not provide. IRIS SQL
+    /// provides a fixed set of ObjectScript functions, among them `$EXTRACT`, `$FIND`, `$LENGTH`,
+    /// `$PIECE`, `$TRANSLATE` and the `$LIST` functions. IRIS compiles the class or routine, and
+    /// the statement gets SQLCODE -12 when it runs. Use SQL's own function instead, such as `ASCII`
+    /// in place of `$ASCII`.
     ///
     /// ```objectscript compiles
     /// Class Demo.SqlDollarFunctionNotFound
@@ -1347,10 +1354,10 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "No function '{name}': SQL provides no ObjectScript function of that name; the statement fails when it runs"]
     SqlDollarFunctionNotFound { name: String },
-    /// `%STRING`, `%SQLSTRING`, `%SQLUPPER` and `%TRUNCATE` take an optional second argument, the
-    /// length to truncate to. It must be a literal or a host variable; a column or any other
-    /// expression is not allowed. IRIS compiles the class, and the statement fails when it first runs
-    /// (SQLCODE -1).
+    /// The optional second argument of `%STRING`, `%SQLSTRING`, `%SQLUPPER` or `%TRUNCATE`, the
+    /// length to truncate to, is a column, a function call or another expression. Only a literal or
+    /// a host variable is allowed there. IRIS compiles the class or routine, and the statement gets
+    /// SQLCODE -1 when it runs. Pass the length as a literal or a host variable.
     ///
     /// ```objectscript compiles
     /// Class Demo.SqlLengthNotLiteral
@@ -1449,11 +1456,12 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "%SAMPLE_PERCENT takes a number greater than 0 and at most 1, not {value}"]
     SqlPercentRange { value: String },
-    /// A table, field or procedure of embedded SQL the workspace doesn't settle, checked against
-    /// IRIS declarations from before ascot recorded SQL names (format 1.0): the schema's package
-    /// has classes there, and any of them may project the name through a `SqlTableName`,
-    /// `SqlFieldName`, `SqlProc` or `SqlName` the declarations leave out. Nothing is reported as
-    /// wrong; declarations `ascot declare` writes now, or a live instance, settle it.
+    /// Embedded SQL names a table, column or stored procedure that no class in the workspace
+    /// provides. The IRIS classes come from an `ascot declare` file without SQL names. A class of
+    /// the schema's package may project the name through a `SqlTableName`, `SqlFieldName`,
+    /// `SqlProc` or `SqlName` that the file omits. A column is also unconfirmed when its table's
+    /// class inherits a property from a class in that file, or has a superclass ascot cannot read.
+    /// Nothing is known to be wrong. Rerun `ascot declare`, or check against an IRIS instance.
     #[code = "A8172"]
     #[severity = Information]
     #[message = "ascot cannot confirm {what}: the IRIS environment in use carries no SQL names"]
