@@ -83,7 +83,7 @@ impl<Canonical: Grammar + Default, Other: Grammar> Default for Spellings<Canonic
 
 pub mod desugar;
 
-pub use full::*;
+pub use grammar::*;
 
 char_class!(pub IsSpace, "simple_space", |ch| matches!(
     ch,
@@ -676,13 +676,11 @@ pub enum Subscript {
 
 pub type ArgSep = (Space, StringEq!(","), Space);
 
-/// The functions called by name, the ObjectScript `$` functions among them (2026.2 takes these and no other
-/// `$` name): each its variant, keyword and argument shape, and the name the core calls where another.
-pub mod full {
+/// The grammar's types, each with its core beside it.
+pub mod grammar {
     pub type Parenthesized<T> = Wrap<(StringEq!("("), Space), T, (Space, StringEq!(")"))>;
 
     use either::Either;
-    use tygr::*;
 
     use super::desugar::*;
     use super::sugar::*;

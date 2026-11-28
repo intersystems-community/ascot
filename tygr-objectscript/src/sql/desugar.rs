@@ -7,7 +7,7 @@ use std::cell::Cell;
 use either::Either;
 use tygr::{Grammar, Hidden, IntoInner, NotFollowedBy, Prefix, Ranged, Raw, Suffix, Vec1, Wrap};
 
-use super::{full, sugar, *};
+use super::{sugar, *};
 use crate::convert::VecSep;
 use crate::cos::{MacroArgUnit, OSText};
 
@@ -363,13 +363,13 @@ pub(super) fn args(shape: impl Arg) -> Vec<ValueExpressionCore> {
     out
 }
 
-impl Arg for full::ValueExpression {
+impl Arg for ValueExpression {
     fn args(self, out: &mut Vec<ValueExpressionCore>) {
         out.push(self.desugar())
     }
 }
 
-impl Arg for full::Operand {
+impl Arg for Operand {
     fn args(self, out: &mut Vec<ValueExpressionCore>) {
         out.push(ValueExpressionCore {
             first: self.desugar(),
@@ -378,7 +378,7 @@ impl Arg for full::Operand {
     }
 }
 
-impl Arg for VecSep<full::ValueExpression, ArgSep> {
+impl Arg for VecSep<ValueExpression, ArgSep> {
     fn args(self, out: &mut Vec<ValueExpressionCore>) {
         out.extend(self.items.into_iter().map(Desugar::desugar))
     }
@@ -424,7 +424,7 @@ impl<T: Arg> Arg for Parenthesized<T> {
 /// The argument shapes of the functions called by name, each its arguments in order.
 macro_rules! shapes {
     ($($Shape:ident<$($T:ident),*> { $($field:ident)* })*) => {$(
-        impl<$($T: Arg + Grammar),*> Arg for full::$Shape<$($T),*> {
+        impl<$($T: Arg + Grammar),*> Arg for $Shape<$($T),*> {
             fn args(self, out: &mut Vec<ValueExpressionCore>) {
                 $(self.$field.args(out);)*
             }
