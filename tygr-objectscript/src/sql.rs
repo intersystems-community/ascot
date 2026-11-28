@@ -656,7 +656,7 @@ pub enum TargetSpecification {
 
 #[derive(Grammar, Clone)]
 pub enum Subscript {
-    Literal(Literal),
+    Literal(Ranged<Literal>),
     VariableReference(VariableReference),
 }
 
@@ -841,10 +841,12 @@ pub mod leveled {
             ODBCDateTimeType::Time(_) => core::CastTarget::Time(Default::default()),
             ODBCDateTimeType::Timestamp(_) => core::CastTarget::Timestamp(Default::default()),
         };
-        let expr = term(match value.val_spec {
-            ODBCDateTimeValue::Literal(literal) => core::ValueExpressionPrimary::Literal(literal),
+        let expr = core::ValueExpression::one(match value.val_spec {
+            ODBCDateTimeValue::Literal(literal) => {
+                literal.map(core::ValueExpressionPrimary::Literal)
+            }
             ODBCDateTimeValue::HostVariable(host_var) => {
-                core::ValueExpressionPrimary::HostVariable(host_var)
+                host_var.map(core::ValueExpressionPrimary::HostVariable)
             }
         });
         let cast = core::CastArgs {
@@ -1408,14 +1410,14 @@ pub mod leveled {
     #[derive(Grammar)]
     pub enum DatePart {
         Keyword(Quotable<DatePartCommon>),
-        HostVariable(HostVariable),
+        HostVariable(Ranged<HostVariable>),
     }
 
     /// DATEPART's date part, which SQLTIMESTAMP joins.
     #[derive(Grammar)]
     pub enum ExtendedDatePart {
         Keyword(Quotable<ExtendedDatePartKeyword>),
-        HostVariable(HostVariable),
+        HostVariable(Ranged<HostVariable>),
     }
 
     #[derive(Grammar)]
@@ -1482,8 +1484,8 @@ pub mod leveled {
 
     #[derive(Grammar)]
     pub enum ODBCDateTimeValue {
-        Literal(Literal),
-        HostVariable(HostVariable),
+        Literal(Ranged<Literal>),
+        HostVariable(Ranged<HostVariable>),
     }
 
     #[derive(Grammar)]
@@ -1706,7 +1708,7 @@ pub mod leveled {
         ForSomeElement {
             noindex: NoIndex,
             kw: (Kw!("FOR SOME %ELEMENT"), Space),
-            column: Parenthesized<ColumnReference>,
+            column: Parenthesized<Ranged<ColumnReference>>,
             label: Option<Alias>,
             predicate: (Space, Parenthesized<Box<BooleanValueExpression>>),
         },
@@ -1950,7 +1952,7 @@ pub mod leveled {
     pub struct SizeHint {
         pub kw: (Kw!("SIZE"), Space),
         /// Doubled, as IRIS requires: 2026.2 rejects `SIZE (n)` and `SIZE n`, takes deeper nesting and blanks.
-        pub size: Parenthesized<Parenthesized<Nested<Literal>>>,
+        pub size: Parenthesized<Parenthesized<Nested<Ranged<Literal>>>>,
     }
 
     #[derive(Grammar)]
@@ -1991,7 +1993,7 @@ pub mod leveled {
     #[sugar]
     pub enum TopOrLimit {
         Top {
-            top: Kw!("TOP"),
+            top: Ranged<Kw!("TOP")>,
             count: TopCount,
             space: Space1,
             clauses: SelectClauses,
@@ -2040,6 +2042,7 @@ pub mod leveled {
                     limit: limit.desugar(),
                 }),
                 TopOrLimit::Top {
+                    top,
                     count,
                     clauses,
                     order: TopOrder::Unordered,
@@ -2048,7 +2051,7 @@ pub mod leveled {
                     clauses: clauses.desugar(),
                     limit: core::RowLimit::OffsetFetch {
                         offset: None,
-                        fetch: top_fetch(count),
+                        fetch: top_fetch(&top, count),
                     },
                 }),
                 TopOrLimit::Top {
@@ -2058,7 +2061,7 @@ pub mod leveled {
                     mut clauses,
                     order: TopOrder::By(_, order),
                 } => {
-                    let fetch = top_fetch(count);
+                    let fetch = top_fetch(&top, count);
                     let into = fetch.as_ref().and_then(|_| clauses.into.take());
                     let (start, end) = (order.start, order.end);
                     let order = select(core::TopOrLimit::Top {
@@ -2126,10 +2129,13 @@ pub mod leveled {
     }
 
     /// ` FETCH n` for TOP n, none for TOP ALL.
-    fn top_fetch(count: TopCount) -> Option<(Space1, core::FetchFirstClause)> {
+    fn top_fetch(
+        top: &Ranged<Kw!("TOP")>,
+        count: TopCount,
+    ) -> Option<(Space1, core::FetchFirstClause)> {
         match count {
             TopCount::All(..) => None,
-            TopCount::Num(count) => Some((Default::default(), fetch(count.desugar()))),
+            TopCount::Num(count) => Some((Default::default(), fetch(top, count.desugar()))),
         }
     }
 
@@ -2168,9 +2174,9 @@ pub mod leveled {
     /// or `TOP (ALL)`.
     #[derive(Grammar)]
     pub enum Count {
-        Literal(Literal),
-        HostVariable(HostVariable),
-        Marker(StringEq!("?")),
+        Literal(Ranged<Literal>),
+        HostVariable(Ranged<HostVariable>),
+        Marker(Ranged<StringEq!("?")>),
     }
 
     #[derive(Grammar)]
@@ -2188,10 +2194,10 @@ pub mod leveled {
         #[sugar]
         pub as_kw: Option<(Space1, Kw!("AS"))>,
         pub space: Space1,
-        pub name: SQLIdentNonKeyword,
+        pub name: Ranged<SQLIdentNonKeyword>,
     }
 
-    pub type Into = Prefix<(Kw!("INTO"), Space), VecSep<TargetSpecification, ArgSep>>;
+    pub type Into = Prefix<(Kw!("INTO"), Space), VecSep<Ranged<TargetSpecification>, ArgSep>>;
 
     #[derive(Grammar)]
     pub enum IntoClause {
@@ -2199,7 +2205,7 @@ pub mod leveled {
         IntoList(IntoList),
     }
 
-    pub type IntoList = Prefix<Kw!("%INTOLIST"), (Space, TargetSpecification)>;
+    pub type IntoList = Prefix<Kw!("%INTOLIST"), (Space, Ranged<TargetSpecification>)>;
 
     #[derive(Grammar)]
     pub struct FromClause {
@@ -2453,14 +2459,15 @@ pub mod leveled {
         >,
     }
 
-    pub type WhereClause = Prefix<Kw!("WHERE"), BooleanValueExpression<Space1>>;
+    pub type WhereClause = Prefix<Ranged<Kw!("WHERE")>, BooleanValueExpression<Space1>>;
 
-    pub type GroupByClause = Prefix<(Kw!("GROUP BY"), Space1), VecSep<ValueExpression, ArgSep>>;
+    pub type GroupByClause =
+        Prefix<(Ranged<Kw!("GROUP BY")>, Space1), VecSep<ValueExpression, ArgSep>>;
 
-    pub type HavingClause = Prefix<Kw!("HAVING"), BooleanValueExpression<Space1>>;
+    pub type HavingClause = Prefix<Ranged<Kw!("HAVING")>, BooleanValueExpression<Space1>>;
 
     pub type OrderByClause =
-        Prefix<(Kw!("ORDER BY"), Space1), VecSep<Ranged<SortSpecification>, ArgSep>>;
+        Prefix<(Ranged<Kw!("ORDER BY")>, Space1), VecSep<Ranged<SortSpecification>, ArgSep>>;
 
     #[derive(Grammar)]
     pub struct SortSpecification {
@@ -2477,7 +2484,7 @@ pub mod leveled {
 
     #[derive(Grammar)]
     pub enum SortKey {
-        Literal(Literal),
+        Literal(Ranged<Literal>),
         ValueExpression(ValueExpression),
     }
 
@@ -2489,7 +2496,7 @@ pub mod leveled {
         #[sugar(limit)]
         Limit(
             Space1,
-            Kw!("LIMIT"),
+            Ranged<Kw!("LIMIT")>,
             LimitCount,
             Option<(Space1, ResultOffsetClause)>,
         ),
@@ -2501,13 +2508,13 @@ pub mod leveled {
 
     fn limit(
         _: Space1,
-        _: Kw!("LIMIT"),
+        kw: Ranged<Kw!("LIMIT")>,
         count: LimitCount,
         offset: Option<(Space1, ResultOffsetClause)>,
     ) -> core::RowLimit {
         let fetch = match count {
             LimitCount::All(..) => None,
-            LimitCount::Num(count) => Some((Default::default(), fetch(count.desugar()))),
+            LimitCount::Num(count) => Some((Default::default(), fetch(&kw, count.desugar()))),
         };
         core::RowLimit::OffsetFetch {
             offset: offset.desugar(),
@@ -2515,17 +2522,20 @@ pub mod leveled {
         }
     }
 
-    /// `FETCH n`.
-    fn fetch(count: core::Nested<core::Count, Space1>) -> core::FetchFirstClause {
+    /// `FETCH n`, the FETCH standing at the keyword it replaces.
+    fn fetch<K>(
+        kw: &Ranged<K>,
+        count: core::Nested<core::Count, Space1>,
+    ) -> core::FetchFirstClause {
         core::FetchFirstClause {
-            keyword: Default::default(),
+            keyword: Ranged::new(kw.start, Default::default(), kw.end),
             count,
         }
     }
 
     #[derive(Grammar)]
     pub struct ResultOffsetClause {
-        pub kw: Kw!("OFFSET"),
+        pub kw: Ranged<Kw!("OFFSET")>,
         pub count: Nested<Count, Space1>,
         #[sugar]
         pub rows: Option<(Space1, RowOrRows)>,
@@ -2533,7 +2543,7 @@ pub mod leveled {
 
     #[derive(Grammar)]
     pub struct FetchFirstClause {
-        pub keyword: Kw!("FETCH"),
+        pub keyword: Ranged<Kw!("FETCH")>,
         #[sugar]
         pub direction: Option<(Space1, Either<Kw!("FIRST"), Kw!("NEXT")>)>,
         pub count: Nested<Count, Space1>,
@@ -2676,9 +2686,9 @@ pub mod leveled {
         }
     }
 
-    pub type ColumnNameList = Parenthesized<VecSep<Ident, ArgSep>>;
+    pub type ColumnNameList = Parenthesized<VecSep<Ranged<Ident>, ArgSep>>;
 
-    pub type ColumnReferenceList = Args<VecSep<ColumnReference, ArgSep>>;
+    pub type ColumnReferenceList = Args<VecSep<Ranged<ColumnReference>, ArgSep>>;
 
     #[derive(Grammar)]
     pub struct ValuesClause {
@@ -2699,7 +2709,7 @@ pub mod leveled {
     #[derive(Grammar)]
     #[tygr(inline)]
     pub struct SetClause {
-        pub column: ColumnReference,
+        pub column: Ranged<ColumnReference>,
         pub eq: (Space, StringEq!("="), Space),
         pub value: ValueExpression,
     }
@@ -2725,7 +2735,7 @@ pub mod leveled {
         },
     }
 
-    pub type DmlWhereClause = Prefix<Kw!("WHERE"), WhereCondition>;
+    pub type DmlWhereClause = Prefix<Ranged<Kw!("WHERE")>, WhereCondition>;
 
     #[derive(Grammar)]
     pub enum WhereCondition {
@@ -2847,7 +2857,7 @@ pub mod leveled {
         pub tail: Option<(Space1, Tail)>,
     }
 
-    pub type Wait = (Kw!("WAIT"), Space, Literal);
+    pub type Wait = (Kw!("WAIT"), Space, Ranged<Literal>);
 
     #[derive(Grammar)]
     pub enum TransactionOption {
@@ -2902,7 +2912,7 @@ pub mod leveled {
     #[tygr(validated)]
     pub struct CallStatement {
         pub output: Option<(
-            Either<HostVariable, StringEq!("?")>,
+            Either<Ranged<HostVariable>, Ranged<StringEq!("?")>>,
             Space,
             StringEq!("="),
             Space,
@@ -2914,7 +2924,7 @@ pub mod leveled {
             Space1,
             Kw!("USING"),
             Space,
-            VecSep<Either<HostVariable, StringEq!("?")>, ArgSep>,
+            VecSep<Either<Ranged<HostVariable>, Ranged<StringEq!("?")>>, ArgSep>,
         )>,
     }
 
@@ -2949,7 +2959,11 @@ pub mod leveled {
         Alt(Kw!("ALT")),
         All(Kw!("ALL")),
         Stat(Kw!("STAT", "STATS")),
-        Into(Kw!("INTO"), Space, VecSep<TargetSpecification, ArgSep>),
+        Into(
+            Kw!("INTO"),
+            Space,
+            VecSep<Ranged<TargetSpecification>, ArgSep>,
+        ),
     }
 
     /// ISO's query expression, the root query: WITH, the body, and the whole's ORDER BY and row limit, which no
@@ -3037,7 +3051,7 @@ pub mod leveled {
     pub struct LocaleOption {
         pub setting: LocaleSetting,
         pub eq: (Space, StringEq!("="), Space),
-        pub value: Literal,
+        pub value: Ranged<Literal>,
     }
 
     #[derive(Grammar)]
@@ -3553,7 +3567,7 @@ pub mod leveled {
             name: TableName,
             time: (Space1, TriggerActionTime, Space1),
             events: VecSep<TriggerEvent, ArgSep>,
-            order: Option<(Space1, Kw!("ORDER"), Space, Literal)>,
+            order: Option<(Space1, Kw!("ORDER"), Space, Ranged<Literal>)>,
             on: (Space1, Kw!("ON"), Space1, TableName),
             referencing: Option<(
                 Space1,
@@ -3733,7 +3747,7 @@ pub mod leveled {
         pub kw: (Space1, Kw!("ON DIRECTORY")),
         #[sugar]
         pub eq: Option<(Space, StringEq!("="))>,
-        pub dir: (Space, Literal),
+        pub dir: (Space, Ranged<Literal>),
     }
 
     #[derive(Grammar)]
@@ -3793,7 +3807,7 @@ pub mod leveled {
     #[derive(Grammar)]
     pub struct CreateServerConnection {
         pub kind: (Either<Kw!("CONNECTION"), Kw!("HOST")>, Space),
-        pub value: Literal,
+        pub value: Ranged<Literal>,
     }
 
     #[derive(Grammar)]
@@ -3842,7 +3856,11 @@ pub mod leveled {
     #[derive(Grammar)]
     pub enum IndexOption {
         PadIndex(Kw!("PAD_INDEX")),
-        FillFactor(Kw!("FILLFACTOR"), (Space, StringEq!("="), Space), Literal),
+        FillFactor(
+            Kw!("FILLFACTOR"),
+            (Space, StringEq!("="), Space),
+            Ranged<Literal>,
+        ),
         IgnoreDupKey(Kw!("IGNORE_DUP_KEY")),
         DropExisting(Kw!("DROP_EXISTING")),
         StatisticsNoRecompute(Kw!("STATISTICS_NORECOMPUTE")),
@@ -3868,9 +3886,9 @@ pub mod leveled {
 
     #[derive(Grammar)]
     pub enum Password {
-        HostVariable(HostVariable),
+        HostVariable(Ranged<HostVariable>),
         Ident(Ident),
-        Literal(Literal),
+        Literal(Ranged<Literal>),
         NULL(Kw!("NULL")),
     }
 
@@ -3895,7 +3913,7 @@ pub mod leveled {
 
     #[derive(Grammar)]
     pub enum PurgeScope {
-        Age((Kw!("AGE"), Space), Literal),
+        Age((Kw!("AGE"), Space), Ranged<Literal>),
         Name {
             name_kw: (Kw!("NAME"), Space),
             names: VecSep<PurgeName, ArgSep>,
@@ -3905,13 +3923,13 @@ pub mod leveled {
 
     #[derive(Grammar)]
     pub enum PurgeName {
-        Literal(Literal),
+        Literal(Ranged<Literal>),
         Dotted(VecSep<Either<StringEq!("*"), Ident>, (Space, StringEq!("."), Space)>),
     }
 
     #[derive(Grammar)]
     pub enum FreezeScope {
-        Id((Kw!("ID"), Space), Literal),
+        Id((Kw!("ID"), Space), Ranged<Literal>),
         Scope(StatisticsScope),
     }
 
@@ -3948,7 +3966,7 @@ pub mod leveled {
     #[derive(Grammar)]
     pub enum WithExpression {
         Ident(Ident),
-        Literal(Literal),
+        Literal(Ranged<Literal>),
         ValueExpression(ValueExpression),
     }
 
@@ -3981,7 +3999,7 @@ pub mod leveled {
 
     #[derive(Grammar)]
     pub enum LiteralOrNull {
-        Literal(Literal),
+        Literal(Ranged<Literal>),
         Null(Kw!("NULL")),
     }
 
@@ -4030,8 +4048,8 @@ pub mod leveled {
 
     #[derive(Grammar)]
     pub enum ForeignTableOptions {
-        Table((Kw!("TABLE"), Space), Literal),
-        Query((Kw!("QUERY"), Space), Literal),
+        Table((Kw!("TABLE"), Space), Ranged<Literal>),
+        Query((Kw!("QUERY"), Space), Ranged<Literal>),
         File(FileSource),
     }
 
@@ -4249,7 +4267,7 @@ pub mod leveled {
 
     #[derive(Grammar)]
     pub enum ParameterDefault {
-        Literal(Option<Sign>, Literal),
+        Literal(Option<Sign>, Ranged<Literal>),
         Null(Kw!("NULL")),
         Niladic(Niladic),
     }
@@ -4258,7 +4276,7 @@ pub mod leveled {
     pub enum RoutineCharacteristic {
         ContainId {
             kw: (Kw!("CONTAINID"), Space),
-            value: Literal,
+            value: Ranged<Literal>,
         },
         Final(Kw!("FINAL")),
         For {
@@ -4281,7 +4299,7 @@ pub mod leveled {
         },
         DynamicResultSets {
             kw: Kw!("DYNAMIC RESULT SETS"),
-            count: Option<(Space1, Literal)>,
+            count: Option<(Space1, Ranged<Literal>)>,
         },
         ResultSets(Kw!("RESULT SETS")),
     }
@@ -4374,9 +4392,9 @@ pub mod leveled {
     #[tygr(inline)]
     pub enum ReturnValue {
         Paren(Parenthesized<Box<ReturnValue>>),
-        Literal(Option<Sign>, Literal),
-        HostVariable(HostVariable),
-        Marker(StringEq!("?")),
+        Literal(Option<Sign>, Ranged<Literal>),
+        HostVariable(Ranged<HostVariable>),
+        Marker(Ranged<StringEq!("?")>),
     }
 
     #[derive(Grammar)]
@@ -4428,7 +4446,7 @@ pub mod leveled {
     pub struct IndexParameterSpecification {
         pub name: Ident,
         pub eq: (Space, StringEq!("="), Space),
-        pub value: Literal,
+        pub value: Ranged<Literal>,
     }
 
     #[derive(Grammar)]
@@ -4585,17 +4603,17 @@ pub mod leveled {
     pub enum BareDefaultOption {
         Cos {
             kw: (Kw!("%COS"), Space),
-            value: Literal,
+            value: Ranged<Literal>,
         },
         MCode {
             kw: (Kw!("%MCODE"), Space),
-            value: Literal,
+            value: Ranged<Literal>,
         },
         Negative {
             minus: (StringEq!("-"), Space),
             value: Number,
         },
-        Literal(Literal),
+        Literal(Ranged<Literal>),
         CurrentDate(Kw!("CURRENT_DATE")),
         CurrentTimestamp {
             kw: Kw!("CURRENT_TIMESTAMP"),
@@ -4617,15 +4635,18 @@ pub mod leveled {
         Null(Kw!("NULL")),
         ObjectScript {
             kw: (Kw!("OBJECTSCRIPT"), Space),
-            value: Literal,
+            value: Ranged<Literal>,
         },
         SessionUser(Kw!("SESSION_USER")),
         SysDate(Kw!("SYSDATE")),
         SystemUser(Kw!("SYSTEM_USER")),
-        ToDate(Kw!("TO_DATE"), Args<(Literal, Option<(ArgSep, Literal)>)>),
+        ToDate(
+            Kw!("TO_DATE"),
+            Args<(Ranged<Literal>, Option<(ArgSep, Ranged<Literal>)>)>,
+        ),
         ToTimestamp(
             Kw!("TO_TIMESTAMP"),
-            Args<(Literal, Option<(ArgSep, Literal)>)>,
+            Args<(Ranged<Literal>, Option<(ArgSep, Ranged<Literal>)>)>,
         ),
         User(Kw!("USER")),
     }
@@ -4795,7 +4816,7 @@ pub mod leveled {
         On(Kw!("ON")),
     }
 
-    pub type NameOrLiteral = Either<Ident, Literal>;
+    pub type NameOrLiteral = Either<Ident, Ranged<Literal>>;
 
     #[derive(Grammar)]
     pub struct TableElement {
@@ -4807,16 +4828,16 @@ pub mod leveled {
     pub enum TableElementOption {
         Description {
             kw: (Kw!("%DESCRIPTION"), Space),
-            value: Literal,
+            value: Ranged<Literal>,
         },
         File {
             kw: (Kw!("%FILE"), Space),
-            value: Literal,
+            value: Ranged<Literal>,
         },
         PublicRowId(Kw!("%PUBLICROWID")),
         Routine {
             kw: (Kw!("%ROUTINE"), Space),
-            value: Literal,
+            value: Ranged<Literal>,
         },
         ClassParameter(ClassParameter),
         ExtentSizeClause(ExtentSizeClause),
@@ -4844,7 +4865,8 @@ pub mod leveled {
         },
     }
 
-    pub type Identity = Prefix<Kw!("IDENTITY"), Option<Args<(Literal, ArgSep, Literal)>>>;
+    pub type Identity =
+        Prefix<Kw!("IDENTITY"), Option<Args<(Ranged<Literal>, ArgSep, Ranged<Literal>)>>>;
 
     pub type TableUnique = Prefix<Kw!("UNIQUE"), TableUniqueSpecification>;
 
@@ -4866,7 +4888,7 @@ pub mod leveled {
         Space,
         StringEq!("="),
         Space,
-        Literal,
+        Ranged<Literal>,
     )>;
 
     pub type TablePrimaryKey = Prefix<(Kw!("PRIMARY KEY"), Space), TableUniqueSpecification>;
@@ -4874,7 +4896,7 @@ pub mod leveled {
     #[derive(Grammar)]
     pub struct ExtentSizeClause {
         pub kw: (Kw!("%EXTENTSIZE", "%NUMROWS"), Space),
-        pub value: Literal,
+        pub value: Ranged<Literal>,
     }
 
     #[derive(Grammar)]
@@ -4883,7 +4905,7 @@ pub mod leveled {
         pub name: Ident,
         #[sugar]
         pub eq: Option<(Space, StringEq!("="))>,
-        pub value: (Space, Literal),
+        pub value: (Space, Ranged<Literal>),
     }
 
     pub type Shard = Prefix<Kw!("SHARD"), ShardSpecification>;
@@ -4929,8 +4951,8 @@ pub mod leveled {
     #[derive(Grammar)]
     pub struct InformixCompatibility {
         pub in_on: Option<(InOrOn, Space, NameOrLiteral)>,
-        pub extent_size: Option<(Space, Kw!("EXTENT SIZE"), Space, Literal)>,
-        pub next_size: Option<(Space, Kw!("NEXT SIZE"), Space, Literal)>,
+        pub extent_size: Option<(Space, Kw!("EXTENT SIZE"), Space, Ranged<Literal>)>,
+        pub next_size: Option<(Space, Kw!("NEXT SIZE"), Space, Ranged<Literal>)>,
     }
 
     #[derive(Grammar)]
@@ -4962,7 +4984,7 @@ pub mod leveled {
             kw: (Kw!("HASH"), Space),
             column: Parenthesized<Ident>,
             in_kw: (Space1, Kw!("IN"), Space),
-            count: Literal,
+            count: Ranged<Literal>,
             partitions_kw: (Space1, Kw!("PARTITIONS")),
         },
         List {
@@ -4973,7 +4995,7 @@ pub mod leveled {
             kw: (Kw!("RANGE"), Space),
             column: Parenthesized<Ident>,
             interval_kw: (Space1, Kw!("INTERVAL"), Space),
-            interval: Literal,
+            interval: Ranged<Literal>,
             datetime_interval: Option<(Space1, PartitionDatetimeInterval)>,
         },
     }
@@ -4997,33 +5019,33 @@ pub mod leveled {
     pub enum PartitionRange {
         Id {
             kw: (Space1, Kw!("ID"), Space),
-            prefix: Literal,
+            prefix: Ranged<Literal>,
         },
         IdBetween {
             kw: (Space1, Kw!("ID")),
-            prefix: Option<(Space, Literal)>,
+            prefix: Option<(Space, Ranged<Literal>)>,
             between_kw: (Space, Kw!("BETWEEN"), Space),
-            from: Literal,
+            from: Ranged<Literal>,
             and_kw: (Space, Kw!("AND"), Space),
-            to: Literal,
+            to: Ranged<Literal>,
         },
         Between {
             prefix: Option<(Space, PartitionPrefix)>,
             between_kw: (Space, Kw!("BETWEEN"), Space),
-            from: Literal,
+            from: Ranged<Literal>,
             and_kw: (Space, Kw!("AND"), Space),
-            to: Literal,
+            to: Ranged<Literal>,
         },
         Values(Space, PartitionPrefix),
     }
 
-    pub type PartitionPrefix = Parenthesized<VecSep<Literal, ArgSep>>;
+    pub type PartitionPrefix = Parenthesized<VecSep<Ranged<Literal>, ArgSep>>;
 
     #[derive(Grammar)]
     pub enum ColumnQualifier {
         Description {
             kw: (Kw!("%DESCRIPTION"), Space),
-            value: Literal,
+            value: Ranged<Literal>,
         },
         ColumnConstraintDefinition(ColumnConstraintDefinition),
         SqlCollation(SqlCollation),
@@ -5071,19 +5093,19 @@ pub mod leveled {
         PctSpace(Kw!("%SPACE")),
         PctSqlstring {
             kw: Kw!("%SQLSTRING"),
-            arg: Option<Args<Literal>>,
+            arg: Option<Args<Ranged<Literal>>>,
         },
         PctSqupper {
             kw: Kw!("%SQLUPPER"),
-            arg: Option<Args<Literal>>,
+            arg: Option<Args<Ranged<Literal>>>,
         },
         PctString {
             kw: Kw!("%STRING"),
-            arg: Option<Args<Literal>>,
+            arg: Option<Args<Ranged<Literal>>>,
         },
         PctTruncate {
             kw: Kw!("%TRUNCATE"),
-            arg: Option<Args<Literal>>,
+            arg: Option<Args<Ranged<Literal>>>,
         },
         PctUpper(Kw!("%UPPER")),
         Alphaup(Kw!("ALPHAUP")),
@@ -5094,19 +5116,19 @@ pub mod leveled {
         Space(Kw!("SPACE")),
         Sqlstring {
             kw: Kw!("SQLSTRING"),
-            arg: Option<Args<Literal>>,
+            arg: Option<Args<Ranged<Literal>>>,
         },
         Sqlupper {
             kw: Kw!("SQLUPPER"),
-            arg: Option<Args<Literal>>,
+            arg: Option<Args<Ranged<Literal>>>,
         },
         StringColl {
             kw: Kw!("STRING"),
-            arg: Option<Args<Literal>>,
+            arg: Option<Args<Ranged<Literal>>>,
         },
         Truncate {
             kw: Kw!("TRUNCATE"),
-            arg: Option<Args<Literal>>,
+            arg: Option<Args<Ranged<Literal>>>,
         },
         Upper(Kw!("UPPER")),
     }
@@ -5214,7 +5236,7 @@ pub mod leveled {
         },
         Identity {
             kw: Kw!("IDENTITY"),
-            args: Option<Args<(Literal, Option<(ArgSep, Literal)>)>>,
+            args: Option<Args<(Ranged<Literal>, Option<(ArgSep, Ranged<Literal>)>)>>,
         },
         NotNull(Kw!("NOT NULL")),
         Null(Kw!("NULL")),
@@ -5259,7 +5281,7 @@ pub mod leveled {
             minus: (StringEq!("-"), Space),
             value: Number,
         },
-        Literal(Literal),
+        Literal(Ranged<Literal>),
         CurrentDate(Kw!("CURRENT_DATE")),
         CurrentTimestamp {
             kw: Kw!("CURRENT_TIMESTAMP"),
@@ -5420,7 +5442,7 @@ pub mod leveled {
     #[tygr(inline)]
     pub struct FileSource {
         pub kw: (Kw!("FILE"), Space),
-        pub path: Literal,
+        pub path: Ranged<Literal>,
         pub columns: Option<(
             Space,
             Kw!("COLUMNS"),
@@ -5444,7 +5466,7 @@ pub mod leveled {
         },
         Url {
             kw: Option<(Kw!("URL"), Space)>,
-            value: Literal,
+            value: Ranged<Literal>,
         },
     }
 
@@ -5452,7 +5474,7 @@ pub mod leveled {
     pub enum JdbcDataSpecification {
         Query {
             kw: (Kw!("QUERY"), Space),
-            value: Literal,
+            value: Ranged<Literal>,
         },
         Table {
             kw: (Kw!("TABLE"), Space1),
@@ -5463,7 +5485,7 @@ pub mod leveled {
     #[derive(Grammar)]
     pub enum ConnectionSpecification {
         Ident(Ident),
-        Literal(Literal),
+        Literal(Ranged<Literal>),
     }
 
     #[derive(Grammar)]
@@ -5486,8 +5508,8 @@ pub mod leveled {
     pub struct LoadSqlSpecification {
         pub kw: (Kw!("FROM"), Space1),
         pub source: SqlSource,
-        pub dialect: Option<(Space, Kw!("DIALECT"), Space, Literal)>,
-        pub delimiter: Option<(Space, Kw!("DELIMITER"), Space, Literal)>,
+        pub dialect: Option<(Space, Kw!("DIALECT"), Space, Ranged<Literal>)>,
+        pub delimiter: Option<(Space, Kw!("DELIMITER"), Space, Ranged<Literal>)>,
         pub verbose: Option<(Space, Kw!("VERBOSE"))>,
         pub log_to_file: Option<(Space, LoadSqlLogToFile)>,
         pub ignore_errors: Option<(Space, Kw!("IGNORE ERRORS"))>,
@@ -5497,16 +5519,16 @@ pub mod leveled {
     pub enum SqlSource {
         Directory {
             kw: (Kw!("DIRECTORY"), Space),
-            path: Literal,
+            path: Ranged<Literal>,
             recurse: Option<(Space, Kw!("RECURSE"))>,
         },
         File {
             kw: (Kw!("FILE"), Space),
-            path: Literal,
+            path: Ranged<Literal>,
         },
     }
 
-    pub type LoadSqlLogToFile = Prefix<Kw!("LOG TO FILE"), Option<(Space, Literal)>>;
+    pub type LoadSqlLogToFile = Prefix<Kw!("LOG TO FILE"), Option<(Space, Ranged<Literal>)>>;
 
     #[derive(Grammar)]
     pub struct AlterServerAction {
@@ -5519,12 +5541,12 @@ pub mod leveled {
         FtPushdown(PushdownClause),
         Connection {
             kw: (Kw!("CONNECTION"), Space),
-            value: Literal,
+            value: Ranged<Literal>,
         },
         DelimitedIds(Kw!("DELIMITEDIDS")),
         Host {
             kw: (Kw!("HOST"), Space),
-            value: Literal,
+            value: Ranged<Literal>,
         },
         NoDelimitedIds(Kw!("NODELIMITEDIDS")),
     }

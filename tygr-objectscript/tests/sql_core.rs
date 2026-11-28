@@ -88,6 +88,45 @@ fn synthesized_nodes_stand_at_the_source_they_replace() {
     assert_eq!(&text[factor.range()], "d NOT IN (1, 2)");
 }
 
+/// The FETCH a row limit becomes stands at the LIMIT or TOP it replaces, the count and the WHERE at their
+/// own, and an ODBC escape's literal at the literal.
+#[test]
+fn leaves_keep_their_source() {
+    let limit = |text: &str| {
+        let query = core_query(text);
+        let core::TopOrLimit::Limit { clauses, limit } = query.top_or_limit else {
+            panic!("{text}")
+        };
+        let core::RowLimit::OffsetFetch { fetch, .. } = limit;
+        (clauses, fetch.unwrap().1)
+    };
+    let text = "SELECT {d '2020-01-01'} FROM t WHERE a = 1 LIMIT 10";
+    let (clauses, fetch) = limit(text);
+    assert_eq!(&text[fetch.keyword.range()], "LIMIT");
+    let core::Nested::Bare(_, count) = &fetch.count;
+    let core::Count::Literal(count) = count else {
+        panic!("{text}")
+    };
+    assert_eq!(&text[count.range()], "10");
+    assert_eq!(
+        &text[clauses.where_clause.as_ref().unwrap().1.prefix.range()],
+        "WHERE"
+    );
+    let core::SelectItem::Expr { expr, .. } = &clauses.select_list.items[0].ranged else {
+        panic!("{text}")
+    };
+    let core::ValueExpressionPrimary::Builtin(cast) = &term_of(expr).ranged else {
+        panic!("{text}")
+    };
+    let core::Builtin::Cast(_, (_, args)) = &**cast else {
+        panic!("{text}")
+    };
+    assert_eq!(&text[term_of(&args.wrapped.expr).range()], "'2020-01-01'");
+
+    let text = "SELECT TOP 2 a FROM t";
+    assert_eq!(&text[limit(text).1.keyword.range()], "TOP");
+}
+
 // On a wide stack: a parenthesis recurses a frame per level, past a test thread's 2 MiB.
 #[test]
 fn malformed_nested_parens_fail_fast() {
