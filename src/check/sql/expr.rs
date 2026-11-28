@@ -1,9 +1,10 @@
 use either::Either;
-use tygr_objectscript::sql::core::*;
+use tygr_objectscript::sql::desugar::Sugar;
+use tygr_objectscript::sql::*;
 
 use super::{Walk, Walker};
 
-impl<B: tygr::Grammar + Default> Walk for ValueExpression<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for ValueExpressionCore<B> {
     fn walk(&self, w: &mut Walker) {
         self.first.walk(w);
         for (.., operand) in &self.rest {
@@ -12,50 +13,58 @@ impl<B: tygr::Grammar + Default> Walk for ValueExpression<B> {
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for Operand<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for OperandCore<B> {
     fn walk(&self, w: &mut Walker) {
         match self {
-            Operand::Paren(_, expression) => expression.walk(w),
-            Operand::Plain(_, term) => term.walk(w),
+            OperandCore::Paren(_, expression) => expression.walk(w),
+            OperandCore::Plain(_, term) => term.walk(w),
         }
     }
 }
 
-impl Walk for ValueExpressionPrimary {
+impl Walk for ValueExpressionPrimaryCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            ValueExpressionPrimary::Builtin(f) => f.walk(w),
-            ValueExpressionPrimary::WindowFunction(window) => window.walk(w),
-            ValueExpressionPrimary::AggregateFunction(agg) => agg.walk(w),
-            ValueExpressionPrimary::Unary { term, .. } => term.walk(w),
-            ValueExpressionPrimary::ExtrinsicFunction(f) => f.args.walk(w),
-            ValueExpressionPrimary::Case(case) => case.walk(w),
-            ValueExpressionPrimary::Query(query) => query.walk(w),
-            ValueExpressionPrimary::Call(f) => {
+            ValueExpressionPrimaryCore::Builtin(f) => f.walk(w),
+            ValueExpressionPrimaryCore::WindowFunction(window) => window.walk(w),
+            ValueExpressionPrimaryCore::AggregateFunction(agg) => agg.walk(w),
+            ValueExpressionPrimaryCore::Unary { term, .. } => term.walk(w),
+            ValueExpressionPrimaryCore::ExtrinsicFunction(f) => f.args.walk(w),
+            ValueExpressionPrimaryCore::Case(case) => case.walk(w),
+            ValueExpressionPrimaryCore::Query(query) => query.walk(w),
+            ValueExpressionPrimaryCore::Call(f) => {
                 w.function(f);
                 f.args.walk(w)
             }
-            ValueExpressionPrimary::HostVariable(host_var) => host_var.walk(w),
-            ValueExpressionPrimary::Column(column) => w.column(column),
-            ValueExpressionPrimary::Macro(..)
-            | ValueExpressionPrimary::Literal(_)
-            | ValueExpressionPrimary::ParameterMarker(_)
-            | ValueExpressionPrimary::SpecialSystemVariable(_)
-            | ValueExpressionPrimary::Niladic(..)
-            | ValueExpressionPrimary::Null(_) => {}
+            ValueExpressionPrimaryCore::HostVariable(host_var) => host_var.walk(w),
+            ValueExpressionPrimaryCore::Column(column) => w.column(column),
+            ValueExpressionPrimaryCore::Macro(..)
+            | ValueExpressionPrimaryCore::Literal(_)
+            | ValueExpressionPrimaryCore::ParameterMarker(_)
+            | ValueExpressionPrimaryCore::SpecialSystemVariable(_)
+            | ValueExpressionPrimaryCore::Niladic(..)
+            | ValueExpressionPrimaryCore::Null(_) => {}
         }
     }
 }
 
-impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar> Walk for RR<T1, T2> {
+impl<T1: tygr::Grammar + Sugar, T2: tygr::Grammar + Sugar> Walk for RRCore<T1, T2>
+where
+    T1::Core: Walk,
+    T2::Core: Walk,
+{
     fn walk(&self, w: &mut Walker) {
         self.arg1.walk(w);
         self.arg2.walk(w)
     }
 }
 
-impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar, T3: Walk + tygr::Grammar> Walk
-    for RRR<T1, T2, T3>
+impl<T1: tygr::Grammar + Sugar, T2: tygr::Grammar + Sugar, T3: tygr::Grammar + Sugar> Walk
+    for RRRCore<T1, T2, T3>
+where
+    T1::Core: Walk,
+    T2::Core: Walk,
+    T3::Core: Walk,
 {
     fn walk(&self, w: &mut Walker) {
         self.arg1.walk(w);
@@ -64,7 +73,11 @@ impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar, T3: Walk + tygr::Gramma
     }
 }
 
-impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar> Walk for RO<T1, T2> {
+impl<T1: tygr::Grammar + Sugar, T2: tygr::Grammar + Sugar> Walk for ROCore<T1, T2>
+where
+    T1::Core: Walk,
+    T2::Core: Walk,
+{
     fn walk(&self, w: &mut Walker) {
         self.arg1.walk(w);
         if let Some((_, arg2)) = &self.arg2 {
@@ -73,8 +86,12 @@ impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar> Walk for RO<T1, T2> {
     }
 }
 
-impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar, T3: Walk + tygr::Grammar> Walk
-    for ROO<T1, T2, T3>
+impl<T1: tygr::Grammar + Sugar, T2: tygr::Grammar + Sugar, T3: tygr::Grammar + Sugar> Walk
+    for ROOCore<T1, T2, T3>
+where
+    T1::Core: Walk,
+    T2::Core: Walk,
+    T3::Core: Walk,
 {
     fn walk(&self, w: &mut Walker) {
         self.arg1.walk(w);
@@ -87,8 +104,12 @@ impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar, T3: Walk + tygr::Gramma
     }
 }
 
-impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar, T3: Walk + tygr::Grammar> Walk
-    for RRO<T1, T2, T3>
+impl<T1: tygr::Grammar + Sugar, T2: tygr::Grammar + Sugar, T3: tygr::Grammar + Sugar> Walk
+    for RROCore<T1, T2, T3>
+where
+    T1::Core: Walk,
+    T2::Core: Walk,
+    T3::Core: Walk,
 {
     fn walk(&self, w: &mut Walker) {
         self.arg1.walk(w);
@@ -99,9 +120,9 @@ impl<T1: Walk + tygr::Grammar, T2: Walk + tygr::Grammar, T3: Walk + tygr::Gramma
     }
 }
 
-impl Walk for Builtin {
+impl Walk for BuiltinCore {
     fn walk(&self, w: &mut Walker) {
-        use Builtin::*;
+        use BuiltinCore::*;
         match self {
             XmlConcat(x) => x.walk(w),
             XmlElement(x) => x.walk(w),
@@ -140,33 +161,33 @@ impl Walk for Builtin {
     }
 }
 
-impl Walk for ODBCOnlyFunction {
+impl Walk for ODBCOnlyFunctionCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            ODBCOnlyFunction::Convert(_, a) => a.walk(w),
-            ODBCOnlyFunction::IfNull(_, a) => a.walk(w),
-            ODBCOnlyFunction::User(..) => {}
+            ODBCOnlyFunctionCore::Convert(_, a) => a.walk(w),
+            ODBCOnlyFunctionCore::IfNull(_, a) => a.walk(w),
+            ODBCOnlyFunctionCore::User(..) => {}
         }
     }
 }
 
-impl Walk for DatePart {
+impl Walk for DatePartCore {
     fn walk(&self, w: &mut Walker) {
-        if let DatePart::HostVariable(host_var) = self {
+        if let DatePartCore::HostVariable(host_var) = self {
             host_var.walk(w)
         }
     }
 }
 
-impl Walk for ExtendedDatePart {
+impl Walk for ExtendedDatePartCore {
     fn walk(&self, w: &mut Walker) {
-        if let ExtendedDatePart::HostVariable(host_var) = self {
+        if let ExtendedDatePartCore::HostVariable(host_var) = self {
             host_var.walk(w)
         }
     }
 }
 
-impl Walk for JSONKeyValuePairs {
+impl Walk for JSONKeyValuePairsCore {
     fn walk(&self, w: &mut Walker) {
         for (key, _, value) in &self.0.items {
             key.walk(w);
@@ -175,38 +196,38 @@ impl Walk for JSONKeyValuePairs {
     }
 }
 
-fn with<K>(w: &mut Walker, clause: &Option<(K, PredictWith)>) {
+fn with<K>(w: &mut Walker, clause: &Option<(K, PredictWithCore)>) {
     if let Some((_, with)) = clause {
         with.walk(w)
     }
 }
 
-impl Walk for PredictWith {
+impl Walk for PredictWithCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            PredictWith::Unnamed(list) => list.walk(w),
-            PredictWith::Named(assignments) => assignments.walk(w),
+            PredictWithCore::Unnamed(list) => list.walk(w),
+            PredictWithCore::Named(assignments) => assignments.walk(w),
         }
     }
 }
 
-impl Walk for PredictAssignment {
+impl Walk for PredictAssignmentCore {
     fn walk(&self, w: &mut Walker) {
         self.expression.walk(w)
     }
 }
 
-impl Walk for TrimArgs {
+impl Walk for TrimArgsCore {
     fn walk(&self, w: &mut Walker) {
-        let TrimArgs::Full(_, chars, _, _, expr) = self;
+        let TrimArgsCore::Full(_, chars, _, _, expr) = self;
         chars.walk(w);
         expr.walk(w)
     }
 }
 
-impl Walk for CastArgs {
+impl Walk for CastArgsCore {
     fn walk(&self, w: &mut Walker) {
-        use CastTarget::*;
+        use CastTargetCore::*;
         self.expr.walk(w);
         match &self.cast_type {
             Binary(_, a)
@@ -230,7 +251,7 @@ impl Walk for CastArgs {
     }
 }
 
-impl Walk for XMLElement {
+impl Walk for XMLElementCore {
     fn walk(&self, w: &mut Walker) {
         for (_, value) in &self.args.1.wrapped.1 {
             value.walk(w)
@@ -238,55 +259,55 @@ impl Walk for XMLElement {
     }
 }
 
-impl Walk for XMLValue {
+impl Walk for XMLValueCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            XMLValue::Concat(concat) => concat.walk(w),
-            XMLValue::Attributes(attrs) => attrs.attrs.walk(w),
-            XMLValue::Expr(expression) => expression.walk(w),
-            XMLValue::Value2(value) => value.walk(w),
+            XMLValueCore::Concat(concat) => concat.walk(w),
+            XMLValueCore::Attributes(attrs) => attrs.attrs.walk(w),
+            XMLValueCore::Expr(expression) => expression.walk(w),
+            XMLValueCore::Value2(value) => value.walk(w),
         }
     }
 }
 
-impl Walk for XMLContent {
+impl Walk for XMLContentCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            XMLContent::Element(element) => element.walk(w),
-            XMLContent::Forest(forest) => forest.walk(w),
-            XMLContent::Comment(..) => {}
+            XMLContentCore::Element(element) => element.walk(w),
+            XMLContentCore::Forest(forest) => forest.walk(w),
+            XMLContentCore::Comment(..) => {}
         }
     }
 }
 
-impl Walk for XMLAttribute {
+impl Walk for XMLAttributeCore {
     fn walk(&self, w: &mut Walker) {
         self.expr.walk(w)
     }
 }
 
-impl Walk for XMLForest {
+impl Walk for XMLForestCore {
     fn walk(&self, w: &mut Walker) {
         self.items.walk(w)
     }
 }
 
-impl Walk for XMLConcat {
+impl Walk for XMLConcatCore {
     fn walk(&self, w: &mut Walker) {
         self.values.walk(w)
     }
 }
 
-impl Walk for AggregateFunction {
+impl Walk for AggregateFunctionCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            AggregateFunction::AggFuncArgs { arg, .. } => arg.walk(w),
-            AggregateFunction::CountStar(..) => {}
+            AggregateFunctionCore::AggFuncArgs { arg, .. } => arg.walk(w),
+            AggregateFunctionCore::CountStar(..) => {}
         }
     }
 }
 
-impl Walk for AggregateFunctionArgs {
+impl Walk for AggregateFunctionArgsCore {
     fn walk(&self, w: &mut Walker) {
         self.quantifier.walk(w);
         self.expr.walk(w);
@@ -294,15 +315,15 @@ impl Walk for AggregateFunctionArgs {
     }
 }
 
-impl Walk for SetQuantifier {
+impl Walk for SetQuantifierCore {
     fn walk(&self, w: &mut Walker) {
-        if let SetQuantifier::Distinct { by, .. } = self {
+        if let SetQuantifierCore::Distinct { by, .. } = self {
             by.walk(w)
         }
     }
 }
 
-impl Walk for WindowFunction {
+impl Walk for WindowFunctionCore {
     fn walk(&self, w: &mut Walker) {
         self.call.walk(w);
         let (partition, order, _) = &self.spec.wrapped;
@@ -311,9 +332,9 @@ impl Walk for WindowFunction {
     }
 }
 
-impl Walk for WindowFunctionType {
+impl Walk for WindowFunctionTypeCore {
     fn walk(&self, w: &mut Walker) {
-        use WindowFunctionType::*;
+        use WindowFunctionTypeCore::*;
         match self {
             RowNumber(..) | Rank(..) | DenseRank(..) | PercentRank(..) | CumeDist(..) => {}
             NTile(_, a)
@@ -334,19 +355,19 @@ impl Walk for WindowFunctionType {
     }
 }
 
-impl Walk for SortSpecification {
+impl Walk for SortSpecificationCore {
     fn walk(&self, w: &mut Walker) {
-        if let SortKey::ValueExpression(expression) = &self.expr {
+        if let SortKeyCore::ValueExpression(expression) = &self.expr {
             expression.walk(w)
         }
     }
 }
 
-impl Walk for Case {
+impl Walk for CaseCore {
     fn walk(&self, w: &mut Walker) {
         match &self.body {
-            CaseBody::Searched(whens) => whens.walk(w),
-            CaseBody::Simple(operand, whens) => {
+            CaseBodyCore::Searched(whens) => whens.walk(w),
+            CaseBodyCore::Simple(operand, whens) => {
                 operand.walk(w);
                 whens.walk(w)
             }
@@ -355,49 +376,52 @@ impl Walk for Case {
     }
 }
 
-impl<T: Walk + tygr::Grammar> Walk for When<T> {
+impl<T: tygr::Grammar + Sugar> Walk for WhenCore<T>
+where
+    T::Core: Walk,
+{
     fn walk(&self, w: &mut Walker) {
         self.operand.walk(w);
         self.result.walk(w)
     }
 }
 
-impl Walk for ElseClause {
+impl Walk for ElseClauseCore {
     fn walk(&self, w: &mut Walker) {
         self.result.walk(w)
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for BooleanValueExpression<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for BooleanValueExpressionCore<B> {
     fn walk(&self, w: &mut Walker) {
         self.first.walk(w);
-        for OrBooleanTerm::Or(_, _, and) in &self.rest {
+        for OrBooleanTermCore::Or(_, _, and) in &self.rest {
             and.walk(w)
         }
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for BooleanTerm<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for BooleanTermCore<B> {
     fn walk(&self, w: &mut Walker) {
         self.first.walk(w);
-        for AndBooleanFactor::And(_, _, cond) in &self.rest {
+        for AndBooleanFactorCore::And(_, _, cond) in &self.rest {
             cond.walk(w)
         }
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for BooleanFactor<B> {
+impl<B: tygr::Grammar + Default + Sugar> Walk for BooleanFactorCore<B> {
     fn walk(&self, w: &mut Walker) {
         match self {
-            BooleanFactor::Paren(_, condition) => condition.walk(w),
-            BooleanFactor::Plain(_, factor) => factor.walk(w),
+            BooleanFactorCore::Paren(_, condition) => condition.walk(w),
+            BooleanFactorCore::Plain(_, factor) => factor.walk(w),
         }
     }
 }
 
-impl Walk for Factor {
+impl Walk for FactorCore {
     fn walk(&self, w: &mut Walker) {
-        use Factor::*;
+        use FactorCore::*;
         match self {
             Not(_, condition) => condition.walk(w),
             Exists(_, _, _, query) => query.walk(w),
@@ -456,11 +480,11 @@ impl Walk for Factor {
     }
 }
 
-impl Walk for ForSomeCondition {
+impl Walk for ForSomeConditionCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            ForSomeCondition::BooleanValueExpression(predicate) => predicate.walk(w),
-            ForSomeCondition::GroupHaving(group, having) => {
+            ForSomeConditionCore::BooleanValueExpression(predicate) => predicate.walk(w),
+            ForSomeConditionCore::GroupHaving(group, having) => {
                 if let Some((group, _)) = group {
                     group.walk(w)
                 }
