@@ -35,6 +35,7 @@ use std::{iter::once, ops::Deref};
 use tygr::{IntoInner, OLC, Parse, Prefix, Print, Ranged, Raw, Vec1};
 use tygr_objectscript::cos::VecSep;
 use tygr_objectscript::cos::{KeywordKind, KeywordUse, Spelled};
+use tygr_objectscript::sql::desugar::Desugar;
 use types::*;
 
 use crate::diagnostic_filter::Filter;
@@ -164,10 +165,6 @@ use crate::{
     macro_expand::Fidelity,
 };
 
-pub(crate) trait CheckMember {
-    fn check(&self, env: &DocumentEnv, cls: &ClassDocument) -> Result<(), TypeError>;
-}
-
 fn creates_hint(position: bindings::Position, creates: Vec<String>) -> Option<InlayHint> {
     (!creates.is_empty()).then(|| InlayHint {
         position,
@@ -175,6 +172,15 @@ fn creates_hint(position: bindings::Position, creates: Vec<String>) -> Option<In
         padding_left: true,
         padding_right: true,
     })
+}
+
+fn trailing_hint(position: bindings::Position, label: impl Into<String>) -> InlayHint {
+    InlayHint {
+        position,
+        label: label.into(),
+        padding_left: true,
+        padding_right: false,
+    }
 }
 
 // Rebases a position between a method's own local text (header + body, starting at 0) and the
@@ -252,10 +258,7 @@ fn relocate_method_ranged<T>(
 ) -> Vec<(bindings::Range, T)> {
     entries
         .into_iter()
-        .filter_map(|(range, it)| {
-            let (range, fidelity) = source_map.map_lsp_range(range)?;
-            (fidelity != Fidelity::Inexact).then(|| (shifter.range(range), it))
-        })
+        .filter_map(|(range, it)| Some((shifter.range(source_map.map_in_source(range)?), it)))
         .collect()
 }
 
@@ -277,50 +280,18 @@ fn relocate_method_hints(
         .collect()
 }
 
-impl CheckMember for MemberDetails {
-    fn check(&self, env: &DocumentEnv, cls: &ClassDocument) -> Result<(), TypeError> {
-        match &self.kind {
-            MemberKindSpecificDetails::MethodOrClassMethod(method_details) => {
-                if method_details.is_abstract {
-                    return Ok(());
-                }
-                if method_details.body.range.end.line - method_details.body.range.start.line > 10 {
-                    let mut position = method_details.body.range.end;
-                    position.character += 1;
-                    env.inlay_hints.borrow_mut().push(InlayHint {
-                        position,
-                        label: format!(
-                            "{}Method {}",
-                            if method_details.is_class_method {
-                                "Class"
-                            } else {
-                                ""
-                            },
-                            self.name.it
-                        ),
-                        padding_left: true,
-                        padding_right: false,
-                    });
-                }
-                method_details.check(&self.name.it, env, cls)
-            }
-            _ => Ok(()),
-        }
-    }
-}
-
-impl CheckMember for Ranged<&cos::Parameter> {
-    fn check(&self, _env: &DocumentEnv, _cls: &ClassDocument) -> Result<(), TypeError> {
-        Ok(())
-    }
-}
-
 impl MethodDetails {
-    fn args(&self) -> Vec<WithRange<NormalArg>> {
-        inputs_of(&self.normal_args, &self.variadic_arg)
-    }
-
     fn check(&self, name: &str, env: &DocumentEnv, cls: &ClassDocument) -> Result<(), TypeError> {
+        if self.is_abstract {
+            return Ok(());
+        }
+        if self.body.range.end.line - self.body.range.start.line > 10 {
+            let mut position = self.body.range.end;
+            position.character += 1;
+            let kind = if self.is_class_method { "Class" } else { "" };
+            let hint = trailing_hint(position, format!("{kind}Method {name}"));
+            env.inlay_hints.borrow_mut().push(hint);
+        }
         let language = self.language.or(cls.language);
         let mode = self.mode.as_ref();
         // The body isn't ObjectScript, so argument-usage tracking (e.g. "assigned but never
@@ -330,44 +301,26 @@ impl MethodDetails {
         }
         // Not a documented value of `Language`; the body is MultiValue Basic, unchecked.
         if language == Some(bindings::Language::Mvbasic) {
-            env.base.add_soft_diagnostic(
-                TypeErrorKind::UndocumentedSyntax {
-                    what: "`Language = mvbasic`".to_string(),
-                }
-                .at(self.body.range)
-                .into(),
-            );
+            undocumented_syntax(env.base, "`Language = mvbasic`", self.body.range);
             return Ok(());
         }
         let body_macros = cls.body_macros.borrow().clone();
-        let (expanded, source_map, definitions) = match env.base.expand_method_body(
+        let expansion = env.base.workspace.expand_method_body(
             env.uri(),
+            name,
             &self.header_text,
             self.body.it.as_str(),
             &cls.macro_definitions,
             &body_macros,
-        ) {
+        );
+        let (expanded, source_map, definitions, body_macros) = match expansion {
             Ok(result) => result,
             Err(diagnostic) => {
                 env.base.add_soft_diagnostic(diagnostic);
                 return Ok(());
             }
         };
-        {
-            let mut body_macros = cls.body_macros.borrow_mut();
-            for (macro_name, definition) in definitions.own() {
-                if !cls.macro_definitions.contains_key(macro_name)
-                    && !body_macros.definitions.contains_key(macro_name)
-                {
-                    body_macros
-                        .definitions
-                        .insert(macro_name.clone(), definition.clone());
-                    body_macros
-                        .methods
-                        .insert(macro_name.clone(), name.to_string());
-                }
-            }
-        }
+        *cls.body_macros.borrow_mut() = body_macros;
         let expanded_olc = OLC::new(&expanded);
         let method_env =
             DocumentEnv::new(env.base, &expanded_olc, env.uri()).with_source_map(&source_map);
@@ -382,7 +335,6 @@ impl MethodDetails {
             diagnostic.range = shifter.range(diagnostic.range);
             env.base.add_soft_diagnostic(diagnostic);
         }
-        let body_text = expanded[header_len..].to_string();
         let body_range = expanded_olc.span(header_len, expanded.len());
         // The signature's types are written relative to the class: its package and `Import`s.
         let qualified = |mut ty: Option<Ty>| {
@@ -391,20 +343,20 @@ impl MethodDetails {
             }
             ty
         };
-        let local_args: Vec<WithRange<NormalArg>> = (self.args().into_iter())
+        let args = inputs_of(&self.normal_args, &self.variadic_arg);
+        let local_args: Vec<WithRange<NormalArg>> = (args.into_iter())
             .map(|mut arg| {
                 arg.it.ty = qualified(arg.it.ty.take());
                 WithRange::new(arg.it, shifter.unrange(arg.range))
             })
             .collect();
-        let local_out = self.out.clone().map(|out| Some(qualified(out)));
+        let out = qualified(self.out.it.clone());
         // `%OnNew` is `%New`'s alone and takes `%New`'s own arguments, so it is no override.
         let overridden = (name != "%OnNew")
             .then(|| env.base.overridden_method(&cls.class.name, name))
             .flatten();
         if let Some((origin, TyProcedureOrAny::Procedure(sup))) = &overridden {
-            let out = local_out.it.clone().flatten();
-            check_override(env, cls, name, origin, sup, self, &local_args, out);
+            check_override(env, cls, name, origin, sup, self, &local_args, out.clone());
         }
         // The override check reports against the document; only what follows is relocated.
         let diagnostics_mark = env.base.soft_diagnostics_mark();
@@ -416,8 +368,8 @@ impl MethodDetails {
                 .collect(),
             None => vec![],
         };
-        let local_out = WithRange::new(local_out.it, shifter.unrange(local_out.range));
-        let in_doc_coordinates = std::cell::RefCell::new((Vec::new(), Vec::new()));
+        let local_out = WithRange::new(Some(out), shifter.unrange(self.out.range));
+        let mut in_doc_coordinates = (Vec::new(), Vec::new());
         // `?` is deferred until after relocation below, so an early return doesn't skip
         // relocating diagnostics/references/hints already recorded before the error.
         let code_env = method_env.for_member(
@@ -441,7 +393,7 @@ impl MethodDetails {
                 let body = MethodBody {
                     language,
                     mode,
-                    body: WithRange::new(&body_text, self.body.range),
+                    body: WithRange::new(&expanded[header_len..], self.body.range),
                 };
                 // Checked against the class document itself, in argument order, before the body;
                 // their diagnostics need no relocation, so they're set aside until that's done.
@@ -457,8 +409,7 @@ impl MethodDetails {
                 for default in &self.brace_defaults {
                     let range = match &default.value {
                         DefaultValue::Expr(expr) => default_env.range(expr),
-                        DefaultValue::Braces(text) => text.range,
-                        DefaultValue::Unbraced(text) => text.range,
+                        DefaultValue::Braces(text) | DefaultValue::Unbraced(text) => text.range,
                     };
                     flow.with_range(range, |flow| {
                         let ty = match &default.value {
@@ -502,23 +453,19 @@ impl MethodDetails {
                         }
                     });
                 }
-                let mut aside = in_doc_coordinates.borrow_mut();
+                let aside = &mut in_doc_coordinates;
                 aside.0.extend(env.base.soft_diagnostics_since(marks.0));
                 aside.1.extend(env.base.references_since(marks.1));
-                drop(aside);
                 body.check(&code_env, flow)
             },
             true,
-            true,
         );
+        let relocate = |range: &mut bindings::Range,
+                        related: &mut Vec<DiagnosticRelatedInformation>| {
+            relocate_local(range, related, &source_map, env.uri(), &shifter)
+        };
         for mut diagnostic in env.base.soft_diagnostics_since(diagnostics_mark) {
-            let fidelity = relocate_local(
-                &mut diagnostic.range,
-                &mut diagnostic.related_information,
-                &source_map,
-                env.uri(),
-                &shifter,
-            );
+            let fidelity = relocate(&mut diagnostic.range, &mut diagnostic.related_information);
             // A style finding in a macro's own text is its spelling, not the document's.
             if fidelity == Some(Fidelity::Inexact) && diagnostic.code.starts_with('S') {
                 continue;
@@ -548,7 +495,7 @@ impl MethodDetails {
             Some((shifter.range(source_map.map_lsp_range(range)?.0), filter))
         });
         env.line_filters.borrow_mut().extend(relocated);
-        let (diagnostics, references) = in_doc_coordinates.into_inner();
+        let (diagnostics, references) = in_doc_coordinates;
         for diagnostic in diagnostics {
             env.base.add_soft_diagnostic(diagnostic);
         }
@@ -556,13 +503,7 @@ impl MethodDetails {
             env.base.reference(source, target);
         }
         let creates = result.map_err(|mut err| {
-            relocate_local(
-                &mut err.range,
-                &mut err.related_information,
-                &source_map,
-                env.uri(),
-                &shifter,
-            );
+            relocate(&mut err.range, &mut err.related_information);
             err
         })?;
         if let Some(hint) = creates_hint(self.body.range.start, creates) {
@@ -592,7 +533,7 @@ impl<T: CheckCommandInner> CheckCommand for Ranged<T> {
 struct MethodBody<'a> {
     language: Option<bindings::Language>,
     mode: Option<&'a cos::CodeMode>,
-    body: WithRange<&'a String>,
+    body: WithRange<&'a str>,
 }
 
 impl<'b> CheckCommand for MethodBody<'b> {
@@ -646,19 +587,9 @@ fn declare_dims<'a>(
     flow: &mut Flow<'a>,
 ) -> Result<(), QuasiTypeError> {
     for cos::DimDeclaration { name, as_type } in bare.declarations.items.iter() {
-        let declared = match as_type.deref() {
-            Some(ty) => {
-                let ty = ty.deref();
-                match ty {
-                    cos::DimType::Simple(ty) => Ty::from(ty.print()),
-                    _ => {
-                        return Err(TypeErrorKind::Unimplemented {
-                            what: format!("Fancy #Dim type `{}`", ty.print()),
-                        }
-                        .into());
-                    }
-                }
-            }
+        let declared = match as_type.as_deref() {
+            Some(cos::DimType::Simple(ty)) => Ty::from(ty.print()),
+            Some(ty) => return Err(unimplemented(format!("Fancy #Dim type `{}`", ty.print()))),
             None => Ty::Any,
         };
         let declared = env.with_range(as_type.as_ref().map(|_| declared));
@@ -807,7 +738,7 @@ fn sql_publics(body: &ProcedureBody) -> HashSet<String> {
     let mut names = HashSet::new();
     walk_blocks(body, &mut |it| {
         if let Left(Command::ESQL(_, statement, _)) = it {
-            let hosts = sql::analyze(statement, None);
+            let hosts = sql::analyze(&(**statement).clone().desugar(), None);
             names.insert("SQLCODE".to_string());
             names.extend(
                 (hosts.reads.into_iter().chain(hosts.writes))
@@ -1054,12 +985,12 @@ impl CheckCommandInner for cos::EntryRefAndArgs {
                     let what = "A DO with a line offset to a label of the block";
                     refused_in_block(env, what, "<NOLINE>", env.range(proc));
                 }
-                check_legacy_label_call(env, flow, proc, args, false)?
+                check_legacy_label_call(env, flow, proc, args)?
             }
         };
         warn_if_discarding_status_or_boolean(flow, ret.as_ref());
         if diverges {
-            flow.handle_throw()?;
+            flow.handle_void()?;
         }
         Ok(())
     }
@@ -1117,11 +1048,7 @@ fn check_override(
         ty => ty.clone(),
     };
     // A value of `from` serves as one of `to`.
-    let serves = |from: &Ty, to: &Ty| {
-        env.base
-            .assert_value_compatible(&PowerTy::plain(from.clone()), to)
-            .is_ok()
-    };
+    let serves = |from: &Ty, to: &Ty| env.base.assert_compatible(from.clone(), to).is_ok();
     // `args` ends with the `args...` entry, which has a default: a caller holding the superclass
     // fills what it declares, so the override may drop nothing and require nothing past it.
     let (normal, variadic) = (method.normal_args.len(), method.variadic_arg.is_some());
@@ -1210,23 +1137,15 @@ fn check_legacy_label_call<'a>(
     flow: &mut Flow<'a>,
     proc: &Ranged<LegacyEntryRef>,
     args: &Option<MthArgList>,
-    extrinsic: bool,
 ) -> Result<Option<Ty>, QuasiTypeError> {
-    let label;
-    let offset;
-    let routine: Option<&ExtendedRoutineReference>;
-    match proc.deref() {
-        LegacyEntryRef::Label(lor) => {
-            label = Some(&lor.label);
-            offset = lor.offset.as_deref();
-            routine = lor.routine.as_ref();
-        }
-        LegacyEntryRef::Routine(rtn) => {
-            label = None;
-            offset = None;
-            routine = Some(rtn);
-        }
-    }
+    let (label, offset, routine) = match proc.deref() {
+        LegacyEntryRef::Label(lor) => (
+            Some(&lor.label),
+            lor.offset.as_deref(),
+            lor.routine.as_ref(),
+        ),
+        LegacyEntryRef::Routine(rtn) => (None, None, Some(rtn)),
+    };
     check_label_call(
         env,
         flow,
@@ -1235,7 +1154,7 @@ fn check_legacy_label_call<'a>(
         routine,
         args,
         env.range(proc),
-        extrinsic,
+        false,
     )
 }
 
@@ -1296,12 +1215,7 @@ fn check_goto_case<'a>(
                 goto(flow, e2)?;
             }
             Some(cos::FunArg::ColonDefault(default)) if i > 0 => goto(flow, default)?,
-            _ => {
-                return Err(TypeErrorKind::Unimplemented {
-                    what: "Goto $case argument".into(),
-                }
-                .into());
-            }
+            _ => return Err(unimplemented("Goto $case argument")),
         }
     }
     Ok(flow.handle_void()?)
@@ -1309,19 +1223,8 @@ fn check_goto_case<'a>(
 
 fn hint_public_list(env: &CodeEnv, names: &[String], position: bindings::Position) {
     if !names.is_empty() {
-        env.hint(InlayHint {
-            position,
-            label: format!(
-                "Public [{}]",
-                names
-                    .iter()
-                    .map(|name| name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            padding_left: true,
-            padding_right: false,
-        });
+        let label = format!("Public [{}]", names.join(", "));
+        env.hint(trailing_hint(position, label));
     }
 }
 
@@ -1341,6 +1244,18 @@ impl CheckCommandInner for cos::Block {
     }
 }
 
+pub(crate) fn keyword_style(kw: &KeywordUse, expected: &str) -> TypeErrorKind {
+    let sigil = match kw.kind {
+        KeywordKind::Command => "",
+        KeywordKind::Function | KeywordKind::Variable => "$",
+    };
+    TypeErrorKind::KeywordStyle {
+        kind: kw.kind,
+        found: format!("{sigil}{}", kw.text),
+        expected: format!("{sigil}{expected}"),
+    }
+}
+
 // What a node spells out, against the style: how its keywords are written, how its commas are
 // spaced.
 pub(crate) fn report_style(
@@ -1351,39 +1266,17 @@ pub(crate) fn report_style(
     let Some(style) = env.style() else {
         return;
     };
-    report_keyword_style(env, &style.keywords, keywords);
-    if let Some(space_after) = style.rules.space_after_comma {
-        report_comma_style(env, space_after, commas);
-    }
-}
-
-fn report_keyword_style(
-    env: &CodeEnv,
-    style: &crate::style::KeywordStyles,
-    keywords: impl IntoIterator<Item = KeywordUse>,
-) {
     for kw in keywords {
-        if let Some(expected) = style.expected(&kw) {
+        if let Some(expected) = style.keywords.expected(&kw) {
             let range = env.span(kw.start, kw.start + kw.text.len());
-            let sigil = match kw.kind {
-                KeywordKind::Command => "",
-                KeywordKind::Function | KeywordKind::Variable => "$",
-            };
-            env.soft_diagnostic(
-                TypeErrorKind::KeywordStyle {
-                    kind: kw.kind,
-                    found: format!("{sigil}{}", kw.text),
-                    expected: format!("{sigil}{expected}"),
-                }
-                .at(range),
-            );
+            env.soft_diagnostic(keyword_style(&kw, &expected).at(range));
         }
     }
-}
-
-// One space after and none before, or none on either side; a comma whose whitespace holds a
-// line break is layout, not spacing.
-fn report_comma_style(env: &CodeEnv, space_after: bool, commas: &[CommaAt]) {
+    // One space after and none before, or none on either side; a comma whose whitespace holds a
+    // line break is layout, not spacing.
+    let Some(space_after) = style.rules.space_after_comma else {
+        return;
+    };
     for comma in commas {
         let (start, end) = (comma.start - comma.before, comma.start + 1 + comma.after);
         if env.position(start).line != env.position(end).line {
@@ -1412,12 +1305,9 @@ impl CheckCommandInner for cos::Command {
                 // The current IRIS reference no longer describes an argumentless `Do` and its
                 // dotted block, so ascot doesn't model them: a hint, and checking goes on after.
                 let Some(args) = args.as_ref() else {
-                    flow.add_soft_diagnostic(
-                        TypeErrorKind::Unimplemented {
-                            what: "Do without arguments and its dotted block".into(),
-                        }
-                        .into(),
-                    );
+                    flow.add_soft_diagnostic(unimplemented(
+                        "Do without arguments and its dotted block",
+                    ));
                     return Ok(());
                 };
                 check_pc(pc, env, flow, |flow| {
@@ -1425,7 +1315,7 @@ impl CheckCommandInner for cos::Command {
                         check_pc(&arg.pc, env, flow, |flow| match &arg.entry_ref {
                             cos::DoTarget::Plain(entry_ref) => Ok(entry_ref.check(env, flow)?),
                             cos::DoTarget::Case(case) => check_do_case(env, flow, case),
-                            cos::DoTarget::Macro(call) => call.deref().check_as_command(env, flow),
+                            cos::DoTarget::Macro(call) => check_macro_call(call, env, flow),
                         })?;
                     }
                     Ok(())
@@ -1441,11 +1331,9 @@ impl CheckCommandInner for cos::Command {
                 })
             }
             cos::Command::DoWhile(cos::DoWhileCommand { iter, cnds, .. }) => {
-                let cnds = cnds.as_ref().ok_or_else(|| {
-                    QuasiTypeError::from(TypeErrorKind::Unimplemented {
-                        what: "do-while without conditions".into(),
-                    })
-                })?;
+                let cnds = cnds
+                    .as_ref()
+                    .ok_or_else(|| unimplemented("do-while without conditions"))?;
                 check_do_while(env, flow, env.range(iter.deref()), iter, cnds)
             }
             cos::Command::If(cos::IfCommand { cnds, branches, .. }) => {
@@ -1454,31 +1342,23 @@ impl CheckCommandInner for cos::Command {
                     && let Some(cos::IfBranches { thn, .. }) = branches
                     && let cos::Block::Curry(_) = thn.deref()
                 {
-                    env.soft_diagnostic(
-                        TypeErrorKind::NotAllowedIn {
-                            what: "A block in braces".into(),
-                            context: "an argumentless If",
-                            iris: "ERROR #1026",
-                        }
-                        .at(env.range(thn)),
+                    not_allowed_in(
+                        env,
+                        "A block in braces",
+                        "an argumentless If",
+                        "ERROR #1026",
+                        env.range(thn),
                     );
                 }
                 check_if(env, flow, cnds.as_ref(), branches)
             }
             cos::Command::While(cos::WhileCommand { cnds, bdy, .. }) => {
-                let cnds = cnds.as_ref().ok_or_else(|| {
-                    QuasiTypeError::from(TypeErrorKind::Unimplemented {
-                        what: "while without conditions".into(),
-                    })
-                })?;
+                let cnds = cnds
+                    .as_ref()
+                    .ok_or_else(|| unimplemented("while without conditions"))?;
                 check_while(env, flow, cnds, env.range(bdy.deref()), bdy)?;
 
-                env.hint(InlayHint {
-                    position: env.position(bdy.as_ref().end),
-                    label: "end while".to_string(),
-                    padding_left: true,
-                    padding_right: false,
-                });
+                env.hint(trailing_hint(env.position(bdy.as_ref().end), "end while"));
 
                 Ok(())
             }
@@ -1489,49 +1369,32 @@ impl CheckCommandInner for cos::Command {
                 check_pc(pc, env, flow, |flow| {
                     let args = args
                         .as_ref()
-                        .ok_or_else(|| {
-                            QuasiTypeError::from(TypeErrorKind::Unimplemented {
-                                what: "Goto without arguments".into(),
-                            })
-                        })?
+                        .ok_or_else(|| unimplemented("Goto without arguments"))?
                         .deref();
-                    let args: Vec<_> = args.items(env).collect();
-                    if args.len() != 1 {
-                        return Err(TypeErrorKind::Unimplemented {
-                            what: "Only goto with exactly one arg is supported".into(),
-                        }
-                        .into());
-                    }
-                    let GoToArg { location, pc } = args[0];
+                    let [GoToArg { location, pc }] = args.items(env).as_slice() else {
+                        return Err(unimplemented("Only goto with exactly one arg is supported"));
+                    };
                     check_pc(pc, env, flow, |flow| match location {
                         AllowCase::Plain(cos::Location(location)) => {
                             // A block's Goto must name a line the compiler can place: a label of
                             // the block, or another routine's entry. An indirect name or an
                             // offset is known only when the line runs.
                             let indirect = ("An indirect GOTO", "ERROR #1049");
-                            let refused = match location {
-                                AllowIndirection::Indirection(_) => Some(indirect),
-                                AllowIndirection::Plain(location) => match location.deref() {
-                                    LegacyEntryRef::Label(lor) if lor.routine.is_none() => {
-                                        match (lor.label.deref(), &lor.offset) {
-                                            (AllowIndirection::Indirection(_), _) => Some(indirect),
-                                            (_, Some(_)) => {
-                                                Some(("A GOTO with a line offset", "<NOLINE>"))
-                                            }
-                                            _ => None,
-                                        }
-                                    }
-                                    _ => None,
-                                },
-                            };
-                            if let Some((what, iris)) = refused {
-                                refused_in_block(env, what, iris, flow.range());
-                            }
                             match location {
                                 AllowIndirection::Plain(location) => {
                                     if let LegacyEntryRef::Label(lor) = location.deref()
                                         && lor.routine.is_none()
                                     {
+                                        let refused = match (lor.label.deref(), &lor.offset) {
+                                            (AllowIndirection::Indirection(_), _) => Some(indirect),
+                                            (_, Some(_)) => {
+                                                Some(("A GOTO with a line offset", "<NOLINE>"))
+                                            }
+                                            _ => None,
+                                        };
+                                        if let Some((what, iris)) = refused {
+                                            refused_in_block(env, what, iris, flow.range());
+                                        }
                                         let label = lor.label.print();
                                         if env.goto_leaves_block(&label) {
                                             return Err(
@@ -1545,10 +1408,11 @@ impl CheckCommandInner for cos::Command {
                                             flow.share_output(&entry.output);
                                         }
                                     }
-                                    let _ =
-                                        check_legacy_label_call(env, flow, location, &None, false)?;
+                                    let _ = check_legacy_label_call(env, flow, location, &None)?;
                                 }
                                 AllowIndirection::Indirection(indir) => {
+                                    let (what, iris) = indirect;
+                                    refused_in_block(env, what, iris, flow.range());
                                     let _ = indir.to_ty(env, flow)?;
                                 }
                             }
@@ -1564,29 +1428,29 @@ impl CheckCommandInner for cos::Command {
             cos::Command::Break(cos::BreakCommand { pc, exp, .. }) => {
                 check_pc(pc, env, flow, |_flow| {
                     if exp.is_some() {
-                        Err(TypeErrorKind::Unimplemented {
-                            what: "Break w/ argument".into(),
-                        }
-                        .into())
+                        Err(unimplemented("Break w/ argument"))
                     } else {
                         Ok(())
                     }
                 })
             }
-            cos::Command::Quit(cos::QuitCommand { pc, exp, .. }) => {
+            // What a `Quit`/`Return` hands back: a value that fails to check leaves as `Any`, and
+            // the failure is returned once the exit has ended the path, so what follows is checked
+            // as unreachable code, not as the continuation of a method that never returned.
+            cos::Command::Quit(cos::QuitCommand { pc, exp, .. })
+            | cos::Command::Return(cos::ReturnCommand { pc, exp, .. }) => {
                 check_pc(pc, env, flow, |flow| {
-                    let (ty, failed) =
-                        exit_value_or_any(exp.deref().as_ref().map(|e| exit_value(e, env, flow)));
-                    let ended = flow.handle_quit(env.with_range(exp.as_ref().map(|_| ty)));
+                    let checked = exp.deref().as_ref().map(|e| exit_value(e, env, flow));
+                    let (ty, failed) = match checked.transpose() {
+                        Ok(ty) => (ty, None),
+                        Err(err) => (Some(PowerTy::plain(Ty::Any)), Some(err)),
+                    };
+                    let value = env.with_range(exp.as_ref().map(|_| ty));
+                    let ended = match self {
+                        cos::Command::Quit(_) => flow.handle_quit(value),
+                        _ => flow.handle_return(value).map_err(Into::into),
+                    };
                     failed.map_or(ended, Err)
-                })
-            }
-            cos::Command::Return(cos::ReturnCommand { pc, exp, .. }) => {
-                check_pc(pc, env, flow, |flow| {
-                    let (ty, failed) =
-                        exit_value_or_any(exp.deref().as_ref().map(|e| exit_value(e, env, flow)));
-                    let ended = flow.handle_return(env.with_range(exp.as_ref().map(|_| ty)));
-                    failed.map_or(ended.map_err(Into::into), Err)
                 })
             }
             cos::Command::Continue(cos::ContinueCommand { pc, .. }) => {
@@ -1645,10 +1509,7 @@ impl CheckCommandInner for cos::Command {
                                 }
                             },
                             cos::AllowMacro::Macro(..) => {
-                                return Err(TypeErrorKind::Unimplemented {
-                                    what: "Kill macro".into(),
-                                }
-                                .into());
+                                return Err(unimplemented("Kill macro"));
                             }
                         }
                     }
@@ -1676,13 +1537,12 @@ impl CheckCommandInner for cos::Command {
                                             | SpecialVariable::NAMESPACE(_)
                                             | SpecialVariable::ROLES(_)
                                     ) {
-                                        env.soft_diagnostic(
-                                            TypeErrorKind::NotAllowedIn {
-                                                what: special.print(),
-                                                context: "a NEW command",
-                                                iris: "ERROR #1032; only $ESTACK, $ETRAP, $NAMESPACE and $ROLES can be NEWed",
-                                            }
-                                            .at(env.range(target)),
+                                        not_allowed_in(
+                                            env,
+                                            special.print(),
+                                            "a NEW command",
+                                            "ERROR #1032; only $ESTACK, $ETRAP, $NAMESPACE and $ROLES can be NEWed",
+                                            env.range(target),
                                         );
                                     }
                                 }
@@ -1748,13 +1608,12 @@ impl CheckCommandInner for cos::Command {
                 check_pc(pc, env, flow, |flow| {
                     if env.in_procedure_block() {
                         match flow.private_variables()? {
-                            Some(true) => env.soft_diagnostic(
-                                TypeErrorKind::NotAllowedIn {
-                                    what: "ZQUIT".into(),
-                                    context: "a procedure block with private variables",
-                                    iris: "<COMMAND> at run time",
-                                }
-                                .at(flow.range()),
+                            Some(true) => not_allowed_in(
+                                env,
+                                "ZQUIT",
+                                "a procedure block with private variables",
+                                "<COMMAND> at run time",
+                                flow.range(),
                             ),
                             Some(false) => env.soft_diagnostic(
                                 TypeErrorKind::ZQuitWithoutPrivates.at(flow.range()),
@@ -1763,6 +1622,9 @@ impl CheckCommandInner for cos::Command {
                         }
                     }
                     if let Some(exp) = exp {
+                        let clears_stack = |value: String, range| {
+                            env.soft_diagnostic(TypeErrorKind::ZQuitArgument { value }.at(range));
+                        };
                         match exp.to_power_ty(env, flow)? {
                             // Truncated: 1.5 unwinds like 1; 0, 0.5, a negative or a non-number
                             // act as a bare ZQUIT (measured).
@@ -1772,12 +1634,7 @@ impl CheckCommandInner for cos::Command {
                                     Const::String(s) => numeric_prefix(s).parse().unwrap_or(0.0),
                                 };
                                 if n < 1.0 {
-                                    env.soft_diagnostic(
-                                        TypeErrorKind::ZQuitArgument {
-                                            value: c.to_string(),
-                                        }
-                                        .at(flow.range()),
-                                    );
+                                    clears_stack(c.to_string(), flow.range());
                                 }
                             }
                             // A negative or decimal literal is no `Const`, but a literal still.
@@ -1786,20 +1643,10 @@ impl CheckCommandInner for cos::Command {
                                 let text = text.trim();
                                 if numeric_prefix(text) == text {
                                     if text.parse::<f64>().is_ok_and(|n| n < 1.0) {
-                                        env.soft_diagnostic(
-                                            TypeErrorKind::ZQuitArgument {
-                                                value: text.to_string(),
-                                            }
-                                            .at(flow.range()),
-                                        );
+                                        clears_stack(text.to_string(), flow.range());
                                     }
                                 } else {
-                                    env.soft_diagnostic(
-                                        TypeErrorKind::NotChecked {
-                                            what: "A non-literal ZQUIT argument",
-                                        }
-                                        .at(flow.range()),
-                                    );
+                                    not_checked(env, "A non-literal ZQUIT argument", flow.range());
                                 }
                             }
                         }
@@ -1919,7 +1766,8 @@ impl CheckCommandInner for cos::Command {
                     Ok(())
                 })
             }
-            cos::Command::Hang(cos::HangCommand { pc, e, .. }) => {
+            cos::Command::Hang(cos::HangCommand { pc, e, .. })
+            | cos::Command::ZNspace(cos::ZNspaceCommand { pc, e, .. }) => {
                 check_pc(pc, env, flow, |flow| e.inner_check(env, flow))
             }
             cos::Command::Job(cos::JobCommand { pc, args, .. }) => {
@@ -1963,12 +1811,8 @@ impl CheckCommandInner for cos::Command {
                                     }
                                 }
                                 Some(cos::AllowMacro::Plain(Right(namespace))) => {
-                                    env.soft_diagnostic(
-                                        TypeErrorKind::UndocumentedSyntax {
-                                            what: "A Job namespace without parentheses".to_string(),
-                                        }
-                                        .at(env.range(namespace)),
-                                    );
+                                    let what = "A Job namespace without parentheses";
+                                    undocumented_syntax(env, what, env.range(namespace));
                                     namespace.to_ty(env, flow)?;
                                 }
                                 _ => {}
@@ -1996,20 +1840,13 @@ impl CheckCommandInner for cos::Command {
                     for target in targets.items(env) {
                         target.check(env, flow)?;
                         if let Some((_, _, level)) = &target.level {
-                            env.soft_diagnostic(
-                                TypeErrorKind::UndocumentedSyntax {
-                                    what: "A `:` suffix on a ZKILL argument".to_string(),
-                                }
-                                .at(env.range(level)),
-                            );
+                            let what = "A `:` suffix on a ZKILL argument";
+                            undocumented_syntax(env, what, env.range(level));
                             let _ = level.to_ty(env, flow)?;
                         }
                     }
                     Ok(())
                 })
-            }
-            cos::Command::ZNspace(cos::ZNspaceCommand { pc, e, .. }) => {
-                check_pc(pc, env, flow, |flow| e.inner_check(env, flow))
             }
             cos::Command::Xecute(cos::XecuteCommand { pc, args, .. }) => {
                 check_pc(pc, env, flow, |flow| {
@@ -2069,7 +1906,7 @@ impl CheckCommandInner for cos::Command {
                     Ok(())
                 })
             }
-            cos::Command::CallMacro(x) => x.deref().check_as_command(env, flow),
+            cos::Command::CallMacro(x) => check_macro_call(x, env, flow),
             cos::Command::ESQL(_, statement, _) => check_embedded_sql(env, flow, statement),
             cos::Command::HTML(_, html, _) => check_embedded_expressions(flow, &html.print()),
             cos::Command::JS(cos::JSCommand { content, .. }) => {
@@ -2078,21 +1915,11 @@ impl CheckCommandInner for cos::Command {
             // An `Else` not following a line-level `If` is likewise undocumented and unmodeled:
             // its line is skipped with a hint, and checking goes on.
             cos::Command::ElseIf(..) => {
-                flow.add_soft_diagnostic(
-                    TypeErrorKind::Unimplemented {
-                        what: "Stand-alone ElseIf Command".to_string(),
-                    }
-                    .into(),
-                );
+                flow.add_soft_diagnostic(unimplemented("Stand-alone ElseIf Command"));
                 Ok(())
             }
             cos::Command::Else(..) => {
-                flow.add_soft_diagnostic(
-                    TypeErrorKind::Unimplemented {
-                        what: "Stand-alone Else Command".to_string(),
-                    }
-                    .into(),
-                );
+                flow.add_soft_diagnostic(unimplemented("Stand-alone Else Command"));
                 Ok(())
             }
             cos::Command::Halt(cos::HaltCommand { pc, .. }) => {
@@ -2151,18 +1978,6 @@ fn exit_value<'a>(
             Ok(ty)
         })
         .map_err(Into::into)
-}
-
-// What a `Quit`/`Return` hands back: a value that fails to check leaves as `Any`, and the failure
-// is returned once the exit has ended the path, so what follows is checked as unreachable code,
-// not as the continuation of a method that never returned.
-fn exit_value_or_any(
-    value: Option<Result<PowerTy, QuasiTypeError>>,
-) -> (Option<PowerTy>, Option<QuasiTypeError>) {
-    match value.transpose() {
-        Ok(ty) => (ty, None),
-        Err(err) => (Some(PowerTy::plain(Ty::Any)), Some(err)),
-    }
 }
 
 // One `if`/`elseif`/`else` branch's own checking failure (e.g. genuinely unreachable code, per
@@ -2318,12 +2133,7 @@ fn check_for<'a>(
     if let Some(block) = block
         && let cos::Block::Curry(block) = block.deref()
     {
-        env.hint(InlayHint {
-            position: env.position(block.end),
-            label: "end for".to_string(),
-            padding_left: true,
-            padding_right: false,
-        });
+        env.hint(trailing_hint(env.position(block.end), "end for"));
     }
 
     match iterator {
@@ -2399,9 +2209,7 @@ fn check_for_specs<'a, T>(
                 value.to_ty(env, flow)?
             }
         };
-        if declared.is_none() {
-            declared = Some(spec_ty);
-        }
+        declared.get_or_insert(spec_ty);
     }
     Ok(CheckForSpecs {
         declared: declared.unwrap(),
@@ -2521,18 +2329,39 @@ impl CheckCommandInner for Expr {
     }
 }
 
+fn unimplemented(what: impl Into<String>) -> QuasiTypeError {
+    TypeErrorKind::Unimplemented { what: what.into() }.into()
+}
+
+fn not_allowed_in(
+    env: &CodeEnv<'_>,
+    what: impl Into<String>,
+    context: &'static str,
+    iris: &'static str,
+    range: bindings::Range,
+) {
+    let kind = TypeErrorKind::NotAllowedIn {
+        what: what.into(),
+        context,
+        iris,
+    };
+    env.soft_diagnostic(kind.at(range));
+}
+
 // `what` is refused in a procedure block (IRIS: `iris`), reported when this is one.
 fn refused_in_block(env: &CodeEnv<'_>, what: &str, iris: &'static str, range: bindings::Range) {
     if env.in_procedure_block() {
-        env.soft_diagnostic(
-            TypeErrorKind::NotAllowedIn {
-                what: what.into(),
-                context: "a procedure block",
-                iris,
-            }
-            .at(range),
-        );
+        not_allowed_in(env, what, "a procedure block", iris, range);
     }
+}
+
+fn not_checked(env: &CodeEnv<'_>, what: &'static str, range: bindings::Range) {
+    env.soft_diagnostic(TypeErrorKind::NotChecked { what }.at(range));
+}
+
+fn undocumented_syntax(env: &WorkspaceEnv<'_>, what: impl Into<String>, range: bindings::Range) {
+    let what = what.into();
+    env.add_soft_diagnostic(TypeErrorKind::UndocumentedSyntax { what }.at(range).into());
 }
 
 fn check_io_parameters<'a>(
@@ -2567,12 +2396,8 @@ fn check_cast_receiver<'a>(
             flow.read(&var.print())?;
         }
         cos::CastReceiver::Parenthesized(inner) => {
-            env.soft_diagnostic(
-                TypeErrorKind::UndocumentedSyntax {
-                    what: "A receiver in parentheses after `##class(C)`".to_string(),
-                }
-                .at(env.range(inner)),
-            );
+            let what = "A receiver in parentheses after `##class(C)`";
+            undocumented_syntax(env, what, env.range(inner));
             check_cast_receiver(env, flow, inner)?
         }
     }
@@ -2710,7 +2535,7 @@ impl CheckCommandInner for cos::SetArgument {
             }
         };
         if self.value.deref().type_unclear() {
-            let (label, padding_left) = match env.inlay_hints().type_annotation {
+            let (label, padding_left) = match env.workspace.inlay_hints.type_annotation {
                 Some(bindings::TypeAnnotation::Colon) => (format!(": {}", ty), false),
                 _ => (format!("As {}", ty), true),
             };
@@ -2735,14 +2560,8 @@ impl CheckCommandInner for cos::SetArgument {
                 SetTarget::Special(var)
                     if multi && matches!(var.deref(), SpecialVariable::ZTRAP(_)) =>
                 {
-                    env.soft_diagnostic(
-                        TypeErrorKind::NotAllowedIn {
-                            what: "$ZTRAP".into(),
-                            context: "a multiple Set target",
-                            iris: "<UNIMPLEMENTED>",
-                        }
-                        .at(target_range),
-                    );
+                    let context = "a multiple Set target";
+                    not_allowed_in(env, "$ZTRAP", context, "<UNIMPLEMENTED>", target_range);
                 }
                 SetTarget::Special(special) => {
                     let literal = cos::OSString::parse(&self.value.print()).is_ok();
@@ -2852,11 +2671,7 @@ fn check_set_target<'a>(
 ) -> Result<(), QuasiTypeError> {
     match check_target(target, env, flow)? {
         Some(Left(local)) => flow.handle_set(local, source, range),
-        Some(Right((name, declared))) => {
-            env.check_pattern(&source, &declared, range, Some(&name));
-            (env.assert_value_compatible(&source, &declared))
-                .or_else(|err| err.raise(env, range, Some(name)))
-        }
+        Some(Right((name, declared))) => env.check_value(&source, &declared, range, Some(name)),
         None => Ok(()),
     }
 }
@@ -2926,12 +2741,7 @@ fn check_trap_set<'a>(
                 PowerTy::Const(Const::String(s)) if s.is_empty() => Ok(()),
                 PowerTy::Const(_) => flow.raise(env.in_try()),
                 _ => {
-                    env.soft_diagnostic(
-                        TypeErrorKind::NotChecked {
-                            what: "A non-literal $ECODE value",
-                        }
-                        .at(range),
-                    );
+                    not_checked(env, "A non-literal $ECODE value", range);
                     Ok(())
                 }
             };
@@ -2940,24 +2750,10 @@ fn check_trap_set<'a>(
     };
     // Clearing the trap is allowed there; a value IRIS can't read is invalid there (#1058).
     if env.in_try() && !matches!(value, PowerTy::Const(Const::String(text)) if text.is_empty()) {
-        env.soft_diagnostic(
-            TypeErrorKind::NotAllowedIn {
-                what: "An error trap".into(),
-                context: "a TRY block",
-                iris: "ERROR #1064",
-            }
-            .at(range),
-        );
+        not_allowed_in(env, "An error trap", "a TRY block", "ERROR #1064", range);
     }
     if var == TrapVar::ZTrap && !literal && env.in_procedure_block() {
-        env.soft_diagnostic(
-            TypeErrorKind::NotAllowedIn {
-                what: "A non-literal trap value".into(),
-                context: "a procedure block",
-                iris: "ERROR #1058",
-            }
-            .at(range),
-        );
+        refused_in_block(env, "A non-literal trap value", "ERROR #1058", range);
         flow.disarm_trap(var);
         return Ok(());
     }
@@ -2965,12 +2761,7 @@ fn check_trap_set<'a>(
         PowerTy::Const(Const::String(text)) => text.clone(),
         PowerTy::Const(Const::Integer(n)) => n.to_string(),
         _ => {
-            env.soft_diagnostic(
-                TypeErrorKind::NotChecked {
-                    what: "A non-literal trap value",
-                }
-                .at(range),
-            );
+            not_checked(env, "A non-literal trap value", range);
             flow.disarm_trap(var);
             return Ok(());
         }
@@ -2994,20 +2785,12 @@ fn check_ztrap_value<'a>(
     range: bindings::Range,
 ) -> Result<(), QuasiTypeError> {
     let in_procedure = env.in_procedure_block();
-    let refused = |what: &str| {
-        TypeErrorKind::NotAllowedIn {
-            what: what.into(),
-            context: "a procedure block",
-            iris: "ERROR #1058",
-        }
-        .at(range)
-    };
     let (star, text) = match text.strip_prefix('*') {
         Some(rest) => (true, rest),
         None => (false, text),
     };
-    if star && in_procedure {
-        env.soft_diagnostic(refused("A \"*\" trap"));
+    if star {
+        refused_in_block(env, "A \"*\" trap", "ERROR #1058", range);
     }
     let (label, offset, routine) = match LegacyEntryRef::parse(text) {
         Ok(LegacyEntryRef::Label(lor)) => (
@@ -3022,31 +2805,18 @@ fn check_ztrap_value<'a>(
         Err(_) => (None, false, None),
     };
     if offset {
-        env.soft_diagnostic(
-            TypeErrorKind::NotAllowedIn {
-                what: "A label offset".into(),
-                context: "a trap value",
-                iris: "ERROR #1059",
-            }
-            .at(range),
-        );
+        not_allowed_in(env, "A label offset", "a trap value", "ERROR #1059", range);
         return Ok(());
     }
     match (label, routine) {
         (_, Some(_)) if in_procedure => {
-            env.soft_diagnostic(refused("A routine-qualified trap label"))
+            refused_in_block(env, "A routine-qualified trap label", "ERROR #1058", range)
         }
         (label, Some(routine)) => {
             resolve_label_soft(env, label, routine, range)?;
         }
         (Some(label), None) => arm_handler(env, flow, TrapVar::ZTrap, label, range)?,
-        (None, None) => env.soft_diagnostic(
-            TypeErrorKind::CannotFindLabel {
-                label: text.to_string(),
-                routine: InRoutine(None),
-            }
-            .at(range),
-        ),
+        (None, None) => cannot_find_label(env, text.to_string(), range),
     }
     Ok(())
 }
@@ -3062,8 +2832,7 @@ fn check_etrap_command<'a>(
     let line = cos::CommandLine::<cos::SGap>::parse(text).ok();
     let commands: Vec<&Command> = line
         .iter()
-        .flat_map(|line| line.commands.iter())
-        .flat_map(|commands| commands.items.iter())
+        .flat_map(commands_of)
         .map(Deref::deref)
         .collect();
     if let [
@@ -3102,12 +2871,7 @@ fn check_etrap_command<'a>(
             _ => {}
         }
     }
-    env.soft_diagnostic(
-        TypeErrorKind::NotChecked {
-            what: "The $ETRAP command",
-        }
-        .at(range),
-    );
+    not_checked(env, "The $ETRAP command", range);
     Ok(())
 }
 
@@ -3124,6 +2888,11 @@ fn sets_etrap(set: &SetCommand) -> bool {
     })
 }
 
+fn cannot_find_label(env: &CodeEnv<'_>, label: String, range: bindings::Range) {
+    let routine = InRoutine(None);
+    env.soft_diagnostic(TypeErrorKind::CannotFindLabel { label, routine }.at(range));
+}
+
 // `label` is a handler of this body, or missing. Once armed, its returns are the body's, and the
 // states from here on join into what it is checked from (see `check_label_body`). A `$ZTRAP` in
 // a procedure block can't name a label outside it; a `$ETRAP`'s GOTO can (measured).
@@ -3135,13 +2904,7 @@ fn arm_handler<'a>(
     range: bindings::Range,
 ) -> Result<(), QuasiTypeError> {
     let Some(entry) = env.label_entry(&label) else {
-        env.soft_diagnostic(
-            TypeErrorKind::CannotFindLabel {
-                label,
-                routine: InRoutine(None),
-            }
-            .at(range),
-        );
+        cannot_find_label(env, label, range);
         return Ok(());
     };
     if entry.outside_block && var == TrapVar::ZTrap {
@@ -3480,46 +3243,29 @@ fn narrow_is_a<'a, T: Print>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<Option<PowerTy>, QuasiTypeError> {
-    if !matches!(op.mem.id().as_str(), "%IsA" | "%Extends") {
-        return Ok(None);
+    if matches!(op.mem.id().as_str(), "%IsA" | "%Extends")
+        && let Some(args) = &op.args
+        && let [arg] = args.items(env).as_slice()
+        && let Some(cos::MthArg::Expr { expr, expand: None }) = arg.deref()
+        && let Some(Const::String(class)) = Const::from_literal(&expr.print())
+        && let ExprOps::Base(atom) = base.deref()
+        && let ParenedExpr::Normal(atom) = atom.deref()
+        && let AtomicExpr::Variable(variable) = atom.deref().deref()
+        && let Left(local) = variable.as_local(env, flow)?
+        && local.subs.is_empty()
+    {
+        let old_ty = flow.handle_get(local.clone())?.to_ty(env).ok();
+        let target = Ty::from(class);
+        let narrowed = match &old_ty {
+            Some(old) if env.is_class_or_subclass(&target, old) == Some(false) => old.clone(),
+            _ => target,
+        };
+        let var = flow.fresh();
+        let cases = vec![("0", old_ty), ("1", Some(narrowed))];
+        flow.handle_refine(local, PowerTy::case(var, cases, None))?;
+        return Ok(Some(PowerTy::bind(var)));
     }
-    let Some(args) = &op.args else {
-        return Ok(None);
-    };
-    let [arg] = args.items(env).as_slice() else {
-        return Ok(None);
-    };
-    let Some(cos::MthArg::Expr { expr, expand: None }) = arg.deref() else {
-        return Ok(None);
-    };
-    let Some(Const::String(class)) = Const::from_literal(&expr.print()) else {
-        return Ok(None);
-    };
-    let ExprOps::Base(atom) = base.deref() else {
-        return Ok(None);
-    };
-    let ParenedExpr::Normal(atom) = atom.deref() else {
-        return Ok(None);
-    };
-    let AtomicExpr::Variable(variable) = atom.deref().deref() else {
-        return Ok(None);
-    };
-    let Left(local) = variable.as_local(env, flow)? else {
-        return Ok(None);
-    };
-    if !local.subs.is_empty() {
-        return Ok(None);
-    }
-    let old_ty = flow.handle_get(local.clone())?.to_ty(env).ok();
-    let target = Ty::from(class);
-    let narrowed = match &old_ty {
-        Some(old) if env.is_class_or_subclass(&target, old) == Some(false) => old.clone(),
-        _ => target,
-    };
-    let var = flow.fresh();
-    let cases = vec![("0", old_ty), ("1", Some(narrowed))];
-    flow.handle_refine(local, PowerTy::case(var, cases, None))?;
-    Ok(Some(PowerTy::bind(var)))
+    Ok(None)
 }
 
 // The base of a member operation, keeping a collection property a collection (rather than its
@@ -3548,7 +3294,7 @@ fn base_property<'a, T: Print>(
     referenced(
         env,
         range,
-        env.resolve_mem::<Properties<Read>>(&obj, mem.id(), range, true),
+        env.resolve_mem::<Properties<Read>>(&obj, mem.id(), range),
     )
 }
 
@@ -3581,61 +3327,46 @@ fn collection_method(
 ) -> Option<std::sync::Arc<TyProcedure>> {
     let key = kind.key_ty();
     let element = element.clone();
-    let arg = |name: &str, ty: Ty, mode| NormalArg {
-        mode,
-        name: name.to_string(),
-        ty: Some(ty),
-        default: None,
-        declared_at: None,
-        variadic: false,
-    };
     let (normal_args, out) = match name {
         // The `*OfDT` classes default the key and take `RemoveAt(key)`; the `*OfObj` classes
         // require it and take `RemoveAt(key, Output success)`. An unknown element gets both.
         "GetAt" => {
-            let mut key = arg("key", key, None);
-            if datatype != Some(false) {
-                key.default = Some(
-                    match kind {
-                        CollectionClass::List => "0",
-                        CollectionClass::Array => "\"\"",
-                    }
-                    .into(),
-                );
-            }
-            (vec![key], element)
+            let default = (datatype != Some(false)).then_some(match kind {
+                CollectionClass::List => "0",
+                CollectionClass::Array => "\"\"",
+            });
+            (vec![arg(None, "key", key, default)], element)
         }
         "RemoveAt" => {
-            let mut args = vec![arg("key", key, None)];
+            let mut args = vec![arg(None, "key", key, None)];
             if datatype != Some(true) {
-                args.push(arg("success", Ty::from("%Boolean"), Some(RefMode::Output)));
+                args.push(arg(Some(RefMode::Output), "success", "%Boolean", None));
             }
             (args, element)
         }
-        "GetNext" | "GetPrevious" => (vec![arg("key", key, Some(RefMode::ByRef))], element),
+        "GetNext" | "GetPrevious" => (vec![arg(Some(RefMode::ByRef), "key", key, None)], element),
         "SetAt" => (
-            vec![arg("element", element, None), arg("key", key, None)],
+            vec![
+                arg(None, "element", element, None),
+                arg(None, "key", key, None),
+            ],
             Ty::from("%Status"),
         ),
-        "Insert" if kind == CollectionClass::List => {
-            (vec![arg("element", element, None)], Ty::from("%Status"))
-        }
+        "Insert" if kind == CollectionClass::List => (
+            vec![arg(None, "element", element, None)],
+            Ty::from("%Status"),
+        ),
         "InsertAt" if kind == CollectionClass::List => (
-            vec![arg("element", element, None), arg("key", key, None)],
+            vec![
+                arg(None, "element", element, None),
+                arg(None, "key", key, None),
+            ],
             Ty::from("%Status"),
         ),
         "Count" => (vec![], Ty::from("%Integer")),
         _ => return None,
     };
-    Some(std::sync::Arc::new(TyProcedure {
-        normal_args,
-        variadic_arg: None,
-        out: Some(out),
-        procedure_block: Some(vec![]),
-        formal_list: true,
-        uri: None,
-        declared_at: None,
-    }))
+    Some(generated_procedure(normal_args, None, out))
 }
 
 // `$SYSTEM.A.B` as the class `%SYSTEM.A.B`, however many parts: the `%SYSTEM` classes have no
@@ -3692,22 +3423,22 @@ fn check_member<'a>(
     let name = mem.id();
     match (mem.is_parameter(), args) {
         (true, None) => {
-            let parameter = env.resolve_mem::<Parameters>(&ty, name, range, true);
+            let parameter = env.resolve_mem::<Parameters>(&ty, name, range);
             Ok(Some(referenced(env, range, parameter)?))
         }
         (true, Some(_)) => parameter_is_constant(env, &ty, name, range),
         (false, None) => {
-            let property = env.resolve_mem::<Properties<Read>>(&ty, name, range, true);
+            let property = env.resolve_mem::<Properties<Read>>(&ty, name, range);
             Ok(Some(env.value_ty(&referenced(env, range, property)?)))
         }
         // A method anywhere in the chain before a property anywhere, as IRIS resolves it, and the
         // `%DispatchMethod` hook once neither has the name.
         (false, Some(args)) => {
-            let method = match env.find_mem::<Methods>(&ty, &name, range, true)? {
+            let method = match env.find_mem::<Methods>(&ty, &name, range)? {
                 Some(method) => Some(method),
                 // `..Prop(subs)`: a property, which IRIS requires to be multidimensional, its node
                 // typed like the property.
-                None => match env.lookup_mem::<Properties<Called>>(&ty, &name, range, true)? {
+                None => match env.lookup_mem::<Properties<Called>>(&ty, &name, range)? {
                     Some(property) => {
                         let property = referenced(env, range, Ok(property))?;
                         return match property {
@@ -3725,13 +3456,13 @@ fn check_member<'a>(
                             _ => Err(TypeErrorKind::NotMultidimensional { name }.into()),
                         };
                     }
-                    None => env.dispatched_mem::<Methods>(&ty, &name, range, true),
+                    None => env.dispatched_mem::<Methods>(&ty, &name, range),
                 },
             };
             let method = match method {
                 Some(method) => Ok(method),
                 // Neither: reported as a missing method.
-                None => env.resolve_mem::<Methods>(&ty, name.clone(), range, true),
+                None => env.resolve_mem::<Methods>(&ty, name.clone(), range),
             };
             let method = referenced(env, range, method)?;
             check_call(env, flow, method, args.items(env), range)
@@ -3755,7 +3486,7 @@ fn require_multidimensional<'a>(
     }
     let name = member.id();
     let property =
-        env.lookup_mem::<Properties<Read>>(&env.this_ty(flow), &name, env.range(member), true)?;
+        env.lookup_mem::<Properties<Read>>(&env.this_ty(flow), &name, env.range(member))?;
     match property.map(|property| property.ty) {
         None
         | Some(
@@ -3825,7 +3556,7 @@ fn parameter_is_constant<T>(
     name: String,
     range: bindings::Range,
 ) -> Result<T, QuasiTypeError> {
-    let parameter = env.resolve_mem::<Parameters>(ty, name.clone(), range, true);
+    let parameter = env.resolve_mem::<Parameters>(ty, name.clone(), range);
     referenced(env, range, parameter)?;
     Err(TypeErrorKind::ParameterIsConstant { name }.into())
 }
@@ -3846,9 +3577,9 @@ fn check_set_member<'a>(
     let property = match subs {
         Some(subs) => {
             builtins::check_args_any(env, flow, subs.items(env))?;
-            env.resolve_mem::<Properties<AssignNode>>(&obj, name.clone(), range, true)
+            env.resolve_mem::<Properties<AssignNode>>(&obj, name.clone(), range)
         }
-        None => env.resolve_mem::<Properties<Assign>>(&obj, name.clone(), range, true),
+        None => env.resolve_mem::<Properties<Assign>>(&obj, name.clone(), range),
     };
     let property = referenced(env, range, property)?;
     let Some(subs) = subs else {
@@ -3948,9 +3679,7 @@ fn check_param_arg<'a>(
                 return Ok(());
             }
             flow.with_range(env.range(arg), |flow| flow.value(&source, || expr.print()))?;
-            env.check_pattern(&source, &target, env.range(arg), Some(&par.name));
-            (env.assert_value_compatible(&source, &target))
-                .or_else(|err| err.raise(env, env.range(arg), Some(par.name)))?;
+            env.check_value(&source, &target, env.range(arg), Some(par.name))?;
         }
         Some(cos::MthArg::ByRef { target, .. }) => {
             check_dottable(env, target, env.range(arg));
@@ -3991,13 +3720,12 @@ fn check_dottable(env: &CodeEnv<'_>, target: &SetTarget, range: bindings::Range)
                 )
         });
     if !dottable {
-        env.soft_diagnostic(
-            TypeErrorKind::NotAllowedIn {
-                what: "Anything but a variable name or an indirection".into(),
-                context: "a by-reference argument",
-                iris: "ERROR #1010/#1011",
-            }
-            .at(range),
+        not_allowed_in(
+            env,
+            "Anything but a variable name or an indirection",
+            "a by-reference argument",
+            "ERROR #1010/#1011",
+            range,
         );
     }
 }
@@ -4056,17 +3784,13 @@ fn check_call<'a, 'b>(
                     break;
                 }
             }
-            for i in count..base.normal_args.len() {
-                if let Some(par) = base.get_arg(i)
-                    && par.required()
-                {
-                    let declared_at = Option::zip(base.uri.clone(), par.declared_at)
-                        .map(|(uri, range)| bindings::Location::new(uri, range));
-                    flow.add_soft_diagnostic(QuasiTypeError::too_few_arguments(
-                        par.name,
-                        declared_at,
-                    ));
-                }
+            for par in (base.normal_args.iter().skip(count)).filter(|par| par.required()) {
+                let declared_at = Option::zip(base.uri.clone(), par.declared_at)
+                    .map(|(uri, range)| bindings::Location::new(uri, range));
+                flow.add_soft_diagnostic(QuasiTypeError::too_few_arguments(
+                    par.name.clone(),
+                    declared_at,
+                ));
             }
             match &base.procedure_block {
                 Some(names) => {
@@ -4107,46 +3831,28 @@ impl CheckExprInner for MacroCallStruct {
     ) -> Result<PowerTy, QuasiTypeError> {
         // Anything reaching here survived expansion: a compile-time macro (see
         // `MacroDefinition::is_compile_time`), whose value is simply unknown, or an undefined one.
-        self.check_as_command(env, flow).map(|()| Ty::Any.into())
+        check_macro_call(self, env, flow).map(|()| Ty::Any.into())
     }
 }
 
-fn similar_macro_names<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Vec<String> {
-    top_similar(name, candidates, 20)
-}
-
-trait MacroCallStructExt {
-    fn check_args<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<(), QuasiTypeError>;
-    fn check_as_command<'a>(
-        &self,
-        env: &CodeEnv<'a>,
-        flow: &mut Flow<'a>,
-    ) -> Result<(), QuasiTypeError>;
-}
-
-impl MacroCallStructExt for MacroCallStruct {
-    fn check_args<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<(), QuasiTypeError> {
-        for arg in self.args.iter().flat_map(|args| args.items.iter()) {
-            check_macro_arg_as_expr(arg, &Ty::Any, env, flow)?;
+fn check_macro_call<'a>(
+    call: &MacroCallStruct,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<(), QuasiTypeError> {
+    let name = call.name.print();
+    match env.macro_definition(&name) {
+        Some(def) if def.splices_text() => Ok(()),
+        Some(_) => call
+            .args
+            .iter()
+            .flat_map(|args| args.items.iter())
+            .try_for_each(|arg| check_macro_arg_as_expr(arg, env, flow)),
+        None => Err(TypeErrorKind::UndefinedMacro {
+            name: name.clone(),
+            suggestions: Suggestions(top_similar(&name, env.known_macro_names(), 20)),
         }
-        Ok(())
-    }
-
-    fn check_as_command<'a>(
-        &self,
-        env: &CodeEnv<'a>,
-        flow: &mut Flow<'a>,
-    ) -> Result<(), QuasiTypeError> {
-        let name = self.name.print();
-        match env.macro_definition(&name) {
-            Some(def) if def.splices_text() => Ok(()),
-            Some(_) => self.check_args(env, flow),
-            None => Err(TypeErrorKind::UndefinedMacro {
-                name: name.clone(),
-                suggestions: Suggestions(similar_macro_names(&name, env.known_macro_names())),
-            }
-            .into()),
-        }
+        .into()),
     }
 }
 
@@ -4154,24 +3860,16 @@ impl MacroCallStructExt for MacroCallStruct {
 // is re-parsed as an expression here, which the env shifted to its start places in the document.
 fn check_macro_arg_as_expr<'a>(
     arg: &Ranged<cos::MacroArg>,
-    expected_ty: &Ty,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<(), QuasiTypeError> {
-    let expr = expr_from_macro_arg(arg).map_err(|()| {
+    let expr = ExprEntry::parse(&arg.print()).map_err(|_| {
         QuasiTypeError::from(TypeErrorKind::InvalidMacroArgument {
             reason: "expected an expression".into(),
         })
     })?;
-    let ty = expr.to_ty(&env.shifted(arg.start), flow)?;
-    env.assert_compatible(ty, expected_ty)
-        .map_err(Incompatible::general)
-}
-
-fn expr_from_macro_arg(value: &Vec<MacroArgUnit>) -> Result<Expr, ()> {
-    let value = value.print();
-    let value = ExprEntry::parse(&value).or(Err(()))?;
-    Ok(value.into_inner().into_inner())
+    let expr = expr.into_inner().into_inner();
+    expr.to_ty(&env.shifted(arg.start), flow).map(drop)
 }
 
 impl CheckExprInner for Variable {
@@ -4317,10 +4015,7 @@ impl CheckExprInner for AtomicExpr {
                 true,
             )?),
             AtomicExpr::CacheDirectCallback(..) => Err(TypeErrorKind::CacheDirectCallback.into()),
-            AtomicExpr::QuoteExpression { .. } => Err(TypeErrorKind::Unimplemented {
-                what: "'##quoteExp(...)'".to_string(),
-            }
-            .into()),
+            AtomicExpr::QuoteExpression { .. } => Err(unimplemented("'##quoteExp(...)'")),
             // The inner expression runs in the compiler, not here, and its text becomes the code.
             AtomicExpr::CompileTime { .. } => Ok(Ty::Any.into()),
         }
@@ -4490,18 +4185,14 @@ impl CheckExprInner for cos::DAO {
     ) -> Result<PowerTy, QuasiTypeError> {
         match self {
             cos::DAO::Obj { content, .. } => {
-                if let Some(content) = content.as_ref() {
-                    for bind in content.items(env) {
-                        bind.value.check(env, flow)?;
-                    }
+                for bind in content.iter().flat_map(|content| content.items(env)) {
+                    bind.value.check(env, flow)?;
                 }
                 Ok(Ty::from("%DynamicObject").into())
             }
             cos::DAO::Arr { content, .. } => {
-                if let Some(content) = content.as_ref() {
-                    for item in content.items(env) {
-                        item.check(env, flow)?;
-                    }
+                for item in content.iter().flat_map(|content| content.items(env)) {
+                    item.check(env, flow)?;
                 }
                 Ok(Ty::from("%DynamicArray").into())
             }
@@ -4610,14 +4301,9 @@ impl VariableExt for Variable {
         env: &CodeEnv<'a>,
         flow: &mut Flow<'a>,
     ) -> Result<Either<Local, PowerTy>, QuasiTypeError> {
-        let subs = if let Some(subs) = self.subs.as_deref() {
-            subs.items
-                .iter()
-                .map(|item| item.to_ty(env, flow))
-                .collect::<Result<Vec<_>, _>>()?
-        } else {
-            vec![]
-        };
+        let subs = (self.subs.iter().flat_map(|subs| subs.items.iter()))
+            .map(|item| item.to_ty(env, flow))
+            .collect::<Result<Vec<_>, _>>()?;
         match &self.base {
             AllowMacro::Plain(this) => match this {
                 VariableBase::Local(name) => Ok(Left(Local {
@@ -4631,7 +4317,7 @@ impl VariableExt for Variable {
                 // in-memory value) both name the same property, so they resolve identically here
                 // — ascot only tracks a property's type, not its in-memory-vs-stored value.
                 VariableBase::Instance(mem) => {
-                    check_instance_member(env, flow, env.range(mem.deref()), quotable_name(mem))
+                    check_instance_member(env, flow, env.range(mem.deref()), mem.name())
                 }
                 VariableBase::RowInstance(mem) => {
                     check_instance_member(env, flow, env.range(mem.deref()), mem.deref().print())
@@ -4651,19 +4337,10 @@ fn undocumented_instance<'a, P>(
     prefix: &str,
     var: &Ranged<Prefix<P, Ranged<QuotableClassMemberName>>>,
 ) -> Result<Either<Local, PowerTy>, QuasiTypeError> {
-    env.soft_diagnostic(
-        TypeErrorKind::UndocumentedSyntax {
-            what: format!("The `{prefix}` property prefix"),
-        }
-        .at(env.range(var)),
-    );
+    let what = format!("The `{prefix}` property prefix");
+    undocumented_syntax(env, what, env.range(var));
     let mem = &var.prefixed;
-    check_instance_member(env, flow, env.range(mem), quotable_name(mem))
-}
-
-// `i%"%%OID"` names the member without its quotes.
-fn quotable_name(name: &QuotableClassMemberName) -> String {
-    name.name()
+    check_instance_member(env, flow, env.range(mem), mem.name())
 }
 
 fn check_instance_member(
@@ -4679,7 +4356,7 @@ fn check_instance_member(
         }
         Some(ClsOrIns::Ins(cty)) => {
             let obj = Ty::OREF(ClsOrIns::Ins(cty));
-            let member = env.resolve_mem::<Properties<Read>>(&obj, mem, mem_range, true);
+            let member = env.resolve_mem::<Properties<Read>>(&obj, mem, mem_range);
             Ok(Right(
                 env.value_ty(&referenced(env, mem_range, member)?).into(),
             ))
@@ -4710,11 +4387,7 @@ impl AsCommandLines<SGap1> for RoutineMain {
 
 // The span of `main`'s commands, for highlighting the whole body in a "missing QUIT" diagnostic.
 fn body_end_range(env: &CodeEnv<'_>, main: &RoutineMain) -> Option<bindings::Range> {
-    let mut commands = main.as_command_lines().flat_map(|line| {
-        line.commands
-            .iter()
-            .flat_map(|commands| commands.items.iter())
-    });
+    let mut commands = main.as_command_lines().flat_map(commands_of);
     let first = commands.next()?;
     let end = commands.last().map_or(first.end, |last| last.end);
     Some(env.span(first.start, end))
@@ -4753,7 +4426,6 @@ fn check_procedure(
         public_list,
         env.with_range(this.header.as_ref().map(|_| None)),
         |flow| check_block_body(&this.body, &env, flow, true),
-        true,
         false,
     )?;
     if let Some(hint) = creates_hint(details.name.range.end, creates) {
@@ -4815,7 +4487,6 @@ pub(crate) fn check_rtn(
             Some((details, matches!(elem, cos::RoutineElement::Procedure(_))))
         })
         .collect();
-    let min_description_lines = min_description_lines(env);
     let definitions = crate::Definitions::over(definitions);
     let env = env.for_routine(env::scoped_labels(env.uri(), &labels), &definitions);
     let mut diagnostics = Vec::new();
@@ -4827,24 +4498,12 @@ pub(crate) fn check_rtn(
     diagnostics.extend(check_loose_lines(&env, &rtn.main, label_at(0)));
     for (i, (elem, details)) in elements.iter().enumerate() {
         let Some(details) = details else { continue };
-        if let Some(min) = min_description_lines
-            && details.formal_list
-            && details.doc.is_empty()
-        {
+        if details.formal_list && details.doc.is_empty() {
             let lines = match elem {
                 cos::RoutineElement::Procedure(p) => body_lines(env.range(&p.body), true),
                 cos::RoutineElement::Subroutine(s) => body_lines(env.range(&s.body), false),
             };
-            if lines >= min {
-                diagnostics.push(
-                    TypeErrorKind::Undescribed {
-                        kind: "label".to_string(),
-                        lines,
-                    }
-                    .at(details.name.range)
-                    .into(),
-                );
-            }
+            diagnostics.extend(undescribed(env.style(), "label", lines, details.name.range));
         }
         check_argument_order(env.style(), &details.normal_args, &mut diagnostics);
         let result = match elem {
@@ -4869,20 +4528,22 @@ pub(crate) fn check_rtn(
     diagnostics
 }
 
-// The style's `require_description.min_body_lines`, if set.
-fn min_description_lines(env: &DocumentEnv) -> Option<usize> {
-    let rules = &env.style()?.rules;
-    Some(rules.require_description.as_ref()?.min_body_lines as usize)
+// A `kind` wanting a description: its body is `lines` lines, the style's minimum or more.
+fn undescribed(
+    style: Option<&crate::style::Styles>,
+    kind: &str,
+    lines: usize,
+    range: bindings::Range,
+) -> Option<bindings::Diagnostic> {
+    let min = style?.rules.require_description.as_ref()?.min_body_lines as usize;
+    let kind = kind.to_string();
+    (lines >= min).then(|| TypeErrorKind::Undescribed { kind, lines }.at(range).into())
 }
 
 // The lines a body spans, blank ones included; between the braces, for a body in them.
 fn body_lines(range: bindings::Range, braced: bool) -> usize {
     let spanned = (range.end.line - range.start.line) as usize;
-    if braced {
-        spanned.saturating_sub(1)
-    } else {
-        spanned
-    }
+    spanned.saturating_sub(usize::from(braced))
 }
 
 // What IRIS does with a class keyword it can't place: refuse the class for a bad `ClassType`,
@@ -4904,6 +4565,12 @@ fn class_keyword_issue(issue: &WithRange<details::KeywordIssue>) -> TypeError {
     }
 }
 
+fn undocumented(syntax: &[WithRange<String>]) -> impl Iterator<Item = bindings::Diagnostic> {
+    syntax.iter().cloned().map(|WithRange { it: what, range }| {
+        TypeErrorKind::UndocumentedSyntax { what }.at(range).into()
+    })
+}
+
 pub(crate) fn check_cls(
     env: &DocumentEnv,
     cls: &details::ClassDetails,
@@ -4912,15 +4579,7 @@ pub(crate) fn check_cls(
     for issue in &cls.keyword_issues {
         diagnostics.push(class_keyword_issue(issue).into());
     }
-    for what in &cls.undocumented {
-        diagnostics.push(
-            TypeErrorKind::UndocumentedSyntax {
-                what: what.it.clone(),
-            }
-            .at(what.range)
-            .into(),
-        );
-    }
+    diagnostics.extend(undocumented(&cls.undocumented));
     // A superclass is checked where it is named, like a `##class()` or a declared type; past one
     // nobody can see, a member lookup ends in a hint rather than an error (see `find`).
     for sup in &cls.extends {
@@ -4938,14 +4597,14 @@ pub(crate) fn check_cls(
     // resolved silently (no diagnostic on failure, unlike an explicit `Include`).
     let mut macro_definitions = env.base.implicit_class_definitions();
     // An `Include` is inherited: a subclass sees every include file of its superclasses too.
-    let (inherited_definitions, _) = env
-        .base
-        .resolve_class_includes(&env.base.inherited_include_names(cls));
+    let inherited_includes = env.base.inherited_include_names(cls);
+    let (inherited_definitions, _) = env.base.resolve_class_includes(&inherited_includes);
     macro_definitions.extend(inherited_definitions);
     let include_names: Vec<String> = cls.include_names.iter().map(|i| i.it.clone()).collect();
     let (own_definitions, failed_includes) = env.base.resolve_class_includes(&include_names);
+    let workspace = env.base.workspace;
     for include in &cls.include_names {
-        if let Some(location) = env.base.include_definition(&include.it) {
+        if let Some(location) = workspace.inc_definition(&include.it) {
             env.base.reference(include.range, location);
         }
     }
@@ -4973,11 +4632,11 @@ pub(crate) fn check_cls(
     members.sort_by(|a, b| a.name.it.cmp(&b.name.it));
     let mut include_labels = Labels::new();
     let mut seen = HashSet::new();
-    for include in (env.base.inherited_include_names(cls).iter())
+    for include in (inherited_includes.iter())
         .chain(&include_names)
         .filter(|include| seen.insert(include.as_str()))
     {
-        let labels = env.base.include_labels(std::slice::from_ref(include));
+        let labels = workspace.include_labels(std::slice::from_ref(include));
         for member in &members {
             if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
                 && !method.is_abstract
@@ -5017,24 +4676,14 @@ pub(crate) fn check_cls(
             Location::new(env.uri().to_string(), kept.range),
         )));
     }
-    let min_description_lines = min_description_lines(env);
+    let style = env.base.style();
     for member in members {
         if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
-            && let Some(min) = min_description_lines
             && !method.is_private
             && member.doc.is_empty()
         {
             let lines = body_lines(method.body.range, true);
-            if lines >= min {
-                diagnostics.push(
-                    TypeErrorKind::Undescribed {
-                        kind: "method".to_string(),
-                        lines,
-                    }
-                    .at(member.name.range)
-                    .into(),
-                );
-            }
+            diagnostics.extend(undescribed(style, "method", lines, member.name.range));
         }
         if let MemberKindSpecificDetails::Index(index) = &member.kind {
             let this = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.name.it.clone())));
@@ -5049,7 +4698,7 @@ pub(crate) fn check_cls(
                 let property = key.it.split('.').next().unwrap_or_default().to_string();
                 let property = env
                     .base
-                    .resolve_mem::<Properties<Indexed>>(&this, property, key_range, true);
+                    .resolve_mem::<Properties<Indexed>>(&this, property, key_range);
                 if let Err(err) = referenced(env.base, key_range, property) {
                     diagnostics.push(err.into_error(|| key_range).into());
                 }
@@ -5095,29 +4744,22 @@ pub(crate) fn check_cls(
                 .into(),
             );
         }
-        for what in &member.undocumented {
-            diagnostics.push(
-                TypeErrorKind::UndocumentedSyntax {
-                    what: what.it.clone(),
-                }
-                .at(what.range)
-                .into(),
-            );
-        }
+        diagnostics.extend(undocumented(&member.undocumented));
         check_property_or_parameter_declaration(env, &cls.name.it, member, &mut diagnostics);
         match &member.kind {
             MemberKindSpecificDetails::MethodOrClassMethod(method) => {
-                check_argument_order(env.style(), &method.normal_args, &mut diagnostics)
+                check_argument_order(style, &method.normal_args, &mut diagnostics)
             }
             MemberKindSpecificDetails::Query { normal_args, .. } => {
-                check_argument_order(env.style(), normal_args, &mut diagnostics)
+                check_argument_order(style, normal_args, &mut diagnostics)
             }
             _ => {}
         }
         // A missing `Include` (already reported once above) commonly leaves some macro
         // unexpanded in a way that breaks a method body's parse -- don't also raise the
         // resulting generic syntax error, same reasoning as `expand_rtn`'s own fallback.
-        if let Err(err) = member.deref().check(env, &doc)
+        if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
+            && let Err(err) = method.check(&member.name.it, env, &doc)
             && !(has_unresolved_include && matches!(err.kind, TypeErrorKind::InvalidSyntax { .. }))
         {
             diagnostics.push(err.into());
@@ -5198,41 +4840,22 @@ fn check_property_or_parameter_declaration(
                     .check_pattern(&value, ty, initial.range, Some(&member.name.it));
             }
             // For `list Of X(...)` / `array Of X(...)` the parameters are the element's.
-            let (type_class, type_param_names) = match element_ty.as_ref().or(ty.as_ref()) {
-                Some(Ty::OREF(ClsOrIns::Ins(cty))) => (
-                    Some(cty.name.clone()),
-                    cty.params.keys().collect::<Vec<_>>(),
-                ),
-                _ => (None, vec![]),
-            };
-            if !type_param_names.is_empty() {
-                let candidate_classes = type_param_sources(
-                    env,
-                    class_name,
-                    type_class.as_deref(),
-                    element_ty.is_some(),
-                );
-                let candidate_classes: Vec<&str> =
-                    candidate_classes.iter().map(String::as_str).collect();
+            if let Some(Ty::OREF(ClsOrIns::Ins(cty))) = element_ty.as_ref().or(ty.as_ref())
+                && !cty.params.is_empty()
+            {
+                let candidates =
+                    type_param_sources(env, class_name, Some(&cty.name), element_ty.is_some());
                 // A missing type is reported on its own and says nothing about the parameter.
-                if type_class
-                    .as_deref()
-                    .is_some_and(|ty| !env.base.class_exists(ty))
-                {
+                if !env.base.class_exists(&cty.name) {
                     return;
                 }
-                for name in type_param_names {
+                for name in cty.params.keys() {
                     // Spelled like a property keyword, flag or valued (`= 1` fits every value
                     // shape but Cardinality's).
                     let is_property_keyword = cos::PropertyKeyword::parse(name).is_ok()
                         || cos::PropertyKeyword::parse(&format!("{name} = 1")).is_ok();
-                    let (found, absent) =
-                        declares_param(env, &candidate_classes, name, member.range);
-                    let confirmed_absent = !found && !absent.is_empty();
-                    if is_property_keyword || confirmed_absent {
-                        let class = type_class
-                            .clone()
-                            .unwrap_or_else(|| "this property's type".to_string());
+                    let (found, absent) = declares_param(env, &candidates, name, member.range);
+                    if is_property_keyword || (!found && !absent.is_empty()) {
                         // Each absent candidate's own "did you mean".
                         let mut suggestions: Vec<String> = if is_property_keyword {
                             vec![]
@@ -5244,12 +4867,12 @@ fn check_property_or_parameter_declaration(
                                 })
                                 .collect()
                         };
-                        let mut seen = std::collections::HashSet::new();
+                        let mut seen = HashSet::new();
                         suggestions.retain(|s| seen.insert(s.clone()));
                         diagnostics.push(
                             TypeError::unrecognized_type_param(
                                 name.clone(),
-                                class,
+                                cty.name.clone(),
                                 is_property_keyword,
                                 suggestions,
                                 member.range,
@@ -5322,7 +4945,6 @@ fn check_signature_type_params(
             continue;
         }
         let candidates = type_param_sources(env, class_name, Some(&class), false);
-        let candidates: Vec<&str> = candidates.iter().map(String::as_str).collect();
         for name in cty.params.keys() {
             let (found, absent) = declares_param(env, &candidates, name, range);
             if !found && !absent.is_empty() {
@@ -5366,17 +4988,17 @@ fn type_param_sources(
 // candidate nobody can see says nothing, and the probe is quiet.
 fn declares_param<'c>(
     env: &DocumentEnv,
-    candidates: &[&'c str],
+    candidates: &'c [String],
     name: &str,
     range: bindings::Range,
 ) -> (bool, Vec<&'c str>) {
     let was_suppressed = env.base.suppress_soft_diagnostics();
     let (mut found, mut absent) = (false, vec![]);
     for cls in candidates {
-        let ty = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.to_string())));
-        match env.base.lookup_mem::<Parameters>(&ty, name, range, true) {
+        let ty = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.clone())));
+        match env.base.lookup_mem::<Parameters>(&ty, name, range) {
             Ok(Some(_)) => found = true,
-            Ok(None) => absent.push(*cls),
+            Ok(None) => absent.push(cls.as_str()),
             Err(_) => {}
         }
     }
@@ -5433,10 +5055,8 @@ impl CheckExprInner for cos::Indirection {
         flow: &mut Flow<'a>,
     ) -> Result<PowerTy, QuasiTypeError> {
         let _ = self.expr.to_ty(env, flow)?;
-        if let Some(subscripts) = &self.subscript_indirection {
-            for subscript in subscripts.items.iter() {
-                let _ = subscript.to_ty(env, flow)?;
-            }
+        for subscript in (self.subscript_indirection.iter()).flat_map(|s| s.items.iter()) {
+            let _ = subscript.to_ty(env, flow)?;
         }
         Ok(Ty::Any.into())
     }

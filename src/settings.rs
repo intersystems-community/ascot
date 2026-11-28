@@ -62,11 +62,6 @@ impl IrisSetting {
         };
         names.into_iter().filter(|name| !name.is_empty()).collect()
     }
-
-    /// `names` as a setting, none when there are none.
-    pub fn given(names: Vec<String>) -> Option<Self> {
-        (!names.is_empty()).then_some(IrisSetting::Many(names))
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
@@ -110,7 +105,7 @@ impl Settings {
     }
 
     pub fn iris_namespace(&self) -> Option<&str> {
-        given(&self.iris_namespace)
+        self.iris_namespace.as_deref().filter(|ns| !ns.is_empty())
     }
 
     pub fn has_style(&self) -> bool {
@@ -171,10 +166,6 @@ impl Settings {
         };
         text.parse().map_err(|err| format!("diagnostics: {err}"))
     }
-}
-
-fn given(value: &Option<String>) -> Option<&str> {
-    value.as_deref().filter(|value| !value.is_empty())
 }
 
 impl From<Style> for StyleSetting {

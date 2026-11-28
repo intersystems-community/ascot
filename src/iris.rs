@@ -32,7 +32,7 @@ pub fn open(iris: &str, namespace: Option<&str>) -> Result<Option<Box<dyn IrisCo
         ));
     }
     if let Some(release) = crate::release::Release::parse(iris) {
-        let file = release.cached_file()?;
+        let file = crate::release::cache_dir()?.join(release.asset());
         if !file.exists() {
             #[cfg(feature = "network")]
             crate::download::fetch(&release)?;
@@ -72,9 +72,7 @@ pub fn open_all(
     irises: &[&str],
     namespace: Option<&str>,
 ) -> Result<Option<Box<dyn IrisContext>>, String> {
-    if irises.is_empty() {
-        return open(LATEST, namespace).map_err(|err| format!("{LATEST}: {err}"));
-    }
+    let irises: &[&str] = if irises.is_empty() { &[LATEST] } else { irises };
     let live = irises.iter().any(|iris| iris.contains("://"));
     let mut sources = Vec::new();
     for iris in irises {
@@ -131,8 +129,6 @@ impl Declarations {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
     use crate::Chain;
     use crate::bindings::{ClassInfo, RoutineInfo, Source};
@@ -217,13 +213,7 @@ mod tests {
                     "Unparsed".to_string(),
                     crate::routine_info("ROUTINE Unparsed [Type=INT]\n{\n", None),
                 ),
-                (
-                    "Compiled".to_string(),
-                    RoutineInfo {
-                        labels: None,
-                        uri: None,
-                    },
-                ),
+                ("Compiled".to_string(), RoutineInfo::default()),
             ]
             .into(),
             ..Default::default()
@@ -291,10 +281,6 @@ mod tests {
         let declarations = Declarations {
             version: DECLARATIONS_VERSION.to_string(),
             namespace: "USER".to_string(),
-            iris_version: String::new(),
-            classes: BTreeMap::new(),
-            includes: BTreeMap::new(),
-            routines: BTreeMap::new(),
             ..Default::default()
         };
         let path = declaration_file("open", &declarations);

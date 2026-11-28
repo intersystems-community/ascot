@@ -211,9 +211,6 @@ macro_rules! type_error_kinds {
                 )
             }
         }
-
-        #[cfg(test)]
-        const CODES: &[&str] = &[$($code),*];
     };
 }
 
@@ -1277,6 +1274,88 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Too many arguments: '{name}' takes {takes}; the statement fails when it runs"]
     SqlTooManyArguments { name: String, takes: ArgCount },
+    /// An option of `TRUNCATE TABLE` or a hint of `LOAD` written twice, such as `%NOLOCK %NOLOCK`.
+    /// INSERT, UPDATE, DELETE and SELECT accept a repeated option; these two statements do not, and
+    /// IRIS refuses to compile the class (SQLCODE -1).
+    ///
+    /// ```objectscript
+    /// Class Demo.SqlRepeatedOption
+    /// {
+    ///
+    /// ClassMethod Clear()
+    /// {
+    ///     &sql(TRUNCATE TABLE %NOLOCK %NOLOCK Demo.Person) //! A3825
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A3825"]
+    #[severity = Error]
+    #[message = "Option '{option}' is given twice; TRUNCATE TABLE and LOAD accept each option once"]
+    SqlRepeatedOption { option: String },
+    /// A built-in SQL function called with the wrong number of arguments, such as `ROUND` with one
+    /// argument or `CONCAT` with three. IRIS compiles the class, and the statement fails when it
+    /// first runs (SQLCODE -1). A function that is not built in is taken as user-defined and is not
+    /// checked; a `$` function that SQL does not provide is A7471.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.SqlArgumentCount
+    /// {
+    ///
+    /// ClassMethod Rounded() As %Numeric
+    /// {
+    ///     &sql(SELECT ROUND(3.14159) INTO :rounded) //! A6071
+    ///     Quit rounded
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A6071"]
+    #[severity = Error]
+    #[message = "Wrong number of arguments: '{name}' takes {takes}; the statement fails when it runs"]
+    SqlArgumentCount { name: String, takes: Arity },
+    /// A `$` function that SQL does not provide. SQL can call a fixed set of ObjectScript functions,
+    /// such as `$EXTRACT`, `$FIND`, `$LENGTH`, `$PIECE`, `$TRANSLATE` and the `$LIST` functions. IRIS
+    /// compiles the class, and a call to any other `$` function fails when the statement first runs
+    /// (SQLCODE -12).
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.SqlDollarFunctionNotFound
+    /// {
+    ///
+    /// ClassMethod Code() As %Integer
+    /// {
+    ///     &sql(SELECT $ASCII('A') INTO :code) //! A7471
+    ///     Quit code
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A7471"]
+    #[severity = Error]
+    #[message = "No function '{name}': SQL provides no ObjectScript function of that name; the statement fails when it runs"]
+    SqlDollarFunctionNotFound { name: String },
+    /// `%STRING`, `%SQLSTRING`, `%SQLUPPER` and `%TRUNCATE` take an optional second argument, the
+    /// length to truncate to. It must be a literal or a host variable; a column or any other
+    /// expression is not allowed. IRIS compiles the class, and the statement fails when it first runs
+    /// (SQLCODE -1).
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.SqlLengthNotLiteral
+    /// {
+    ///
+    /// ClassMethod Upper() As %String
+    /// {
+    ///     &sql(SELECT %SQLUPPER('Ann', 1 + 1) INTO :upper) //! A3473
+    ///     Quit upper
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A3473"]
+    #[severity = Error]
+    #[message = "The length of '{name}' must be a literal or a host variable; the statement fails when it runs"]
+    SqlLengthNotLiteral { name: String },
     /// A table, field or procedure of embedded SQL the workspace doesn't settle, checked against
     /// IRIS declarations from before ascot recorded SQL names (format 1.0): the schema's package
     /// has classes there, and any of them may project the name through a `SqlTableName`,
@@ -3039,18 +3118,32 @@ impl std::fmt::Display for Available {
     }
 }
 
+// A `Display` over an `Option` newtype: the format of its value, or the text for `None`.
+macro_rules! option_fragment {
+    ($($t:ident => $some:literal, $none:literal;)*) => {$(
+        impl std::fmt::Display for $t {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match &self.0 {
+                    Some(value) => write!(f, $some, value),
+                    None => f.write_str($none),
+                }
+            }
+        }
+    )*};
+}
+
+option_fragment! {
+    Replacement => "; use {} instead", ", deprecated with no replacement";
+    DynamicGet => " (or, if it's a dynamic property, %Get(\"{}\"))", "";
+    InRoutine => "routine '{}'", "this routine";
+    Declared => "declared as '{}'", "undeclared";
+    Detail => ": {}", "";
+    Expansion => " (`{}`)", "";
+}
+
 /// What replaces a legacy `$ZUTIL` function, if anything.
 #[derive(Debug)]
 pub struct Replacement(pub Option<String>);
-
-impl std::fmt::Display for Replacement {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            Some(replacement) => write!(f, "; use {replacement} instead"),
-            None => f.write_str(", deprecated with no replacement"),
-        }
-    }
-}
 
 /// What a failed IRIS lookup was for.
 #[derive(Debug)]
@@ -3087,15 +3180,6 @@ impl std::fmt::Display for Mode {
     }
 }
 
-impl std::fmt::Display for DynamicGet {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            Some(mem) => write!(f, " (or, if it's a dynamic property, %Get(\"{mem}\"))"),
-            None => Ok(()),
-        }
-    }
-}
-
 /// "a superclass of ", for a member found missing on a superclass.
 #[derive(Debug)]
 pub struct SuperclassOf(pub bool);
@@ -3121,24 +3205,9 @@ impl std::fmt::Display for UnseenClass {
     }
 }
 
-impl std::fmt::Display for SuperclassOf {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0 { "a superclass of " } else { "" })
-    }
-}
-
 /// "routine '…'", or "this routine" for a label looked up locally.
 #[derive(Debug)]
 pub struct InRoutine(pub Option<String>);
-
-impl std::fmt::Display for InRoutine {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            Some(routine) => write!(f, "routine '{routine}'"),
-            None => f.write_str("this routine"),
-        }
-    }
-}
 
 /// What to say after an unrecognized type parameter.
 #[derive(Debug)]
@@ -3210,11 +3279,11 @@ fn mode_words(mode: Option<RefMode>) -> &'static str {
     }
 }
 
-fn formal_arguments(n: usize) -> String {
+fn counted(n: usize, noun: &str) -> String {
     match n {
-        0 => "no formal arguments".into(),
-        1 => "1 formal argument".into(),
-        n => format!("{n} formal arguments"),
+        0 => format!("no {noun}s"),
+        1 => format!("1 {noun}"),
+        n => format!("{n} {noun}s"),
     }
 }
 
@@ -3224,8 +3293,8 @@ impl std::fmt::Display for OverrideDifference {
             Self::Count { has, declares } => write!(
                 f,
                 "with {} where it declares {}",
-                formal_arguments(*has),
-                formal_arguments(*declares)
+                counted(*has, "formal argument"),
+                counted(*declares, "formal argument")
             ),
             Self::Mode { arg, has, declares } => write!(
                 f,
@@ -3263,15 +3332,6 @@ impl std::fmt::Display for OverrideDifference {
 #[derive(Debug)]
 pub struct Declared(pub Option<Ty>);
 
-impl std::fmt::Display for Declared {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            Some(ty) => write!(f, "declared as '{ty}'"),
-            None => f.write_str("undeclared"),
-        }
-    }
-}
-
 /// ": …", the source text an undefined value came from, if known.
 #[derive(Debug)]
 pub struct Detail(pub Option<String>);
@@ -3280,13 +3340,25 @@ pub struct Detail(pub Option<String>);
 #[derive(Debug)]
 pub struct ArgCount(pub usize);
 
+/// "1 argument", "at most 1 argument", "1 or 2 arguments", "2 to 4 arguments", "at least 1 argument".
+#[derive(Debug)]
+pub struct Arity(pub usize, pub Option<usize>);
+
+impl std::fmt::Display for Arity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Arity(min, Some(max)) if min == max => ArgCount(min).fmt(f),
+            Arity(0, Some(max)) => write!(f, "at most {}", ArgCount(max)),
+            Arity(min, Some(max)) if max == min + 1 => write!(f, "{min} or {max} arguments"),
+            Arity(min, Some(max)) => write!(f, "{min} to {max} arguments"),
+            Arity(min, None) => write!(f, "at least {}", ArgCount(min)),
+        }
+    }
+}
+
 impl std::fmt::Display for ArgCount {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            0 => f.write_str("no arguments"),
-            1 => f.write_str("1 argument"),
-            n => write!(f, "{n} arguments"),
-        }
+        f.write_str(&counted(self.0, "argument"))
     }
 }
 
@@ -3324,55 +3396,34 @@ impl std::fmt::Display for SqlMemberKind {
     }
 }
 
-impl std::fmt::Display for Detail {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            Some(text) => write!(f, ": {text}"),
-            None => Ok(()),
-        }
-    }
-}
-
 /// Whether a brace style wants a line break at a spot (`true`) or none (`false`).
 #[derive(Debug)]
 pub struct Break(pub bool);
-
-impl std::fmt::Display for Break {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0 {
-            "a line break"
-        } else {
-            "no line break"
-        })
-    }
-}
 
 /// The `space-after-comma` style: one space after and none before, or none on either side.
 #[derive(Debug)]
 pub struct CommaSpace(pub bool);
 
-impl std::fmt::Display for CommaSpace {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0 {
-            "one space after it and none before"
-        } else {
-            "no space on either side"
-        })
-    }
+// `Display` for a `bool` fragment: the first text when `true`, the second when `false`.
+macro_rules! bool_fragment {
+    ($($t:ident => $yes:literal, $no:literal;)*) => {$(
+        impl std::fmt::Display for $t {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(if self.0 { $yes } else { $no })
+            }
+        }
+    )*};
+}
+
+bool_fragment! {
+    SuperclassOf => "a superclass of ", "";
+    Break => "a line break", "no line break";
+    CommaSpace => "one space after it and none before", "no space on either side";
 }
 
 /// What an `#if` condition's macros expanded to, when that differs from what was written.
 #[derive(Debug)]
 pub struct Expansion(pub Option<String>);
-
-impl std::fmt::Display for Expansion {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            Some(text) => write!(f, " (`{text}`)"),
-            None => Ok(()),
-        }
-    }
-}
 
 /// Where a syntax error sits, after "Syntax error": the document's own parse (A1727) or a method
 /// body's (A8073).
@@ -3685,12 +3736,12 @@ mod tests {
 
     #[test]
     fn codes_are_distinct_and_well_formed() {
-        let distinct: std::collections::HashSet<_> = CODES.iter().collect();
-        assert_eq!(distinct.len(), CODES.len(), "a code is used twice");
-        for code in CODES {
+        let codes = TypeErrorKind::CODES;
+        let distinct: std::collections::HashSet<_> = codes.iter().collect();
+        assert_eq!(distinct.len(), codes.len(), "a code is used twice");
+        for code in codes {
             // `S` is a style rule, `A` everything else.
-            let digits = (code.strip_prefix('A').or_else(|| code.strip_prefix('S')))
-                .unwrap_or_else(|| panic!("{code}"));
+            let digits = code.strip_prefix(['A', 'S']).expect(code);
             assert!(
                 digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit()),
                 "{code}"

@@ -20,7 +20,7 @@ use tygr::{IntoInner, OLC, Parse, Print, Ranged};
 use tygr_objectscript::cos::{HMacro, MacroArg, MacroCallStruct, MacroedUnit};
 
 use crate::{
-    DocDetails, DocKind, WorkspaceStruct,
+    DocDetails, DocKind, RtnDetails, WorkspaceStruct,
     bindings::{self, Diagnostic, Location, Position},
     check::{Expansion, IrisLookup, SyntaxScope, TypeErrorKind},
     cos::{self, HMacroCommand, MacroRedex, Routine, RoutineWithMacro},
@@ -32,11 +32,6 @@ use crate::{
 // IRIS instance): a class, even one with no superclass, gets the whole %systemInclude closure
 // (%occInclude, %msql, %cspInclude, ...) but not %occErrors; a routine gets nothing.
 pub(crate) const CLASS_IMPLICIT_INCLUDES: &[&str] = &["%systemInclude"];
-pub(crate) const ROUTINE_IMPLICIT_INCLUDES: &[&str] = &[];
-
-pub(crate) fn implicit_includes(names: &[&str]) -> Vec<String> {
-    names.iter().map(|name| name.to_string()).collect()
-}
 
 // Macro name -> (arg list, if any; body text).
 #[derive(Clone)]
@@ -77,6 +72,7 @@ pub(crate) struct BodyMacros {
 
 // The definitions in force while expanding: a layer of its own, where `#define`s land, over the
 // base a class shares with every method body, read and never copied.
+#[derive(Default)]
 pub(crate) struct Definitions<'b> {
     base: Option<&'b MacroDefinitions>,
     // `None` is an `#undef` of a base definition.
@@ -84,10 +80,6 @@ pub(crate) struct Definitions<'b> {
 }
 
 impl<'b> Definitions<'b> {
-    fn new() -> Self {
-        Self::from(MacroDefinitions::new())
-    }
-
     pub(crate) fn over(base: &'b MacroDefinitions) -> Self {
         Definitions {
             base: Some(base),
@@ -127,12 +119,8 @@ impl<'b> Definitions<'b> {
 
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         let base = self.base.into_iter().flat_map(|base| base.keys());
-        let own = self
-            .own
-            .keys()
-            .filter(|name| !self.base.is_some_and(|base| base.contains_key(*name)));
-        base.chain(own)
-            .filter(move |name| self.contains_key(name))
+        base.filter(move |name| !self.own.contains_key(*name))
+            .chain(self.own().map(|(name, _)| name))
             .map(String::as_str)
     }
 
@@ -141,15 +129,6 @@ impl<'b> Definitions<'b> {
             .into_iter()
             .filter_map(|(name, definition)| Some((name, definition?)))
             .collect()
-    }
-}
-
-impl From<MacroDefinitions> for Definitions<'_> {
-    fn from(own: MacroDefinitions) -> Self {
-        Definitions {
-            base: None,
-            own: own.into_iter().map(|(k, v)| (k, Some(v))).collect(),
-        }
     }
 }
 
@@ -182,6 +161,14 @@ impl Origin {
         Origin {
             range,
             ..self.clone()
+        }
+    }
+
+    fn narrowed(&self, precise: bool, range: std::ops::Range<usize>) -> Self {
+        if precise {
+            self.with_range(range)
+        } else {
+            self.clone()
         }
     }
 
@@ -224,7 +211,7 @@ pub struct SourceMap {
     source_olc: OLC,
     source_lines: usize,
     pub(crate) expanded_olc: OLC,
-    expanded_text: String,
+    pub(crate) expanded_text: String,
     // OLC for each uri that ever appears as an `Origin::uri`.
     included: HashMap<String, OLC>,
     // Every top-level macro invocation's own source span, sorted by start — lets `hover` answer
@@ -234,7 +221,8 @@ pub struct SourceMap {
     pub(crate) unresolved: Vec<Diagnostic>,
     // The top-level file's own `#include` directives: source span and the include's name.
     include_directives: Vec<(std::ops::Range<usize>, String)>,
-    include_names: HashSet<String>,
+    // Every `#include` name this expansion asked for, resolved or not, nested ones included.
+    pub(crate) include_names: HashSet<String>,
 }
 
 impl SourceMap {
@@ -242,11 +230,6 @@ impl SourceMap {
         self.include_directives
             .iter()
             .map(|(span, name)| (self.source_olc.span(span.start, span.end), name.as_str()))
-    }
-
-    // Every `#include` name this expansion asked for, resolved or not, nested ones included.
-    pub(crate) fn include_names(&self) -> impl Iterator<Item = &String> {
-        self.include_names.iter()
     }
 
     // `None` past the expanded text, e.g. another member's declaration sharing this uri.
@@ -269,6 +252,12 @@ impl SourceMap {
         Some((self.source_olc.span(source.start, source.end), fidelity))
     }
 
+    // `range` in the source, when it maps there without covering a macro's expansion.
+    pub(crate) fn map_in_source(&self, range: bindings::Range) -> Option<bindings::Range> {
+        let (range, fidelity) = self.map_lsp_range(range)?;
+        (fidelity != Fidelity::Inexact).then_some(range)
+    }
+
     // What the macro invocation at `position` (in the routine's original, unexpanded text)
     // ultimately expanded to — recursively, so a macro that itself calls other macros shows
     // its full expansion, not just its own body's literal text. `None` if `position` isn't
@@ -286,21 +275,15 @@ impl SourceMap {
             .iter()
             .rev()
             .find(|span| offset < span.end)?;
-        let mut pieces: Vec<&(std::ops::Range<usize>, Origin, bool)> = self
-            .vec
-            .iter()
+        // The pieces tile the expansion, so a gap starts another copy of an argument the body
+        // pastes more than once.
+        let mut end = None;
+        let text: String = (self.vec.iter())
             .filter(|(_, origin, _)| {
                 origin.uri.is_none()
                     && origin.range.start >= span.start
                     && origin.range.end <= span.end
             })
-            .collect();
-        pieces.sort_by_key(|(expanded, ..)| expanded.start);
-        // The pieces tile the expansion, so a gap starts another copy of an argument the body
-        // pastes more than once.
-        let mut end = None;
-        let text: String = pieces
-            .iter()
             .take_while(|(expanded, ..)| {
                 let next = end.is_none_or(|end| end == expanded.start);
                 end = Some(expanded.end);
@@ -473,11 +456,8 @@ impl SourceMap {
         let expanded = self.offset(range.start)?..self.offset(range.end)?;
         let (origin, leaf, fidelity) = self.locate_range(expanded)?;
         let mut chain = vec![(&origin.uri, leaf)];
-        let mut ancestor = origin.parent.as_deref();
-        while let Some(origin) = ancestor {
-            chain.push((&origin.uri, origin.range.clone()));
-            ancestor = origin.parent.as_deref();
-        }
+        let ancestors = std::iter::successors(origin.parent.as_deref(), |o| o.parent.as_deref());
+        chain.extend(ancestors.map(|o| (&o.uri, o.range.clone())));
         let (top_uri, top) = chain.pop()?;
         debug_assert!(top_uri.is_none());
         let mut hops: Vec<_> = (chain.iter().rev())
@@ -494,30 +474,6 @@ impl SourceMap {
             hops.extend(self.expansion_info(range.start, uri));
         }
         Some((self.source_olc.span(top.start, top.end), fidelity, hops))
-    }
-
-    fn relocate_related(
-        &self,
-        mut info: bindings::DiagnosticRelatedInformation,
-        uri: &str,
-    ) -> Vec<bindings::DiagnosticRelatedInformation> {
-        if info.location.uri != uri {
-            return vec![info];
-        }
-        let hops = match self.relocate_range(&info.location.range, uri) {
-            Some((range, _, hops)) => {
-                info.location.range = range;
-                hops
-            }
-            None => vec![],
-        };
-        let mut result = vec![info];
-        result.extend(hops);
-        result
-    }
-
-    pub(crate) fn expanded_text(&self) -> &str {
-        &self.expanded_text
     }
 
     // An `Inexact` range goes to the invocation holding it; an `S` finding there is the macro's
@@ -540,8 +496,18 @@ impl SourceMap {
                     }
                     None => vec![],
                 };
-                for info in std::mem::take(&mut diagnostic.related_information) {
-                    related_information.extend(self.relocate_related(info, uri));
+                for mut info in std::mem::take(&mut diagnostic.related_information) {
+                    let hops = if info.location.uri == uri
+                        && let Some((range, _, hops)) =
+                            self.relocate_range(&info.location.range, uri)
+                    {
+                        info.location.range = range;
+                        hops
+                    } else {
+                        vec![]
+                    };
+                    related_information.push(info);
+                    related_information.extend(hops);
                 }
                 diagnostic.related_information = related_information;
                 Some(diagnostic)
@@ -602,9 +568,7 @@ impl WorkspaceStruct {
         src: &str,
         dones: &mut DoneList,
     ) -> Result<(Routine, MacroDefinitions), tygr::Error> {
-        let (definitions, _, _) =
-            self.resolve_class_includes(&implicit_includes(ROUTINE_IMPLICIT_INCLUDES));
-        let mut definitions = Definitions::from(definitions);
+        let mut definitions = Definitions::default();
         let RoutineWithMacro {
             header,
             macroed_units,
@@ -652,10 +616,12 @@ impl WorkspaceStruct {
                                     .collect()
                             });
                             define(definitions, name, params, false, input);
+                            dones.body_macros.remove(&name.print());
                         }
                         HMacroCommand::Def1arg { name, arg, .. } => {
                             let params = arg.as_ref().map(|arg| vec![arg.deref().print()]);
                             define(definitions, name, params, true, input);
+                            dones.body_macros.remove(&name.print());
                         }
                         HMacroCommand::Include(included_name) => {
                             let included_name = included_name.deref();
@@ -686,12 +652,11 @@ impl WorkspaceStruct {
                                         .collect();
                                     todos.push_items(items);
                                 }
-                                Ok(None) => {
-                                    dones.note_unresolved_include(included_name.print(), &origin)
-                                }
-                                Err(reason) => {
-                                    dones.note_lookup_failed(included_name.print(), reason, &origin)
-                                }
+                                other => dones.note_failed_include(
+                                    included_name.print(),
+                                    other.err(),
+                                    &origin,
+                                ),
                             }
                         }
                         HMacroCommand::Noshow(..) | HMacroCommand::Show(..) => (),
@@ -705,61 +670,51 @@ impl WorkspaceStruct {
                             self.resolve_branch(definitions, todos, dones, keep)?;
                         }
                         HMacroCommand::Undef(..) => {
-                            definitions.remove(&macro_name_in(input));
+                            let name = macro_name_in(input);
+                            definitions.remove(&name);
+                            dones.body_macros.remove(&name);
                         }
                         _ => dones.push(&unit.print(), &origin, precise),
                     },
                     MacroRedex::DDD(ddd) => {
-                        dones.note_invocation(&origin);
+                        if origin.uri.is_none() {
+                            dones.invocations.push(origin.range.clone());
+                        }
                         let MacroCallStruct { name, args } = ddd.deref();
                         // The unit's own offsets, counted from its `$$$`, mapped into `origin`.
                         let unit_start = name.0.start - 3;
                         let at = |offset: usize| origin.range.start + (offset - unit_start);
-                        let compile_time = definitions
-                            .get(&name.print())
-                            .is_some_and(|def| def.is_compile_time());
+                        let def = definitions.get(&name.print());
+                        let compile_time = def.is_some_and(MacroDefinition::is_compile_time);
                         if let Some(method) = dones.body_macros.get(&name.print()).cloned()
-                            && definitions.contains_key(&name.print())
+                            && def.is_some()
                         {
                             dones.note_unresolved(
-                                move |name, range| {
-                                    TypeErrorKind::MacroFromMethodBody {
-                                        name,
-                                        method: method.clone(),
-                                    }
-                                    .at(range)
+                                TypeErrorKind::MacroFromMethodBody {
+                                    name: name.print(),
+                                    method,
                                 },
-                                name.print(),
                                 &origin,
                             );
                         }
-                        let substituted = match definitions.get(&name.print()) {
+                        let items = match def {
                             Some(_) if origin.depth >= MAX_MACRO_DEPTH => {
                                 dones.note_unresolved(
-                                    |name, range| {
-                                        TypeErrorKind::MacroExpansionTooDeep { name }.at(range)
-                                    },
-                                    name.print(),
+                                    TypeErrorKind::MacroExpansionTooDeep { name: name.print() },
                                     &origin,
                                 );
-                                false
+                                None
                             }
-                            Some(def) if def.is_compile_time() => false,
+                            Some(def) if def.is_compile_time() => None,
                             // `$$$M` for an `M()` declared with no parameters: the parentheses
-                            // are optional at the call.
-                            Some(MacroDefinition {
-                                params: Some(pars),
-                                body,
-                                ..
-                            }) if pars.is_empty() && args.is_none() => {
-                                todos.push(<Vec<MacroedUnit>>::parse(body)?, origin.deeper());
-                                true
-                            }
-                            // `$$$M(args)` on a parameterless `M` keeps the argument list: the
-                            // body is typically a method name the arguments then call.
-                            Some(MacroDefinition {
-                                params: None, body, ..
-                            }) => {
+                            // are optional at the call. `$$$M(args)` on a parameterless `M` keeps
+                            // the argument list: the body is typically a method name the
+                            // arguments then call.
+                            Some(MacroDefinition { params, body, .. })
+                                if params.is_none()
+                                    || (args.is_none()
+                                        && matches!(params.as_deref(), Some([]))) =>
+                            {
                                 let deeper = origin.deeper();
                                 let mut items: Vec<TodoItem> = <Vec<MacroedUnit>>::parse(body)?
                                     .into_iter()
@@ -768,23 +723,20 @@ impl WorkspaceStruct {
                                 if let Some(args) = args.as_ref() {
                                     let start = at(name.0.end);
                                     for unit in <Vec<Ranged<MacroedUnit>>>::parse(&args.print())? {
-                                        let piece = if precise {
-                                            origin.with_range(start + unit.start..start + unit.end)
-                                        } else {
-                                            origin.clone()
-                                        };
+                                        let piece = origin.narrowed(
+                                            precise,
+                                            start + unit.start..start + unit.end,
+                                        );
                                         items.push((Cow::Owned(unit.into_inner()), piece, precise));
                                     }
                                 }
-                                todos.push_items(items);
-                                true
+                                Some(items)
                             }
                             Some(MacroDefinition {
                                 params: Some(pars),
                                 literal_args: true,
                                 body,
-                            }) if args.is_some() => {
-                                let args = args.as_deref().unwrap();
+                            }) if let Some(args) = args.as_deref() => {
                                 let text = args
                                     .items
                                     .iter()
@@ -803,65 +755,48 @@ impl WorkspaceStruct {
                                     .chain(std::iter::once(&literal))
                                     .map(|par| (par, text.clone(), arg_origin.clone(), precise))
                                     .collect();
-                                let items =
-                                    substitute_macro_body(body, &param_map, &origin.deeper())?;
-                                todos.push_items(items);
-                                true
+                                Some(substitute_macro_body(body, &param_map, &origin.deeper())?)
                             }
                             Some(MacroDefinition {
                                 params: Some(pars), ..
-                            }) if args
-                                .as_ref()
-                                .is_some_and(|args| args.items.len() != pars.len()) =>
+                            }) if let Some(args) = args.as_deref()
+                                && args.items.len() != pars.len() =>
                             {
-                                let expected = pars.len();
-                                let too_many = args.as_ref().unwrap().items.len() > expected;
-                                dones.note_unresolved(
-                                    move |name, range| {
-                                        if too_many {
-                                            TypeErrorKind::MacroTooManyArguments { name, expected }
-                                        } else {
-                                            TypeErrorKind::MacroTooFewArguments { name, expected }
-                                        }
-                                        .at(range)
-                                    },
-                                    name.print(),
-                                    &origin,
-                                );
-                                false
+                                let (name, expected) = (name.print(), pars.len());
+                                let kind = if args.items.len() > expected {
+                                    TypeErrorKind::MacroTooManyArguments { name, expected }
+                                } else {
+                                    TypeErrorKind::MacroTooFewArguments { name, expected }
+                                };
+                                dones.note_unresolved(kind, &origin);
+                                None
                             }
                             Some(MacroDefinition {
                                 params: Some(pars),
                                 body,
                                 ..
-                            }) if args.is_some() => {
-                                let args = args.as_deref().unwrap();
+                            }) if let Some(args) = args.as_deref() => {
                                 let mut param_map: Vec<(&String, String, Origin, bool)> = pars
                                     .iter()
                                     .zip(args.items.iter())
                                     .map(|(par, arg)| {
-                                        let arg_origin = if precise {
-                                            origin.with_range(at(arg.start)..at(arg.end))
-                                        } else {
-                                            origin.clone()
-                                        };
+                                        let arg_origin =
+                                            origin.narrowed(precise, at(arg.start)..at(arg.end));
                                         (par, arg.print(), arg_origin, precise)
                                     })
                                     .collect();
                                 param_map.sort_by(|(k1, ..), (k2, ..)| k2.cmp(k1));
-                                let items =
-                                    substitute_macro_body(body, &param_map, &origin.deeper())?;
-                                todos.push_items(items);
-                                true
+                                Some(substitute_macro_body(body, &param_map, &origin.deeper())?)
                             }
-                            _ => false,
+                            _ => None,
                         };
                         // Not substituted -- `name` either isn't a `#define`d macro at all, is
                         // compile-time evaluated (e.g. `$$$ERROR`, resolved by `check::mod`
                         // instead) or its arity didn't match. Left as literal text, but its own
                         // arguments (e.g. `$$$GeneralError` inside `$$$ERROR(...)`) still expand.
-                        if !substituted {
-                            match args.as_deref() {
+                        match items {
+                            Some(items) => todos.push_items(items),
+                            None => match args.as_deref() {
                                 Some(args) => {
                                     let text = unit.print();
                                     let base = origin.range.start;
@@ -921,26 +856,18 @@ impl WorkspaceStruct {
                                     }
                                 }
                                 None => dones.push(&unit.print(), &origin, precise),
-                            }
+                            },
                         }
                     }
                     // Only `text` is pushed, so a precise origin is narrowed past the `##lit(`.
                     MacroRedex::Lit(open, text, _) => {
-                        let piece = if precise {
-                            let start = origin.range.start + open.print().len();
-                            origin.with_range(start..start + text.print().len())
-                        } else {
-                            origin.clone()
-                        };
+                        let start = origin.range.start + open.print().len();
+                        let piece = origin.narrowed(precise, start..start + text.print().len());
                         dones.push(&text.print(), &piece, precise)
                     }
                     MacroRedex::BeginLit(open, text, _) => {
-                        let piece = if precise {
-                            let start = origin.range.start + open.print().len();
-                            origin.with_range(start..start + text.print().len())
-                        } else {
-                            origin.clone()
-                        };
+                        let start = origin.range.start + open.print().len();
+                        let piece = origin.narrowed(precise, start..start + text.print().len());
                         dones.push(&text.print(), &piece, precise)
                     }
                     // A comment included: matched whole, nothing in it expands, and a check may
@@ -969,7 +896,7 @@ impl WorkspaceStruct {
             return self.expand_text(definitions, text, origin);
         }
         if self.error_names.borrow().is_none() {
-            let (names, _, _) = self.resolve_class_includes(&["%occErrors".to_string()]);
+            let (names, _, _) = self.resolve_class_includes(&["%occErrors"]);
             *self.error_names.borrow_mut() = Some(names);
         }
         let error_names = self.error_names.borrow();
@@ -1000,7 +927,7 @@ impl WorkspaceStruct {
         text: &str,
         origin: Option<&Origin>,
     ) -> Result<DoneList, tygr::Error> {
-        let mut dones = DoneList::new();
+        let mut dones = DoneList::default();
         let units = <Vec<Ranged<MacroedUnit>>>::parse(text)?;
         let mut todos = TodoList::new(match origin {
             Some(origin) => precise_items(&units, |range| {
@@ -1050,15 +977,11 @@ impl WorkspaceStruct {
             _ => {
                 let expansion = (expanded != written).then(|| expanded.to_string());
                 dones.note_unresolved(
-                    move |written, range| {
-                        TypeErrorKind::UndecidedIf {
-                            directive,
-                            condition: written,
-                            expansion: Expansion(expansion.clone()),
-                        }
-                        .at(range)
+                    TypeErrorKind::UndecidedIf {
+                        directive,
+                        condition: written.to_string(),
+                        expansion: Expansion(expansion),
                     },
-                    written.to_string(),
                     &item.1,
                 );
                 true
@@ -1067,7 +990,7 @@ impl WorkspaceStruct {
         self.resolve_branch(definitions, todos, dones, decided)
     }
 
-    // Keeps a taken branch (discarding the rest of the chain via take_branch+skip_branch); drops
+    // Keeps a taken branch (discarding the rest of the chain); drops
     // a dropped one and tries the closing `#elseif` in turn.
     fn resolve_branch(
         &self,
@@ -1077,32 +1000,33 @@ impl WorkspaceStruct {
         taken: bool,
     ) -> Result<(), tygr::Error> {
         if taken {
-            let (branch, mut end) = take_branch(todos);
+            let mut branch = Vec::new();
+            let mut end = scan_branch(todos, |item| branch.push(item));
             while !matches!(end, BranchEnd::EndIf) {
-                end = skip_branch(todos);
+                end = scan_branch(todos, |_| {});
             }
             todos.push_items(branch);
             return Ok(());
         }
-        match skip_branch(todos) {
+        match scan_branch(todos, |_| {}) {
             BranchEnd::EndIf | BranchEnd::Else => Ok(()),
             BranchEnd::Elseif(elseif) => self.resolve_if(definitions, todos, dones, *elseif),
         }
     }
 
-    pub fn expand_rtn(
-        &self,
-        uri: &str,
-        src: &str,
-    ) -> Result<(Routine, SourceMap, MacroDefinitions), Vec<Diagnostic>> {
-        let mut dones = DoneList::new();
+    pub(crate) fn expand_rtn(&self, uri: &str, src: &str) -> Result<RtnDetails, Vec<Diagnostic>> {
+        let mut dones = DoneList::default();
         let result = self.expand_rtn_helper(src, &mut dones);
         let failed_include = !dones.failed_includes.is_empty();
         let map = dones.into_source_map(src);
         match result {
-            Ok((routine, definitions)) => Ok((routine, map, definitions)),
+            Ok((routine, definitions)) => Ok(RtnDetails {
+                routine,
+                map,
+                definitions,
+            }),
             // A macro left unexpanded by an unresolved `#include` often doesn't re-parse (same
-            // failure mode `note_unresolved_include` already calls out for `#include` itself) --
+            // failure mode `note_failed_include` already calls out for `#include` itself) --
             // report the missing include(s), the actionable root cause, instead of the resulting
             // generic parse error. Anything else noted (an undecided `#if`, a call's arity) leaves
             // the text as written, so the parse error is the routine's own.
@@ -1116,17 +1040,18 @@ impl WorkspaceStruct {
 
     pub(crate) fn resolve_class_includes(
         &self,
-        names: &[String],
+        names: &[impl AsRef<str>],
     ) -> (MacroDefinitions, Vec<FailedInclude>, HashSet<String>) {
-        let mut definitions = Definitions::new();
+        let mut definitions = Definitions::default();
         let mut failed = Vec::new();
         let mut include_names = HashSet::new();
         for name in names {
-            include_names.insert(name.clone());
+            let name = name.as_ref();
+            include_names.insert(name.to_string());
             match self.resolve_include(name) {
                 Ok(Some(include)) => {
                     let (inc_uri, inc_text, inc_units) = &*include;
-                    let mut dones = DoneList::new();
+                    let mut dones = DoneList::default();
                     dones.note_included_file(inc_uri.clone(), inc_text);
                     let mut todos = TodoList::new(precise_items(inc_units, |range| {
                         Origin::top_level(0..0).for_included_file(inc_uri.clone(), range)
@@ -1136,8 +1061,7 @@ impl WorkspaceStruct {
                     include_names.extend(dones.include_names);
                     failed.extend(dones.failed_includes);
                 }
-                Ok(None) => failed.push((name.clone(), None)),
-                Err(reason) => failed.push((name.clone(), Some(reason))),
+                other => failed.push((name.to_string(), other.err())),
             }
         }
         (definitions.into_own(), failed, include_names)
@@ -1150,8 +1074,8 @@ impl WorkspaceStruct {
         for name in names {
             if let Ok(Some(include)) = self.resolve_include(name) {
                 let (uri, text, _) = &*include;
-                if let Ok((routine, map, _)) = self.expand_rtn(uri, text) {
-                    labels.extend(crate::check::labels_of(&map, &routine, Some(uri)));
+                if let Ok(rtn) = self.expand_rtn(uri, text) {
+                    labels.extend(crate::check::labels_of(&rtn.map, &rtn.routine, Some(uri)));
                 }
             }
         }
@@ -1162,8 +1086,7 @@ impl WorkspaceStruct {
         self.implicit_definitions
             .borrow_mut()
             .get_or_insert_with(|| {
-                let (definitions, _, names) =
-                    self.resolve_class_includes(&implicit_includes(CLASS_IMPLICIT_INCLUDES));
+                let (definitions, _, names) = self.resolve_class_includes(CLASS_IMPLICIT_INCLUDES);
                 (definitions, names)
             })
             .clone()
@@ -1174,14 +1097,17 @@ impl WorkspaceStruct {
     pub(crate) fn expand_method_body<'b>(
         &self,
         uri: &str,
+        method: &str,
         header: &str,
         body: &str,
         base_definitions: &'b MacroDefinitions,
         body_macros: &BodyMacros,
-    ) -> Result<(String, SourceMap, Definitions<'b>), Diagnostic> {
-        let mut dones = DoneList::new();
-        dones.body_macros = body_macros.methods.clone();
-        // The body's own `#define`s land in the layer too, for `check::mod` to recognize.
+    ) -> Result<(String, SourceMap, Definitions<'b>, BodyMacros), Diagnostic> {
+        let mut dones = DoneList {
+            body_macros: body_macros.methods.clone(),
+            ..Default::default()
+        };
+        // Carried definitions join the layer; its final state is what the next method inherits.
         let mut definitions = Definitions::over(base_definitions);
         for (name, definition) in &body_macros.definitions {
             definitions.insert(name.clone(), definition.clone());
@@ -1200,11 +1126,24 @@ impl WorkspaceStruct {
             let mut todos = TodoList::new(precise_items(in_body, Origin::top_level));
             self.expand_units(&mut definitions, &mut todos, &mut dones)
         })();
+        // Measured on IRIS 2026.2: a redefinition replaces the carried definition and an `#undef`
+        // ends it, while a redefinition of a name the class defines stays in its method.
+        let mut body_macros = BodyMacros::default();
+        for (name, definition) in definitions.own() {
+            if !base_definitions.contains_key(name) {
+                let owner = dones.body_macros.get(name).cloned();
+                let owner = owner.unwrap_or_else(|| method.to_string());
+                body_macros
+                    .definitions
+                    .insert(name.clone(), definition.clone());
+                body_macros.methods.insert(name.clone(), owner);
+            }
+        }
         let map = dones.into_source_map(&text);
         match result {
             Ok(()) => {
                 let expanded_text = map.expanded_text.clone();
-                Ok((expanded_text, map, definitions))
+                Ok((expanded_text, map, definitions, body_macros))
             }
             Err(error) => Err(map.relocate_error(error, uri, SyntaxScope::MethodBody)),
         }
@@ -1242,59 +1181,45 @@ fn substitute_macro_body<'a>(
                 continue;
             }
             let mut rest = span.text.as_str();
-            loop {
-                // Only the whole name: the `%m` that starts `%maps` is not the parameter. What
-                // precedes it doesn't matter, since a name can't contain `%`: `%New%args` is
-                // `%New` and then the parameter.
-                let whole = rest.match_indices(name.as_str()).find(|(idx, _)| {
-                    !rest[idx + name.len()..].starts_with(|c: char| c.is_alphanumeric())
-                });
-                match whole.map(|(idx, _)| idx) {
-                    None => {
-                        if !rest.is_empty() {
-                            next.push(Span {
-                                text: rest.to_string(),
-                                origin: span.origin.clone(),
-                                precise: span.precise,
-                                argument: false,
-                            });
-                        }
-                        break;
-                    }
-                    Some(idx) => {
-                        let (mut before, mut after) = (&rest[..idx], &rest[idx + name.len()..]);
-                        // IRIS's preprocessor pastes a quoted argument into `$g(%m)` as the string
-                        // alone: it drops the `$g(` and the one character after the parameter,
-                        // taken for the `)`. Its own classes rely on it. `$$g(` is a call.
-                        if replacement.starts_with('"')
-                            && before.len() >= 3
-                            && before.is_char_boundary(before.len() - 3)
-                            && before[before.len() - 3..].eq_ignore_ascii_case("$g(")
-                            && !before[..before.len() - 3].ends_with('$')
-                        {
-                            before = &before[..before.len() - 3];
-                            after = after
-                                .get(after.chars().next().map_or(0, char::len_utf8)..)
-                                .unwrap_or("");
-                        }
-                        if !before.is_empty() {
-                            next.push(Span {
-                                text: before.to_string(),
-                                origin: span.origin.clone(),
-                                precise: span.precise,
-                                argument: false,
-                            });
-                        }
-                        next.push(Span {
-                            text: replacement.clone(),
-                            origin: arg_origin.clone(),
-                            precise: *arg_precise,
-                            argument: true,
-                        });
-                        rest = after;
-                    }
+            let literal = |text: &str| {
+                (!text.is_empty()).then(|| Span {
+                    text: text.to_string(),
+                    origin: span.origin.clone(),
+                    precise: span.precise,
+                    argument: false,
+                })
+            };
+            // Only the whole name: the `%m` that starts `%maps` is not the parameter. What
+            // precedes it doesn't matter, since a name can't contain `%`: `%New%args` is
+            // `%New` and then the parameter.
+            while let Some((idx, _)) = rest.match_indices(name.as_str()).find(|(idx, _)| {
+                !rest[idx + name.len()..].starts_with(|c: char| c.is_alphanumeric())
+            }) {
+                let (mut before, mut after) = (&rest[..idx], &rest[idx + name.len()..]);
+                // IRIS's preprocessor pastes a quoted argument into `$g(%m)` as the string
+                // alone: it drops the `$g(` and the one character after the parameter,
+                // taken for the `)`. Its own classes rely on it. `$$g(` is a call.
+                if replacement.starts_with('"')
+                    && before.len() >= 3
+                    && before.is_char_boundary(before.len() - 3)
+                    && before[before.len() - 3..].eq_ignore_ascii_case("$g(")
+                    && !before[..before.len() - 3].ends_with('$')
+                {
+                    before = &before[..before.len() - 3];
+                    after = after
+                        .get(after.chars().next().map_or(0, char::len_utf8)..)
+                        .unwrap_or("");
                 }
+                next.extend(literal(before));
+                next.push(Span {
+                    text: replacement.clone(),
+                    origin: arg_origin.clone(),
+                    precise: *arg_precise,
+                    argument: true,
+                });
+                rest = after;
             }
+            next.extend(literal(rest));
         }
         spans = next;
     }
@@ -1312,7 +1237,7 @@ fn substitute_macro_body<'a>(
     }
     let mut items = Vec::new();
     for unit in <Vec<Ranged<MacroedUnit>>>::parse(&text)? {
-        let overlapping = bounds
+        let mut overlapping = bounds
             .iter()
             .filter(|(start, end, _)| *start < unit.end && unit.start < *end);
         match unit.deref() {
@@ -1323,19 +1248,16 @@ fn substitute_macro_body<'a>(
                     for part in <Vec<Ranged<MacroedUnit>>>::parse(piece)? {
                         // A precise span's text sits at its origin, so a part of it is at the
                         // same offset into the origin.
-                        let origin = if span.precise {
-                            let at = span.origin.range.start + (piece_start - start);
-                            span.origin.with_range(at + part.start..at + part.end)
-                        } else {
-                            span.origin.clone()
-                        };
+                        let at = span.origin.range.start + (piece_start - start);
+                        let origin = span
+                            .origin
+                            .narrowed(span.precise, at + part.start..at + part.end);
                         items.push((Cow::Owned(part.into_inner()), origin, span.precise));
                     }
                 }
             }
             // Inside one precise span, as precise as a part of it; across spans, the call's.
             MacroedUnit::Redex(_) => {
-                let mut overlapping = overlapping;
                 let (origin, precise) = match (overlapping.next(), overlapping.next()) {
                     (Some((start, _, span)), None) if span.precise => {
                         let at = span.origin.range.start + (unit.start - start);
@@ -1351,18 +1273,19 @@ fn substitute_macro_body<'a>(
     Ok(items)
 }
 
-// Builds the diagnostic for something left unresolved, once its source range is known.
-type UnresolvedError = Box<dyn Fn(String, bindings::Range) -> crate::check::TypeError>;
-
+#[derive(Default)]
 struct DoneList {
     text: String,
     map: SourceMapVec,
     included: HashMap<String, OLC>,
+    // Each top-level macro call's own source span, for `macro_expansion_at_position`. Only a
+    // call visible directly in the routine's source — one nested inside another macro's
+    // `#define`d body has no source span of its own to record.
     invocations: Vec<std::ops::Range<usize>>,
     // `#include`s naming a file not open in the workspace — dropped rather than spliced back in
     // literally, since the raw `#include Name` text rarely re-parses and would otherwise mask
     // this diagnostic behind a generic syntax error.
-    unresolved: Vec<(UnresolvedError, String, Origin)>,
+    unresolved: Vec<(TypeErrorKind, Origin)>,
     // The `#include`s among them, for a class, whose `Include` line reports them itself.
     failed_includes: Vec<FailedInclude>,
     include_directives: Vec<(std::ops::Range<usize>, String)>,
@@ -1372,61 +1295,23 @@ struct DoneList {
 }
 
 impl DoneList {
-    fn new() -> Self {
-        Self {
-            text: String::new(),
-            map: Vec::new(),
-            included: HashMap::new(),
-            invocations: Vec::new(),
-            unresolved: Vec::new(),
-            failed_includes: Vec::new(),
-            include_directives: Vec::new(),
-            include_names: HashSet::new(),
-            body_macros: HashMap::new(),
-        }
-    }
-
-    fn note_unresolved_include(&mut self, name: String, origin: &Origin) {
-        self.failed_includes.push((name.clone(), None));
-        self.note_unresolved(
-            |name, range| TypeErrorKind::CannotFindInclude { name }.at(range),
-            name,
-            origin,
-        );
-    }
-
-    fn note_lookup_failed(&mut self, name: String, reason: String, origin: &Origin) {
-        self.failed_includes
-            .push((name.clone(), Some(reason.clone())));
-        let make = move |name, range| {
-            TypeErrorKind::IrisLookupFailed {
+    fn note_failed_include(&mut self, name: String, reason: Option<String>, origin: &Origin) {
+        self.failed_includes.push((name.clone(), reason.clone()));
+        let kind = match reason {
+            None => TypeErrorKind::CannotFindInclude { name },
+            Some(reason) => TypeErrorKind::IrisLookupFailed {
                 lookup: IrisLookup {
                     kind: DocKind::Inc,
                     name,
                 },
-                reason: reason.clone(),
-            }
-            .at(range)
+                reason,
+            },
         };
-        self.note_unresolved(make, name, origin);
+        self.note_unresolved(kind, origin);
     }
 
-    fn note_unresolved(
-        &mut self,
-        make: impl Fn(String, bindings::Range) -> crate::check::TypeError + 'static,
-        name: String,
-        origin: &Origin,
-    ) {
-        self.unresolved.push((Box::new(make), name, origin.clone()));
-    }
-
-    // Records a top-level macro call's own source span, for `macro_expansion_at_position`.
-    // Only meaningful for a call visible directly in the routine's source — one nested inside
-    // another macro's `#define`d body has no source span of its own to record.
-    fn note_invocation(&mut self, origin: &Origin) {
-        if origin.uri.is_none() {
-            self.invocations.push(origin.range.clone());
-        }
+    fn note_unresolved(&mut self, kind: TypeErrorKind, origin: &Origin) {
+        self.unresolved.push((kind, origin.clone()));
     }
 
     fn push(&mut self, text: &str, origin: &Origin, precise: bool) {
@@ -1460,22 +1345,15 @@ impl DoneList {
                     .get(..4)
                     .is_some_and(|w| w.eq_ignore_ascii_case("#dim"))
             {
-                let piece = if precise {
-                    origin.with_range(origin.range.start + done..origin.range.start + i)
-                } else {
-                    origin.clone()
-                };
+                let piece =
+                    origin.narrowed(precise, origin.range.start + done..origin.range.start + i);
                 self.push(&text[done..i], &piece, precise);
                 self.push(" ", origin, false);
                 done = i;
             }
             at_line_start = ch == '\n';
         }
-        let piece = if precise {
-            origin.with_range(origin.range.start + done..origin.range.end)
-        } else {
-            origin.clone()
-        };
+        let piece = origin.narrowed(precise, origin.range.start + done..origin.range.end);
         self.push(&text[done..], &piece, precise);
     }
 
@@ -1505,14 +1383,12 @@ impl DoneList {
         map.unresolved = self
             .unresolved
             .into_iter()
-            .filter_map(|(make, name, origin)| {
-                let mut chain = vec![&origin];
-                while let Some(parent) = chain.last()?.parent.as_deref() {
-                    chain.push(parent);
-                }
+            .filter_map(|(kind, origin)| {
+                let mut chain: Vec<_> =
+                    std::iter::successors(Some(&origin), |o| o.parent.as_deref()).collect();
                 let top = chain.pop()?;
                 let mut diagnostic: Diagnostic =
-                    make(name, map.range_in(&top.uri, &top.range)?).into();
+                    kind.at(map.range_in(&top.uri, &top.range)?).into();
                 for hop in chain.into_iter().rev() {
                     diagnostic
                         .related_information
@@ -1546,17 +1422,6 @@ impl<'a> TodoList<'a> {
         self.0.pop()
     }
 
-    // Pushes `included`, all sharing `origin` and marked imprecise (no finer-grained source to
-    // point at within it).
-    fn push(&mut self, included: Vec<MacroedUnit>, origin: Origin) {
-        self.0.extend(
-            included
-                .into_iter()
-                .map(|x| (Cow::Owned(x), origin.clone(), false))
-                .rev(),
-        );
-    }
-
     fn push_items(&mut self, items: Vec<TodoItem<'a>>) {
         self.0.extend(items.into_iter().rev());
     }
@@ -1572,7 +1437,7 @@ fn precise_items<'a>(
         .collect()
 }
 
-// What closes a decided-false `#if`/`#elseif` branch, as found by `skip_branch`.
+// What closes a decided-false `#if`/`#elseif` branch, as found by `scan_branch`.
 enum BranchEnd<'a> {
     EndIf,
     // Its body is left in `todos` to flow normally.
@@ -1605,16 +1470,6 @@ fn scan_branch<'a>(todos: &mut TodoList<'a>, mut keep: impl FnMut(TodoItem<'a>))
         keep(item);
     }
     BranchEnd::EndIf
-}
-
-fn skip_branch<'a>(todos: &mut TodoList<'a>) -> BranchEnd<'a> {
-    scan_branch(todos, |_| {})
-}
-
-fn take_branch<'a>(todos: &mut TodoList<'a>) -> (Vec<TodoItem<'a>>, BranchEnd<'a>) {
-    let mut taken = Vec::new();
-    let end = scan_branch(todos, |item| taken.push(item));
-    (taken, end)
 }
 
 fn define(
@@ -1675,13 +1530,13 @@ mod tests {
     const SRC: &str = "ROUTINE X\n#define SETIT(%a) Set %a = $$Bar()\n#define CALLFOO Do Foo(1)\n $$$SETIT(yy)\n $$$CALLFOO\nFoo(a)\n Quit\nBar()\n Quit 1\n";
 
     fn map() -> SourceMap {
-        let workspace = crate::build_workspace_struct(None, None);
-        workspace.expand_rtn("X.mac", SRC).unwrap().1
+        let workspace = WorkspaceStruct::default();
+        workspace.expand_rtn("X.mac", SRC).unwrap().map
     }
 
     // Where `text` is in the expanded text and in the source.
     fn find(map: &SourceMap, text: &str) -> (usize, usize) {
-        let expanded = map.expanded_text().find(text).unwrap();
+        let expanded = map.expanded_text.find(text).unwrap();
         (expanded, SRC.find(text).unwrap())
     }
 
@@ -1706,7 +1561,7 @@ mod tests {
     #[test]
     fn a_macro_body_is_inexact_and_stands_for_its_invocation() {
         let map = map();
-        let set = map.expanded_text().find("Set yy").unwrap();
+        let set = map.expanded_text.find("Set yy").unwrap();
         let setit = invocation("$$$SETIT(yy)");
         assert_eq!(
             map.map_point(set + 1),
@@ -1722,7 +1577,7 @@ mod tests {
             map.map_range(set - 1..set + 3),
             Some((covering, Fidelity::Inexact))
         );
-        let foo = map.expanded_text().find("Foo(1)").unwrap();
+        let foo = map.expanded_text.find("Foo(1)").unwrap();
         let callfoo = invocation("$$$CALLFOO");
         assert_eq!(
             map.map_range(foo + 1..foo + 1),
@@ -1736,10 +1591,10 @@ mod tests {
         assert_eq!(map.map_point(0), Some((0, Fidelity::Exact)));
         let (e, s) = find(&map, "Quit 1");
         assert_eq!(map.map_range(e..e + 6), Some((s..s + 6, Fidelity::Exact)));
-        let end = map.expanded_text().len();
+        let end = map.expanded_text.len();
         assert_eq!(map.map_point(end), Some((SRC.len(), Fidelity::Exact)));
         // A dropped `#define` line is a macro's edge, not the document's.
-        let line = map.expanded_text().find("\n Set yy").unwrap();
+        let line = map.expanded_text.find("\n Set yy").unwrap();
         let invocation = invocation("\n $$$SETIT(yy)");
         assert_eq!(
             map.map_point(line),

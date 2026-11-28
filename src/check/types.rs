@@ -57,13 +57,7 @@ impl Const {
 
     // Whether `=` holds between the two: the string equality `$CASE` tests with, so `1` is `"1"`.
     pub fn same_value(&self, other: &Const) -> bool {
-        match (self, other) {
-            (Const::Integer(a), Const::Integer(b)) => a == b,
-            (Const::String(a), Const::String(b)) => a == b,
-            (Const::Integer(n), Const::String(s)) | (Const::String(s), Const::Integer(n)) => {
-                *s == n.to_string()
-            }
-        }
+        self.as_string() == other.as_string()
     }
 
     // Whether a value tests true: nonzero, a string by its numeric prefix.
@@ -223,26 +217,21 @@ impl Term {
             Term::Const(c) => c.clone(),
             Term::Neg(term) => (!term.eval(val)?.truthy()).into(),
             Term::Infix { l, o, r } => {
-                let l = l.eval(val)?;
-                let r = r.eval(val)?;
+                let (l, r) = (l.eval(val)?, r.eval(val)?);
+                let (a, b) = (l.as_integer(), r.as_integer());
                 match o {
-                    TermOp::Eq => return Some((l.as_string() == r.as_string()).into()),
-                    TermOp::Ne => return Some((l.as_string() != r.as_string()).into()),
-                    _ => {}
-                }
-                let (l, r) = (l.as_integer()?, r.as_integer()?);
-                match o {
-                    TermOp::Eq | TermOp::Ne => unreachable!(),
-                    TermOp::Le | TermOp::Ng => (l <= r).into(),
-                    TermOp::Lt => (l < r).into(),
-                    TermOp::Ge | TermOp::Nl => (l >= r).into(),
-                    TermOp::Gt => (l > r).into(),
-                    TermOp::Add => l.checked_add(r)?.into(),
-                    TermOp::Sub => l.checked_sub(r)?.into(),
-                    TermOp::Pow => l.checked_pow(r)?.into(),
-                    TermOp::Mul => l.checked_mul(r)?.into(),
-                    TermOp::IntDiv => l.checked_div(r)?.into(),
-                    TermOp::Mod => l.checked_rem(r)?.into(),
+                    TermOp::Eq => l.same_value(&r).into(),
+                    TermOp::Ne => (!l.same_value(&r)).into(),
+                    TermOp::Le | TermOp::Ng => (a? <= b?).into(),
+                    TermOp::Lt => (a? < b?).into(),
+                    TermOp::Ge | TermOp::Nl => (a? >= b?).into(),
+                    TermOp::Gt => (a? > b?).into(),
+                    TermOp::Add => a?.checked_add(b?)?.into(),
+                    TermOp::Sub => a?.checked_sub(b?)?.into(),
+                    TermOp::Pow => a?.checked_pow(b?)?.into(),
+                    TermOp::Mul => a?.checked_mul(b?)?.into(),
+                    TermOp::IntDiv => a?.checked_div(b?)?.into(),
+                    TermOp::Mod => a?.checked_rem(b?)?.into(),
                 }
             }
         })
@@ -360,16 +349,11 @@ impl PowerTy {
     pub(crate) fn union(mut rst: Vec<Const>) -> Self {
         rst.sort();
         rst.dedup();
-        rst.reverse();
-        if let Some(fst) = rst.pop() {
-            if let Some(snd) = rst.pop() {
-                rst.reverse();
-                Self::Union(fst, snd, rst)
-            } else {
-                Self::Const(fst)
-            }
-        } else {
-            Self::Never
+        let mut rst = rst.into_iter();
+        match (rst.next(), rst.next()) {
+            (Some(fst), Some(snd)) => Self::Union(fst, snd, rst.collect()),
+            (Some(fst), None) => Self::Const(fst),
+            (None, _) => Self::Never,
         }
     }
 
@@ -386,16 +370,12 @@ impl PowerTy {
         default: Option<Option<Ty>>,
     ) -> Self {
         match (cases.len(), default) {
-            (0, Some(default)) => default.map_or(Self::undefined(), Self::plain),
+            (0, Some(default)) => Self::Plain(default.into()),
             (0, None) => {
                 // Unreachable (bottom/never/absurd): all cases ruled out, no default possible.
                 Ty::Any.into()
             }
-            (1, None) => cases
-                .pop()
-                .unwrap()
-                .1
-                .map_or(Self::undefined(), Self::plain),
+            (1, None) => Self::Plain(cases.pop().unwrap().1.into()),
             (_, default) => Self::Case {
                 target,
                 cases,
@@ -408,18 +388,12 @@ impl PowerTy {
         match self {
             PowerTy::Plain(ty) => ty.clone(),
             PowerTy::Term { .. } | PowerTy::Union(..) => MaybeTy::Plain(Ty::from("%DataType")),
-            PowerTy::Case { cases, default, .. } => {
-                let mut default = default.clone().map(MaybeTy::from);
-                for (_, ty) in cases {
-                    let ty = MaybeTy::from(ty.clone());
-                    if let Some(lft) = default {
-                        default = Some(env.merge_maybe_ty(lft, ty))
-                    } else {
-                        default = Some(ty)
-                    }
-                }
-                default.unwrap_or(MaybeTy::Plain(Ty::Any))
-            }
+            PowerTy::Case { cases, default, .. } => default
+                .iter()
+                .chain(cases.iter().map(|(_, ty)| ty))
+                .map(|ty| MaybeTy::from(ty.clone()))
+                .reduce(|lft, rgt| env.merge_maybe_ty(lft, rgt))
+                .unwrap_or(MaybeTy::Plain(Ty::Any)),
             PowerTy::Const(Const::Integer(_)) => MaybeTy::Plain(Ty::from("%Integer")),
             PowerTy::Const(Const::String(..)) => MaybeTy::Plain(Ty::from("%String")),
             PowerTy::NullFreeList => MaybeTy::Plain(Ty::from("%List")),
@@ -438,22 +412,14 @@ impl PowerTy {
                 mut cases,
                 mut default,
             } if case_target == target => {
-                refine_case_cases(term, &mut cases, &mut default);
+                cases.retain(|(val, _)| term.filter(&Const::String(val.to_string())));
+                if term.exact() && !cases.is_empty() {
+                    default = None
+                }
                 PowerTy::case(target, cases, default)
             }
             _ => self,
         }
-    }
-}
-
-fn refine_case_cases(
-    term: &Term,
-    cases: &mut Vec<(&'static str, Option<Ty>)>,
-    default: &mut Option<Option<Ty>>,
-) {
-    cases.retain(|(val, _)| term.filter(&Const::String(val.to_string())));
-    if term.exact() && !cases.is_empty() {
-        *default = None
     }
 }
 
@@ -465,10 +431,7 @@ impl std::fmt::Display for PowerTy {
             PowerTy::Union(fst, snd, rst) => write!(
                 f,
                 "%DataType ∈ {{{fst}, {snd}{}}}",
-                rst.iter()
-                    .map(|c| format!(", {c}"))
-                    .collect::<Vec<_>>()
-                    .join("")
+                rst.iter().map(|c| format!(", {c}")).collect::<String>()
             ),
             PowerTy::Term { target, term } => {
                 write!(f, "%DataType = {} where %? = %{}", term, target)
@@ -478,21 +441,15 @@ impl std::fmt::Display for PowerTy {
                 cases,
                 default,
             } => {
-                fn show(ty: &Option<Ty>) -> &dyn std::fmt::Display {
-                    match ty {
-                        Some(ty) => ty,
-                        None => &"<UNDEFINED>",
-                    }
-                }
                 write!(f, "$CASE(%{}, ", target)?;
                 for (i, (name, ty)) in cases.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "\"{}\":{}", name, show(ty))?;
+                    write!(f, "\"{}\":{}", name, MaybeTy::from(ty.clone()))?;
                 }
                 if let Some(ty) = default {
-                    write!(f, ", :{}", show(ty))?;
+                    write!(f, ", :{}", MaybeTy::from(ty.clone()))?;
                 }
                 write!(f, ")")
             }
@@ -683,13 +640,6 @@ impl ClsOrIns {
     pub fn is_ins(&self) -> bool {
         matches!(self, Self::Ins(..))
     }
-
-    pub fn replace(&self, cty: ClassTy) -> ClsOrIns {
-        match self {
-            ClsOrIns::Ins(_) => Self::Ins(cty),
-            ClsOrIns::Cls(_) => Self::Cls(cty),
-        }
-    }
 }
 
 // A member as a lookup found it, with where it's declared when a workspace class declares it.
@@ -806,10 +756,8 @@ impl From<&Type> for Ty {
 impl From<&PropertyType> for Ty {
     fn from(value: &PropertyType) -> Self {
         match &value.collection {
-            Some(collection) => match collection {
-                CollectionKind::ListOf(..) => Self::from("%Collection.AbstractList"),
-                CollectionKind::ArrayOf(..) => Self::from("%Collection.AbstractArray"),
-            },
+            Some(CollectionKind::ListOf(..)) => CollectionClass::List.class(None),
+            Some(CollectionKind::ArrayOf(..)) => CollectionClass::Array.class(None),
             None => Self::from(&value.ty),
         }
     }
@@ -875,10 +823,7 @@ impl From<&Formal> for NormalArg {
             formal.call_type.as_deref().and_then(ref_mode),
             formal.name.print(),
             formal.as_type.as_deref().map(Ty::from),
-            formal
-                .default
-                .as_ref()
-                .map(|default| default.deref().print()),
+            formal.default.as_deref().map(Print::print),
         )
     }
 }
@@ -960,7 +905,8 @@ impl TyProcedure {
 impl std::fmt::Display for TyProcedure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "(")?;
-        for (i, arg) in self.normal_args.iter().enumerate() {
+        let variadic = self.variadic_arg.as_ref().map(NormalArg::from);
+        for (i, arg) in self.normal_args.iter().chain(&variadic).enumerate() {
             if i > 0 {
                 write!(f, ", ")?;
             }
@@ -968,16 +914,9 @@ impl std::fmt::Display for TyProcedure {
             if let Some(ty) = arg.ty.as_ref() {
                 write!(f, " As {}", ty)?;
             }
-        }
-        if let Some(variadic) = &self.variadic_arg {
-            if !self.normal_args.is_empty() {
-                write!(f, ", ")?;
+            if arg.variadic {
+                write!(f, "...")?;
             }
-            write!(f, "{}{}", mode_prefix(variadic.mode), variadic.name)?;
-            if let Some(ty) = variadic.ty.as_ref() {
-                write!(f, " As {}", ty)?;
-            }
-            write!(f, "...")?;
         }
         write!(f, ")")?;
         if let Some(out) = &self.out {
@@ -996,11 +935,8 @@ pub enum TyProcedureOrAny {
 
 impl TyProcedure {
     pub fn get_arg(&self, i: usize) -> Option<NormalArg> {
-        if let Some(arg) = self.normal_args.get(i) {
-            Some(arg.clone())
-        } else {
-            self.variadic_arg.as_ref().map(NormalArg::from)
-        }
+        (self.normal_args.get(i).cloned())
+            .or_else(|| self.variadic_arg.as_ref().map(NormalArg::from))
     }
 }
 
@@ -1034,28 +970,19 @@ pub(crate) trait ClassNames {
         owner: &str,
         given: &dyn Fn(&str) -> Option<String>,
     ) {
-        self.class_names(&mut |ty| instantiate_ty(ty, receiver, owner, given));
-    }
-}
-
-fn instantiate_ty(
-    ty: &mut Ty,
-    receiver: &ClassTy,
-    owner: &str,
-    given: &dyn Fn(&str) -> Option<String>,
-) {
-    match ty {
-        Ty::This => *ty = Ty::ins(receiver.clone()),
-        Ty::Param(param) => {
-            let arg = receiver
-                .param(param)
-                .or_else(|| given(param))
-                .or_else(|| crate::mask::generic_default(owner, param));
-            if let Some(arg) = arg {
-                *ty = Ty::from(arg);
+        self.class_names(&mut |ty| match ty {
+            Ty::This => *ty = Ty::ins(receiver.clone()),
+            Ty::Param(param) => {
+                let arg = receiver
+                    .param(param)
+                    .or_else(|| given(param))
+                    .or_else(|| crate::mask::generic_default(owner, param));
+                if let Some(arg) = arg {
+                    *ty = Ty::from(arg);
+                }
             }
-        }
-        Ty::Any | Ty::OREF(_) => {}
+            Ty::Any | Ty::OREF(_) => {}
+        });
     }
 }
 
