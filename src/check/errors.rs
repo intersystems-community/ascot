@@ -237,10 +237,10 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Cannot find class '{cls}' in the workspace or on the IRIS instance"]
     CannotFindClass { cls: String },
-    /// A property's type or an `Extends` names a class that is neither open in the workspace nor
-    /// in the environment. IRIS refuses to compile a class whose property type or superclass does
-    /// not exist: check the name, or open the class's file in the workspace. Without an
-    /// environment (`--iris none`) the same reference is A8061.
+    /// A property, formal argument, return type or `Extends` names a class that is neither in the
+    /// workspace nor on the IRIS instance. IRIS refuses to compile the class (`ERROR #5373`). Fix
+    /// the name, or open the class's file in the workspace. Without an IRIS instance
+    /// (`--iris none`), the same reference is A8061.
     ///
     /// ```objectscript rejected
     /// Class Demo.UnconfirmedClass
@@ -309,12 +309,12 @@ type_error_kinds! {
         mem: String,
         suggestions: Suggestions,
     },
-    /// No class ascot can see declares the member, and the receiver's hierarchy includes a class
-    /// it can't see: a superclass neither in the workspace nor in the environment, or one whose
-    /// workspace file doesn't parse. That class may well declare the member, so it is taken as
-    /// present and untyped; open the superclass in the workspace, or check against an IRIS
-    /// instance or its declarations, to have it confirmed. Without an environment (`--iris none`),
-    /// every system superclass is such a class, and the `Extends` naming it is A8061.
+    /// The class or one of its superclasses is one ascot cannot read, and no class ascot can read
+    /// declares the member. That class is neither in the workspace nor on the IRIS instance, or its
+    /// workspace file does not parse. It may declare the member, which ascot therefore takes as
+    /// present and untyped. Open that class's file in the workspace, or check against an IRIS
+    /// instance (`--iris`). Without an IRIS instance (`--iris none`), every system superclass is
+    /// such a class, and the `Extends` naming it is A8061.
     ///
     /// ```objectscript env=none
     /// Class Demo.UnconfirmedMember Extends %Persistent //! A8061
@@ -504,16 +504,16 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Cannot find label '{label}' in {routine}"]
     CannotFindLabel { label: String, routine: InRoutine },
-    /// `Label+n` enters the label's code `n` lines down, where its formal list no longer applies,
-    /// and which line that is depends on the compiled routine. ascot confirms the label exists but
-    /// leaves the call untyped and the offset unchecked; IRIS compiles and runs it, unless the line
-    /// is a procedure block's (A7217). The code is not in question, only how far ascot can check
-    /// it; a call without the offset is checked in full.
+    /// `Do Report+2` calls the label `Report` at an offset. The call enters the routine at the
+    /// second line after the label, counted in the compiled routine rather than the source. IRIS
+    /// compiles and runs the call, unless `Report` starts a procedure block (A7217). ascot confirms
+    /// that the label exists but does not follow the offset, so the call's arguments and result are
+    /// not checked. A call without the offset is checked in full.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.LabelOffset
     /// Main
-    ///     Do Report+1 //! A5213
+    ///     Do Report+2 //! A5213
     ///     Quit
     /// Report
     ///     Write "heading", !
@@ -615,11 +615,11 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Cannot find routine '{routine}' in the workspace or on the IRIS instance"]
     RoutineNotOnIris { routine: String },
-    /// `Label^Routine` or `^Routine` calls into a routine that isn't open in the workspace and
-    /// that the IRIS instance holds as object code only, without source (or with source ascot
-    /// cannot parse), so its labels and their arguments are unknown and the call is checked as
-    /// untyped. IRIS compiles and runs such a call like any other; open the routine's source in the
-    /// workspace to have calls into it checked.
+    /// `Label^Routine` or `^Routine` names a routine that is not in the workspace. The IRIS
+    /// instance holds only the routine's object code, or source that ascot cannot parse, so its
+    /// labels are unknown. ascot cannot check the call's label or arguments. IRIS compiles and runs
+    /// the call like any other. Open the routine's source in the workspace to have the call
+    /// checked.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.CompiledRoutine
@@ -646,11 +646,11 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Cannot find include file '{name}' in the workspace or on the IRIS instance"]
     CannotFindInclude { name: String },
-    /// The condition of an `#if` or `#elseif` is not the literal `1` or `0` once its macros are
-    /// expanded. IRIS evaluates any expression at compile time and compiles the branch it picks;
-    /// ascot does not evaluate, so it checks that directive's branch and skips the rest, which may
-    /// not be what IRIS compiles. The code is fine as far as IRIS is concerned; a macro that expands to
-    /// `1` or `0` (`#define DEBUG 1`, `#if $$$DEBUG`) would make the choice visible to ascot.
+    /// The condition of this `#if` or `#elseif` does not expand to `1` or `0`. IRIS evaluates the
+    /// condition at compile time and compiles the branch it picks. ascot does not evaluate it, so
+    /// it checks this branch alone, which may not be the one IRIS compiles. To have ascot decide
+    /// the branch, write a condition that expands to `1` or `0`, such as `#if $$$DEBUG` with
+    /// `#define DEBUG 1`.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.UndecidedIf
@@ -671,11 +671,11 @@ type_error_kinds! {
         condition: String,
         expansion: Expansion,
     },
-    /// The IRIS connection failed to answer a lookup: a class, routine or include file the
-    /// workspace doesn't hold was asked of the instance, and the request itself failed (the
-    /// instance is down, the credentials are refused), as opposed to the instance not having it.
-    /// The name is taken to exist and nothing about it is checked. The code may well be fine;
-    /// restore the connection, or check without one (`--iris none`), for a verdict on it.
+    /// The code names a class, routine or include file that is not in the workspace, and the
+    /// request to the IRIS instance for it failed. The instance is down or refuses the credentials,
+    /// for example, so whether it holds the name is unknown. The name is taken to exist and nothing
+    /// about it is checked. Restore the connection, or check without one (`--iris none`), so that
+    /// the name is checked.
     #[code = "A4471"]
     #[severity = Information]
     #[message = "Cannot look up {lookup} on the IRIS instance ({reason}), so it is taken on trust"]
@@ -1387,9 +1387,10 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Host variable ':{name}' is undefined here; embedded SQL reads it as NULL"]
     UndefinedHostVariable { name: String },
-    /// An assignment the body never reads that it cannot drop: a formal argument of a method that
-    /// overrides one, whose signature it keeps (A1841). IRIS compiles and runs the code. Nothing
-    /// needs changing; the information says the value goes unused.
+    /// The method overrides a superclass's method and never reads this formal argument. The
+    /// superclass's method declares the formal argument, so callers pass it whether the override
+    /// reads it or not. Removing it is A1841. IRIS compiles and runs the code. Nothing needs
+    /// changing; the information only notes that the value goes unused.
     ///
     /// ```objectscript compiles
     /// Class Demo.UnreadRequired Extends %Persistent
@@ -1427,12 +1428,10 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Output formal argument '{name}' is never assigned"]
     OutputNeverAssigned { name: String },
-    /// A `ByRef` parameter whose incoming value no path reads before writing it: the body only
-    /// produces the value, so the caller need not pass one, which is what `Output` declares and
-    /// what lets a caller leave the argument out. IRIS compiles either; the caller's `.` alone
-    /// passes by reference, and the mode documents intent. If the parameter is indeed only
-    /// produced, `Output` says so; if a caller is meant to pass a value the body reads in a case
-    /// ascot doesn't see, `ByRef` is right.
+    /// The method never reads the incoming value of this `ByRef` formal argument. Any read comes
+    /// after an assignment or goes through `$Get` or `$Data`. The method only produces the value,
+    /// which is what `Output` declares. IRIS runs `ByRef` and `Output` formal arguments the same
+    /// way. Change `ByRef` to `Output`, unless a caller is meant to pass a value in.
     ///
     /// ```objectscript compiles
     /// Class Demo.ByRefNeverRead
@@ -1449,12 +1448,12 @@ type_error_kinds! {
     #[severity = Hint]
     #[message = "'{name}' is never read before it is assigned; `Output` fits better than `ByRef`"]
     ByRefNeverRead { name: String },
-    /// An `Output` parameter read before any path writes it: the body depends on the value passed
-    /// in, which `Output` disclaims, since a caller may leave the argument out or pass an undefined
-    /// variable; ascot takes the parameter as undefined on entry, so the read is also reported as
-    /// undefined. IRIS compiles either; the caller's `.` alone passes by reference, and the mode
-    /// documents intent. If the body does rely on the incoming value, `ByRef` says so; assigning
-    /// the parameter before reading it keeps `Output`.
+    /// The method reads the incoming value of this `Output` formal argument. A read comes before
+    /// any assignment and does not go through `$Get` or `$Data`. The method depends on the incoming
+    /// value, which is what `ByRef` declares. IRIS runs `ByRef` and `Output` formal arguments the
+    /// same way, and the read raises `<UNDEFINED>` when a caller passes no value. Change `Output`
+    /// to `ByRef` if the method needs the incoming value, or else assign the formal argument before
+    /// reading it.
     ///
     /// ```objectscript compiles
     /// Class Demo.OutputReadFirst
@@ -1811,11 +1810,11 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "{call} is a legacy $ZUTIL call{replacement}"]
     LegacyZUtil { call: String, replacement: Replacement },
-    /// The leading literal arguments of this `$ZUTIL` (`$ZU`) call match nothing in the
-    /// "Replacements for ObjectScript $ZUTIL Functions" list, and IRIS documents no `$ZUTIL`
-    /// function. IRIS compiles any `$ZU` call: one its kernel still has runs, one it has not
-    /// raises `<FUNCTION>`. The arguments are checked and the result is Any; prefer the class
-    /// method or special variable that does the job. A `$ZU` a macro expands to is not reported.
+    /// The call uses a `$ZUTIL` (`$ZU`) function that is not on the "Replacements for ObjectScript
+    /// $ZUTIL Functions" list, and IRIS documents no `$ZUTIL` function. IRIS compiles the call,
+    /// which runs if the IRIS kernel still has the function and otherwise raises `<FUNCTION>`.
+    /// ascot checks the arguments but does not type the result. Prefer the class method or special
+    /// variable that does the job.
     ///
     /// ```objectscript compiles
     /// Class Demo.UndocumentedZUtil
@@ -1832,10 +1831,11 @@ type_error_kinds! {
     #[severity = Hint]
     #[message = "{call} is not documented for IRIS; $ZUTIL was superseded by class methods and special variables"]
     UndocumentedZUtil { call: String },
-    /// A command spelled `Z` and letters that IRIS has none of is a user-defined command, for the
-    /// instance's `^%ZLANGC00` routine to implement. IRIS compiles it and looks the definition up
-    /// when it runs, raising `<SYNTAX>` where the routine has none. The arguments are checked,
-    /// the command itself is not.
+    /// The command is spelled `Z` and letters but is not one of IRIS's own, so it is a user-defined
+    /// command. The IRIS instance's `^%ZLANGC00` routine implements user-defined commands. IRIS
+    /// compiles the command and looks it up in that routine when it runs, raising `<SYNTAX>` if the
+    /// routine does not define it. ascot checks the arguments but not the command. Unless every
+    /// IRIS instance the code runs on defines it, call a method instead.
     ///
     /// ```objectscript raises=<SYNTAX> do ##class(Demo.UserCommand).Log("started")
     /// Class Demo.UserCommand
@@ -1852,10 +1852,11 @@ type_error_kinds! {
     #[severity = Information]
     #[message = "'{name}' is a user-defined command (^%ZLANGC00), so the call is not checked"]
     UserCommand { name: String },
-    /// A `$Z` function IRIS compiles and runs but does not document (`$ZOBJEXPORT`, `$ZOBJVAL`,
-    /// `$ZOBJNEW`, `$ZOBJNEXT`): the object-system internals its own classes call. ascot models
-    /// documented ObjectScript only, so the arguments are checked, the call is not, and its
-    /// result is Any.
+    /// The call uses a function that IRIS does not document. `$ZOBJEXPORT`, `$ZOBJVAL`, `$ZOBJNEW`,
+    /// `$ZOBJNEXT`, `$ZOBJOID`, `$ZOBJMOD` and `$ZOBJMODS` are internals of the object system that
+    /// IRIS's generated code uses. `$MV` is a MultiValue function. ascot checks documented
+    /// ObjectScript only, so it checks the arguments but not the call, and does not type the
+    /// result. Prefer the documented function or class method that does the job.
     ///
     /// ```objectscript compiles
     /// Class Demo.UndocumentedFunction
@@ -2130,12 +2131,11 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "{value} is a number here, implicitly converted to the string \"{value}\""]
     NumberImplicitlyConvertedToString { value: String },
-    /// `Do` runs the call and drops its value, which for a `%Status` or `%Boolean` return is the
-    /// callee's report of whether it worked: the caller goes on as if it had. IRIS compiles and
-    /// runs the call. Where the outcome matters, `Set sc = ..Save(...)` followed by `$$$ISERR(sc)`,
-    /// or `If ..Save(...)`, puts the result to use; where it does not, the `Do` is a choice, not a
-    /// mistake, and the usual one: IRIS's own classes write streams and collections this way, so
-    /// this is information, not a warning.
+    /// This `Do` drops the `%Status` or `%Boolean` the call returns, which says whether the call
+    /// worked. The caller goes on as if it had. IRIS compiles and runs the call. Where the outcome
+    /// matters, keep the value, with `Set sc = ..Save("Ann")` and `$$$ISERR(sc)` or with
+    /// `If ..Save("Ann")`. Where it does not, `Do` is the usual call. A stream's `Write` and a
+    /// collection's `Insert` return a `%Status` too.
     ///
     /// ```objectscript compiles
     /// Class Demo.DiscardedReturnValue
@@ -2594,12 +2594,11 @@ type_error_kinds! {
         wanted: Mode,
         actual: Mode,
     },
-    /// A plain variable where the parameter is `ByRef`: the callee gets a copy, and whatever it
-    /// assigns to the parameter stays with it. IRIS compiles and runs the call. As often as not
-    /// this is meant: `ByRef` also marks a parameter that may take an array, `%Prepare`'s
-    /// statement text or `Read`'s length, and an input passed by value loses nothing. It is a
-    /// mistake only when the caller reads the variable afterwards for the callee's result; a `.`
-    /// before the argument passes it by reference.
+    /// This call passes a plain variable without a `.` to a `ByRef` formal argument. IRIS compiles
+    /// and runs the call, passing the variable by value, so an assignment the callee makes to it
+    /// stays in the callee. This is often meant, since `ByRef` also marks a formal argument that
+    /// may take an array, and an input passed by value loses nothing. Put a `.` before the argument
+    /// when the caller needs the callee's result.
     ///
     /// ```objectscript compiles
     /// Class Demo.ByValueToByRef
@@ -2706,12 +2705,12 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "The callee's public list names '{name}', which is private here"]
     RequirePrivateVariable { name: String },
-    /// A construct ascot doesn't model: an argumentless `Do` and its dotted block, a stand-alone
-    /// `Else` or `ElseIf`, a `Goto` without an argument or with several, a `Break` with an
-    /// argument, a `Kill` of a macro, a `#Dim` type it can't read, the legacy COM binding
-    /// `_obj!sub` and `##quoteExp(...)`. IRIS compiles them; ascot skips the statement and goes on
-    /// after it, so what it does is unseen. The modern form (an `If` with a block, a `Do` of a
-    /// label) is checked.
+    /// ascot does not check this construct, though IRIS compiles it. ascot skips an argumentless
+    /// `Do` and its dotted block, then checks what follows. It likewise skips an `Else` or `ElseIf`
+    /// not directly after an `If`, such as one after a dotted `Do` block. A `Goto` with no argument
+    /// or several, a `Break` with one, or a `Kill` of a macro ends the method's or label's
+    /// checking. So does a `#Dim` as `List Of` or `Array Of`, or `##quoteExp(...)`. A `Do` of a
+    /// label or an `If` block is checked.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.Unimplemented
@@ -3019,13 +3018,11 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "An error here re-enters the handler {var} still names"]
     TrapReenters { var: &'static str },
-    /// This marks a limit of ascot, not a fault in the code. ascot follows error handling only in
-    /// the forms it can read: a `Try`/`Catch`, a literal `$ZTRAP` label, a `$ETRAP` that is a plain
-    /// `Goto Label`. A `$ETRAP` command beyond that, or a `$ZTRAP`, `$ETRAP`, `$ECODE` or `ZQUIT`
-    /// value that isn't a literal, is taken on trust, so what happens when an error comes goes
-    /// unchecked. IRIS compiles `$ETRAP` code only when it runs, and in a procedure block refuses a
-    /// non-literal `$ZTRAP` value outright. Nothing here needs changing for IRIS; a literal label
-    /// or a `Try` block would let ascot check the handling.
+    /// The `$ETRAP` code is not a single `Goto Label`, or the value given to `$ZTRAP`, `$ETRAP`,
+    /// `$ECODE` or `ZQUIT` is not a literal. ascot takes the value on trust and does not check what
+    /// happens when an error comes. IRIS compiles it, and compiles `$ETRAP` code only when an error
+    /// runs it, so a mistake in that code is found only then. Nothing needs changing for IRIS. A
+    /// literal label or a `Try` block would let ascot check the handling.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.NotChecked
@@ -3042,10 +3039,10 @@ type_error_kinds! {
     #[severity = Information]
     #[message = "{what} is beyond what ascot checks"]
     NotChecked { what: &'static str },
-    /// `ZQUIT` in a procedure block without private variables, where IRIS lets it unwind; the same
-    /// block with any, an argument or a local, fails with `<COMMAND>` when it runs. The code works
-    /// as it stands; the hint points at that fragility, since a variable added later changes the
-    /// block's error handling.
+    /// `ZQUIT` stands in a procedure block that has no private variables. IRIS compiles it and lets
+    /// it unwind. The same block with any private variable, whether a formal argument or a local,
+    /// also compiles, but its `ZQUIT` raises `<COMMAND>` when it runs. The code works as it stands,
+    /// until a variable is added to the block.
     ///
     /// ```objectscript compiles
     /// Class Demo.ZQuitWithoutPrivates
@@ -3063,11 +3060,11 @@ type_error_kinds! {
     #[severity = Hint]
     #[message = "ZQUIT unwinds here only because this procedure block has no private variables; with any, it fails with <COMMAND>"]
     ZQuitWithoutPrivates,
-    /// A `$ETRAP` whose code is a single `Goto Label` does what `Set $ZTRAP = "Label"` does, and
-    /// ascot checks it as that handler, which is how it can check it at all. The two differ in
-    /// scope: `$ZTRAP` is this frame's handler, `$ETRAP` is inherited by the frames it calls. IRIS
-    /// compiles and runs either. If the inherited scope is wanted, the code is right as it stands;
-    /// if only this frame is meant, `$ZTRAP` says so.
+    /// A `$ETRAP` is set to a single `Goto Label`. IRIS compiles it and sends an error to `Label`,
+    /// as `$ZTRAP` does, but the two differ in where the label runs. `$ZTRAP` unwinds to this
+    /// frame, and the label's `Quit` returns normally. `$ETRAP` runs the label in the frame where
+    /// the error happened, and its `Quit` passes the error on unless the label clears `$ECODE`.
+    /// Keep `$ETRAP` to cover the frames this one calls, or use `$ZTRAP` for this frame alone.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.ETrapGoto
