@@ -83,8 +83,7 @@ pub use iris::{
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "network"))]
 pub use iris_connection::RawAtelier;
-pub(crate) use macro_expand::SourceMap;
-pub(crate) use macro_expand::{Definitions, MacroDefinitions};
+pub(crate) use macro_expand::{Definitions, MacroDefinitions, SourceMap};
 #[cfg(not(target_arch = "wasm32"))]
 pub use release::{BUNDLED_DECLARATIONS, BundledDeclarations, DEFAULT_RELEASE};
 use tygr_objectscript::cos::ClassDefinitionHeader;
@@ -104,7 +103,7 @@ use crate::{
     bindings::{Diagnostic, InlayHint, Location, MemberInfo, Position, Style},
     check::WorkspaceEnv,
     cos::Routine,
-    details::{ClassDetails, MemberKindSpecificDetails, WithRange, with_range_name},
+    details::{ClassDetails, MemberDetails, MemberKindSpecificDetails, WithRange, with_range_name},
     macro_expand::Fidelity,
 };
 
@@ -144,14 +143,11 @@ impl DocKind {
     // Purely a function of the extension of `uri`'s path -- known even for a uri that failed
     // tier A (or was never opened at all), unlike anything actually stored in `doc_cache`.
     pub fn from_uri(uri: &str) -> Option<Self> {
-        let ext = uri_path(uri)
-            .rsplit('.')
-            .next()
-            .map(str::to_ascii_lowercase);
-        match ext.as_deref() {
-            Some("cls") => Some(DocKind::Cls),
-            Some("inc") => Some(DocKind::Inc),
-            Some("mac" | "int") => Some(DocKind::Rtn),
+        let ext = uri_path(uri).rsplit('.').next()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "cls" => Some(DocKind::Cls),
+            "inc" => Some(DocKind::Inc),
+            "mac" | "int" => Some(DocKind::Rtn),
             _ => None,
         }
     }
@@ -211,7 +207,7 @@ impl DocCache {
 
 // The output of actually running the checker: diagnostics, inlay hints, and go-to-definition
 // references all come from the same traversal, so they're computed and cached together.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct CachedCheck {
     diagnostics: Vec<Diagnostic>,
     hints: Vec<InlayHint>,
@@ -220,6 +216,7 @@ struct CachedCheck {
     line_filters: diagnostic_filter::LineFilters,
 }
 
+#[derive(Default)]
 pub struct WorkspaceStruct {
     // `RefCell` wraps only the `Ok` side -- per-entry, not around the whole map, so mutating
     // one uri's cached tiers (e.g. resolving a `#include` mid-expansion) can't conflict with
@@ -340,11 +337,8 @@ pub fn generated(uri: &str, text: &str) -> bool {
 
 impl WorkspaceStruct {
     pub(crate) fn generated(&self, uri: &str) -> bool {
-        (self
-            .doc_cache
-            .get(uri)
-            .and_then(|entry| entry.as_ref().ok()))
-        .is_some_and(|cell| generated(uri, &cell.borrow().text))
+        self.doc(uri)
+            .is_some_and(|cell| generated(uri, &cell.borrow().text))
     }
 
     // Doubles as both open and edit; kind is inferred from `uri`'s extension. Returns the uris
@@ -355,9 +349,8 @@ impl WorkspaceStruct {
         };
         // The same text again stales nothing; the caller may still want this uri's diagnostics.
         if self
-            .doc_cache
-            .get(&uri)
-            .is_some_and(|entry| entry.as_ref().is_ok_and(|cell| cell.borrow().text == text))
+            .doc(&uri)
+            .is_some_and(|cell| cell.borrow().text == text)
         {
             return vec![uri];
         }
@@ -410,23 +403,27 @@ impl WorkspaceStruct {
             let kind = DocKind::from_uri(uri)
                 .expect("a uri in doc_cache always has a recognized extension");
             affected.extend(self.unindex(kind, uri, &name));
-            let key = (kind, name);
-            if let Some(deps) = self.depends_on.borrow_mut().remove(&key) {
-                let mut dependents = self.dependents.borrow_mut();
-                for dep in deps {
-                    if let Some(set) = dependents.get_mut(&dep) {
-                        set.remove(&key);
-                    }
-                }
-            }
+            self.forget_deps(&(kind, name));
         }
         affected
     }
 
     fn name_of(&self, uri: &str) -> Option<Name> {
-        let kind = DocKind::from_uri(uri)?;
-        let cell = self.doc_cache.get(uri)?.as_ref().ok()?;
-        Some((kind, cell.borrow().name(uri)))
+        Some((DocKind::from_uri(uri)?, self.doc(uri)?.borrow().name(uri)))
+    }
+
+    // The parsed document at `uri`: `None` for one that isn't open or whose header didn't parse.
+    fn doc(&self, uri: &str) -> Option<&RefCell<DocCache>> {
+        self.doc_cache.get(uri)?.as_ref().ok()
+    }
+
+    // Every parsed document: its uri, kind and cell.
+    fn docs(&self) -> impl Iterator<Item = (&str, DocKind, &RefCell<DocCache>)> {
+        self.doc_cache.iter().filter_map(|(uri, entry)| {
+            let kind = DocKind::from_uri(uri)
+                .expect("a uri in doc_cache always has a recognized extension");
+            Some((uri.as_str(), kind, entry.as_ref().ok()?))
+        })
     }
 
     fn invalidate(&self, uri: &str) -> Vec<String> {
@@ -451,20 +448,13 @@ impl WorkspaceStruct {
                 }
             }
         }
-        let mut affected = vec![];
-        for (uri, entry) in &self.doc_cache {
-            let Ok(cell) = entry else {
-                continue;
-            };
-            let kind = DocKind::from_uri(uri)
-                .expect("a uri in doc_cache always has a recognized extension");
-            if !seen.contains(&(kind, cell.borrow().name(uri))) {
-                continue;
-            }
-            drop_derived(cell, kind == DocKind::Rtn);
-            affected.push(uri.clone());
-        }
-        affected
+        self.docs()
+            .filter(|&(uri, kind, cell)| seen.contains(&(kind, cell.borrow().name(uri))))
+            .map(|(uri, kind, cell)| {
+                drop_derived(cell, kind == DocKind::Rtn);
+                uri.to_string()
+            })
+            .collect()
     }
 
     fn forget_include_definitions(&self) {
@@ -479,14 +469,24 @@ impl WorkspaceStruct {
             self.forget_include_definitions();
             self.iris_includes.borrow_mut().clear();
         }
-        self.doc_cache
-            .iter()
-            .filter_map(|(uri, entry)| {
-                let expansion = server && DocKind::from_uri(uri) == Some(DocKind::Rtn);
-                drop_derived(entry.as_ref().ok()?, expansion);
-                Some(uri.clone())
+        self.docs()
+            .map(|(uri, kind, cell)| {
+                drop_derived(cell, server && kind == DocKind::Rtn);
+                uri.to_string()
             })
             .collect()
+    }
+
+    // Only the edges from `name` to what it looked up: a name that looked `name` up keeps its edge.
+    fn forget_deps(&self, name: &Name) {
+        if let Some(deps) = self.depends_on.borrow_mut().remove(name) {
+            let mut dependents = self.dependents.borrow_mut();
+            for dep in deps {
+                if let Some(set) = dependents.get_mut(&dep) {
+                    set.remove(name);
+                }
+            }
+        }
     }
 
     fn record_deps(&self, uri: &str, mut deps: HashSet<Name>) {
@@ -494,31 +494,22 @@ impl WorkspaceStruct {
             return;
         };
         deps.remove(&name);
-        let mut depends_on = self.depends_on.borrow_mut();
+        self.forget_deps(&name);
         let mut dependents = self.dependents.borrow_mut();
-        if let Some(old) = depends_on.get(&name) {
-            for old_dep in old {
-                if !deps.contains(old_dep)
-                    && let Some(set) = dependents.get_mut(old_dep)
-                {
-                    set.remove(&name);
-                }
-            }
-        }
         for dep in &deps {
             dependents
                 .entry(dep.clone())
                 .or_default()
                 .insert(name.clone());
         }
-        depends_on.insert(name, deps);
+        self.depends_on.borrow_mut().insert(name, deps);
     }
 
     // The include file `name` (a `ROUTINE name [Type=INC]` header) open in the workspace, at
     // its header name. An include fetched from IRIS has no document to point at.
     pub(crate) fn inc_definition(&self, name: &str) -> Option<Location> {
         let uri = self.resolve_uri(DocKind::Inc, name)?;
-        let range = self.doc_cache.get(&uri)?.as_ref().ok()?.borrow().name.range;
+        let range = self.doc(&uri)?.borrow().name.range;
         Some(Location::new(uri, range))
     }
 
@@ -565,8 +556,7 @@ impl WorkspaceStruct {
     }
 
     fn doc_text(&self, uri: &str) -> Option<String> {
-        let cell = self.doc_cache.get(uri)?.as_ref().ok()?;
-        Some(cell.borrow().text.clone())
+        Some(self.doc(uri)?.borrow().text.clone())
     }
 
     // Every open class by name, with its uri.
@@ -607,9 +597,7 @@ impl WorkspaceStruct {
         name: String,
     ) -> Vec<String> {
         let mut affected = vec![];
-        if old_name.as_deref() != Some(name.as_str())
-            && let Some(old_name) = old_name
-        {
+        if let Some(old_name) = old_name.filter(|old| *old != name) {
             affected.extend(self.unindex(kind, uri, &old_name));
         }
         // `open` then invalidates by name, reaching a previous owner (checked before this one
@@ -624,13 +612,11 @@ impl WorkspaceStruct {
     // remembers one owner per name (whichever claimed it last), so it can't answer this -- scan
     // `doc_cache`'s own tier-A names instead, same O(workspace) cost as a reverse index would be.
     fn others_named(&self, kind: DocKind, uri: &str, name: &str) -> impl Iterator<Item = String> {
-        self.doc_cache.iter().filter_map(move |(other, entry)| {
-            let cell = entry.as_ref().ok()?;
-            (other != uri
-                && DocKind::from_uri(other) == Some(kind)
-                && cell.borrow().name(other) == name)
-                .then(|| other.clone())
-        })
+        self.docs()
+            .filter(move |&(other, other_kind, cell)| {
+                other != uri && other_kind == kind && cell.borrow().name(other) == name
+            })
+            .map(|(other, ..)| other.to_string())
     }
 
     // Drops `uri`'s claim on `name`, handing it to another document of that kind still declaring
@@ -650,17 +636,13 @@ impl WorkspaceStruct {
     fn duplicate_class_name_diagnostic(
         &self,
         uri: &str,
-        name: &str,
         range: bindings::Range,
     ) -> Option<Diagnostic> {
-        let other_uri = self.others_named(DocKind::Cls, uri, name).min()?;
-        let doc = self.doc_cache.get(&other_uri)?.as_ref().ok()?.borrow();
+        let (_, name) = self.name_of(uri)?;
+        let other_uri = self.others_named(DocKind::Cls, uri, &name).min()?;
+        let doc = self.doc(&other_uri)?.borrow();
         let other = Location::new(other_uri, doc.name.range);
-        Some(check::TypeError::duplicate_class_name(range, name.to_string(), other).into())
-    }
-
-    fn workspace_env(&self) -> WorkspaceEnv<'_> {
-        WorkspaceEnv::new(self)
+        Some(check::TypeError::duplicate_class_name(range, name, other).into())
     }
 
     pub(crate) fn rtn_details(&self, uri: &str) -> Result<Arc<RtnDetails>, Vec<Diagnostic>> {
@@ -685,41 +667,21 @@ impl WorkspaceStruct {
         let doc = &mut *entry;
         let text = doc.text.as_str();
         let fresh = doc.details.is_none();
+        let kind =
+            DocKind::from_uri(uri).expect("a uri in doc_cache always has a recognized extension");
+        let syntax_error = |err| vec![tygr_error_to_diagnostics(err, text, kind.syntax_scope())];
         let details = doc
             .details
-            .get_or_insert_with(|| match DocKind::from_uri(uri) {
-                Some(DocKind::Cls) => ClassDetails::try_from(text)
+            .get_or_insert_with(|| match kind {
+                DocKind::Cls => ClassDetails::try_from(text)
                     .map(|details| DocDetails::Cls(Arc::new(details), None))
-                    .map_err(|err| {
-                        vec![tygr_error_to_diagnostics(
-                            err,
-                            text,
-                            check::SyntaxScope::ClassDefinition,
-                        )]
-                    }),
-                Some(DocKind::Rtn) => {
-                    self.expand_rtn(uri, text)
-                        .map(|(routine, map, definitions)| {
-                            DocDetails::Rtn(
-                                Arc::new(RtnDetails {
-                                    routine,
-                                    map,
-                                    definitions,
-                                }),
-                                None,
-                            )
-                        })
-                }
-                Some(DocKind::Inc) => cos::RoutineWithMacro::parse(text)
+                    .map_err(syntax_error),
+                DocKind::Rtn => self
+                    .expand_rtn(uri, text)
+                    .map(|rtn| DocDetails::Rtn(Arc::new(rtn), None)),
+                DocKind::Inc => cos::RoutineWithMacro::parse(text)
                     .map(|parsed| DocDetails::Inc(Arc::new(parsed)))
-                    .map_err(|err| {
-                        vec![tygr_error_to_diagnostics(
-                            err,
-                            text,
-                            check::SyntaxScope::IncludeFile,
-                        )]
-                    }),
-                None => unreachable!("a uri in doc_cache always has a recognized extension"),
+                    .map_err(syntax_error),
             })
             .clone();
         // `rtn_details` (symbols, another routine's label lookup) may get here before
@@ -735,13 +697,9 @@ impl WorkspaceStruct {
     // Every open document of `kind` whose header name starts with `prefix`. Tier A alone decides
     // the matches, so only they pay for a full (tier B) parse.
     fn uris_with_prefix(&self, kind: DocKind, prefix: &str) -> Vec<String> {
-        self.doc_cache
-            .iter()
-            .filter_map(|(uri, entry)| {
-                let doc = entry.as_ref().ok()?.borrow();
-                (DocKind::from_uri(uri) == Some(kind) && doc.name.it.starts_with(prefix))
-                    .then(|| uri.clone())
-            })
+        self.docs()
+            .filter(|&(_, k, cell)| k == kind && cell.borrow().name.it.starts_with(prefix))
+            .map(|(uri, ..)| uri.to_string())
             .collect()
     }
 
@@ -758,10 +716,7 @@ impl WorkspaceStruct {
             .flat_map(|subs| subs.items.iter())
             .filter_map(|elem| details::routine_element_kind(olc, elem))
             .filter_map(|details| {
-                let (range, fidelity) = rtn.map.map_lsp_range(details.name.range)?;
-                if fidelity == Fidelity::Inexact {
-                    return None;
-                }
+                let range = rtn.map.map_in_source(details.name.range)?;
                 Some(bindings::SymbolInfo {
                     name: details.name.it,
                     kind: bindings::SymbolKind::Function,
@@ -783,58 +738,34 @@ impl WorkspaceStruct {
         })
     }
 
-    // A failed tier-B parse (see `ensure_details`) has no check slot to write into -- its
-    // diagnostics are cheap to recompute from `cls_details`/`rtn_details`'s own cached `Err` on
-    // every call, so there's no need to also cache them as a `CachedCheck` here.
-    fn store_check(&self, uri: &str, check: CachedCheck) {
-        let Some(Ok(cell)) = self.doc_cache.get(uri) else {
-            return;
-        };
-        if let Some(Ok(DocDetails::Cls(_, slot) | DocDetails::Rtn(_, slot))) =
-            &mut cell.borrow_mut().details
-        {
-            *slot = Some(check);
-        }
-    }
-
     // Same shape as `ensure_details`: check `uri`'s cached `CachedCheck` (embedded in whatever
     // `ensure_details` already returned -- no separate lookup needed) before computing a fresh
     // one from its tier-B payload.
     fn ensure_checked(&self, uri: &str) -> CachedCheck {
-        let empty = CachedCheck {
-            diagnostics: vec![],
-            hints: vec![],
-            references: vec![],
-            hover_types: vec![],
-            line_filters: Default::default(),
-        };
         if !self.doc_cache.contains_key(uri) {
-            return empty;
+            return CachedCheck::default();
         }
         let details = match self.ensure_details(uri) {
             Ok(details) => details,
+            // A failed tier-B parse (see `ensure_details`) has no check slot to write into -- its
+            // diagnostics are cheap to recompute from `cls_details`/`rtn_details`'s own cached
+            // `Err` on every call, so there's no need to also cache them as a `CachedCheck`.
             Err(diagnostics) => {
                 return CachedCheck {
                     diagnostics,
-                    ..empty
+                    ..Default::default()
                 };
             }
         };
         let mut result = match details {
             DocDetails::Cls(_, Some(check)) | DocDetails::Rtn(_, Some(check)) => return check,
             DocDetails::Cls(cls, None) => {
-                let env = self.workspace_env();
+                let env = WorkspaceEnv::new(self);
                 let text = self.doc_text(uri).unwrap_or_default();
                 let olc = OLC::new(&text);
                 let doc_env = check::DocumentEnv::new(&env, &olc, uri);
                 let mut diagnostics = check::check_cls(&doc_env, &cls);
-                let mut name = cls.name.to_string();
-                check::types::normalize_class_name(&mut name);
-                if let Some(diagnostic) =
-                    self.duplicate_class_name_diagnostic(uri, &name, cls.name.range)
-                {
-                    diagnostics.push(diagnostic);
-                }
+                diagnostics.extend(self.duplicate_class_name_diagnostic(uri, cls.name.range));
                 diagnostics.extend(env.soft_diagnostics());
                 if let Some(style) = &self.style {
                     let findings = format::findings_cls(&cls, &text, &olc, style, None);
@@ -854,7 +785,7 @@ impl WorkspaceStruct {
                 }
             }
             DocDetails::Rtn(rtn, None) => {
-                let env = self.workspace_env();
+                let env = WorkspaceEnv::new(self);
                 let doc_env = check::DocumentEnv::new(&env, &rtn.map.expanded_olc, uri)
                     .with_source_map(&rtn.map);
                 let mut diagnostics = check::check_rtn(&doc_env, &rtn.routine, &rtn.definitions);
@@ -873,7 +804,7 @@ impl WorkspaceStruct {
                             found.into_iter().map(|f| f.diagnostic(&olc)).collect()
                         }
                         Err(_) => {
-                            let expanded = map.expanded_text();
+                            let expanded = &map.expanded_text;
                             let found = format::findings_rtn(&rtn.routine, expanded, style, None);
                             let found = found.into_iter().map(|f| f.diagnostic(&map.expanded_olc));
                             map.relocate_diagnostics(found.collect(), uri)
@@ -890,25 +821,21 @@ impl WorkspaceStruct {
                         _ => None,
                     })
                     .collect();
-                let in_source = |range| {
-                    let (range, fidelity) = rtn.map.map_lsp_range(range)?;
-                    (fidelity != Fidelity::Inexact).then_some(range)
-                };
                 let hover_types = doc_env
                     .hover_types
                     .into_inner()
                     .into_iter()
-                    .filter_map(|(range, ty)| Some((in_source(range)?, ty)))
+                    .filter_map(|(range, ty)| Some((rtn.map.map_in_source(range)?, ty)))
                     .collect();
                 let mut references: Vec<_> = env
                     .references()
                     .into_iter()
                     .filter_map(|(range, mut location)| {
-                        let range = in_source(range)?;
+                        let range = rtn.map.map_in_source(range)?;
                         // A same-file label/procedure's `Location` is also in
                         // expanded-macro coordinates and needs relocating too.
                         if location.uri == uri {
-                            location.range = in_source(location.range)?;
+                            location.range = rtn.map.map_in_source(location.range)?;
                         }
                         Some((range, location))
                     })
@@ -934,7 +861,7 @@ impl WorkspaceStruct {
                 }
             }
             // An include that parses has nothing to check on its own -- see `DocDetails::Inc`.
-            DocDetails::Inc(_) => return empty,
+            DocDetails::Inc(_) => return CachedCheck::default(),
         };
         // Recorded twice over, as for an argument a macro body pastes twice.
         dedup(&mut result.diagnostics, |d| {
@@ -944,7 +871,12 @@ impl WorkspaceStruct {
             (hint.position, hint.label.clone())
         });
         dedup(&mut result.references, Clone::clone);
-        self.store_check(uri, result.clone());
+        if let Some(cell) = self.doc(uri)
+            && let Some(Ok(DocDetails::Cls(_, slot) | DocDetails::Rtn(_, slot))) =
+                &mut cell.borrow_mut().details
+        {
+            *slot = Some(result.clone());
+        }
         result
     }
 }
@@ -969,10 +901,10 @@ impl std::ops::Deref for Workspace {
 // A routine's labels read from its source; unknown if it doesn't parse. Its `#include`s aren't
 // resolved, so this suits an `.int`, whose macros are already expanded.
 pub(crate) fn routine_info(text: &str, uri: Option<String>) -> bindings::RoutineInfo {
-    let workspace = build_workspace_struct(None, None);
+    let workspace = WorkspaceStruct::default();
     let expanded = workspace.expand_rtn(uri.as_deref().unwrap_or_default(), text);
-    let labels = expanded.ok().map(|(routine, map, _)| {
-        let mut labels: Vec<_> = check::labels_of(&map, &routine, uri.as_deref())
+    let labels = expanded.ok().map(|rtn| {
+        let mut labels: Vec<_> = check::labels_of(&rtn.map, &rtn.routine, uri.as_deref())
             .iter()
             .filter_map(|(name, label)| Some(label.procedure()?.to_label(name.clone())))
             .collect();
@@ -1072,29 +1004,15 @@ fn iris_handle(env: Vec<bindings::Env>) -> Result<Option<IrisHandle>, String> {
     })
 }
 
-fn build_workspace_struct(iris: Option<IrisHandle>, style: Option<Style>) -> WorkspaceStruct {
-    WorkspaceStruct {
-        doc_cache: HashMap::new(),
-        depends_on: RefCell::new(HashMap::new()),
-        dependents: RefCell::new(HashMap::new()),
-        class_index: RefCell::new(HashMap::new()),
-        inc_index: RefCell::new(HashMap::new()),
-        rtn_index: RefCell::new(HashMap::new()),
-        iris,
-        style: style.as_ref().map(style::Styles::new),
-        inlay_hints: bindings::InlayHintOptions::default(),
-        diagnostic_filter: diagnostic_filter::Filter::default(),
-        error_names: RefCell::new(None),
-        iris_includes: RefCell::new(HashMap::new()),
-        implicit_definitions: RefCell::new(None),
-    }
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 impl Workspace {
     /// [`GuestWorkspace::new`](bindings::GuestWorkspace::new), with a native IRIS client.
     pub fn native(iris: Option<Box<dyn IrisContext>>, style: Option<Style>) -> Self {
-        Workspace(RefCell::new(build_workspace_struct(iris, style)))
+        Workspace(RefCell::new(WorkspaceStruct {
+            iris,
+            style: style.as_ref().map(style::Styles::new),
+            ..Default::default()
+        }))
     }
 
     /// Opens `path` if it is a `.cls`/`.mac`/`.int`/`.inc` file, or every such file under it if it
@@ -1147,47 +1065,39 @@ impl Workspace {
 }
 
 impl bindings::GuestWorkspace for Workspace {
-    #[allow(async_fn_in_trait)]
     fn new() -> Self {
-        Workspace(RefCell::new(build_workspace_struct(None, None)))
+        Workspace(RefCell::new(WorkspaceStruct::default()))
     }
 
-    #[allow(async_fn_in_trait)]
     fn open(&self, uri: String, text: String) -> Vec<String> {
         self.borrow_mut().open(uri, text)
     }
 
-    #[allow(async_fn_in_trait)]
     fn close(&self, uri: String) -> Vec<String> {
         self.borrow_mut().remove_uri(&uri)
     }
 
-    #[allow(async_fn_in_trait)]
     fn set_env(&self, env: Vec<bindings::Env>) -> Result<Vec<String>, String> {
         Ok(self.set_iris(iris_handle(env)?))
     }
 
-    #[allow(async_fn_in_trait)]
     fn set_style(&self, style: Option<Style>) -> Vec<String> {
         let mut this = self.borrow_mut();
         this.style = style.as_ref().map(style::Styles::new);
         this.forget(false)
     }
 
-    #[allow(async_fn_in_trait)]
     fn set_inlay_hints(&self, options: bindings::InlayHintOptions) -> Vec<String> {
         let mut this = self.borrow_mut();
         this.inlay_hints = options;
         this.forget(false)
     }
 
-    #[allow(async_fn_in_trait)]
     fn set_diagnostics(&self, diagnostics: Vec<String>) -> Result<Vec<String>, String> {
         self.set_diagnostic_filter(diagnostics.join(" ").parse()?);
         Ok(self.uris())
     }
 
-    #[allow(async_fn_in_trait)]
     fn diagnostics(&self, uri: String) -> Vec<bindings::Diagnostic> {
         let this = self.borrow();
         if this.generated(&uri) {
@@ -1200,7 +1110,6 @@ impl bindings::GuestWorkspace for Workspace {
             .collect()
     }
 
-    #[allow(async_fn_in_trait)]
     fn inlay_hint(&self, uri: String, _range: bindings::Range) -> Vec<InlayHint> {
         let this = self.borrow();
         if this.generated(&uri) {
@@ -1209,7 +1118,6 @@ impl bindings::GuestWorkspace for Workspace {
         this.ensure_checked(&uri).hints
     }
 
-    #[allow(async_fn_in_trait)]
     fn format(
         &self,
         uri: String,
@@ -1234,7 +1142,6 @@ impl bindings::GuestWorkspace for Workspace {
         Some(edits.into_iter().map(|edit| edit.text_edit(&olc)).collect())
     }
 
-    #[allow(async_fn_in_trait)]
     fn code_actions(&self, uri: String, range: bindings::Range) -> Vec<bindings::CodeAction> {
         let this = self.borrow();
         if this.generated(&uri) {
@@ -1275,7 +1182,6 @@ impl bindings::GuestWorkspace for Workspace {
     // `Include`/`#include` names. Doesn't cover anything the checker resolves to no location
     // (e.g. `%New`, unmapped IRIS system classes), computed/indirect `Goto`, or anything in SQL
     // (which isn't type-checked yet).
-    #[allow(async_fn_in_trait)]
     fn definition(
         &self,
         uri: String,
@@ -1299,7 +1205,6 @@ impl bindings::GuestWorkspace for Workspace {
     // of `definition`. `position` may be on a reference itself (same lookup `definition` does)
     // or on the declaration site (found by checking every recorded reference's target instead of
     // its source), so this works whether invoked from a call site or from the declaration.
-    #[allow(async_fn_in_trait)]
     fn references(
         &self,
         uri: String,
@@ -1307,28 +1212,21 @@ impl bindings::GuestWorkspace for Workspace {
         include_declaration: bool,
     ) -> Vec<bindings::Location> {
         let this = self.borrow();
-        let uris: Vec<String> = this.doc_cache.keys().cloned().collect();
-        let all: Vec<(String, bindings::Range, bindings::Location)> = uris
-            .iter()
+        let all: Vec<(String, bindings::Range, bindings::Location)> = (this.doc_cache.keys())
             .flat_map(|doc_uri| {
-                this.ensure_checked(doc_uri)
-                    .references
-                    .into_iter()
-                    .map(|(range, location)| (doc_uri.clone(), range, location))
-                    .collect::<Vec<_>>()
+                (this.ensure_checked(doc_uri).references.into_iter())
+                    .map(move |(range, location)| (doc_uri.clone(), range, location))
             })
             .collect();
         let Some(target) = all
             .iter()
             .find(|(src_uri, range, _)| *src_uri == uri && position_in_range(position, *range))
-            .map(|(_, _, location)| location.clone())
             .or_else(|| {
-                all.iter()
-                    .find(|(_, _, location)| {
-                        location.uri == uri && position_in_range(position, location.range)
-                    })
-                    .map(|(_, _, location)| location.clone())
+                all.iter().find(|(_, _, location)| {
+                    location.uri == uri && position_in_range(position, location.range)
+                })
             })
+            .map(|(_, _, location)| location.clone())
         else {
             return vec![];
         };
@@ -1348,7 +1246,6 @@ impl bindings::GuestWorkspace for Workspace {
     // not a subscripted one — see `hover_type`) and/or what the macro invocation there
     // expanded to — both shown together when both apply (e.g. a variable passed as a macro
     // argument), since they answer different questions.
-    #[allow(async_fn_in_trait)]
     fn hover(&self, uri: String, position: bindings::Position) -> Option<String> {
         if let Some(member) = self.hover_member(uri.clone(), position) {
             let this = self.borrow();
@@ -1371,7 +1268,6 @@ impl bindings::GuestWorkspace for Workspace {
 
     // Classes in the workspace whose name starts with `query`, e.g. for a completion dropdown
     // or workspace-symbol search.
-    #[allow(async_fn_in_trait)]
     fn query_cls(&self, query: String) -> Vec<(String, bindings::ClassInfo)> {
         let this = self.borrow();
         this.uris_with_prefix(DocKind::Cls, &query)
@@ -1388,7 +1284,6 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     // Members of `cls` whose name starts with `query`.
-    #[allow(async_fn_in_trait)]
     fn query_mem(&self, cls: String, query: String) -> Vec<(String, MemberInfo)> {
         self.query_cls(cls.clone())
             .into_iter()
@@ -1398,14 +1293,12 @@ impl bindings::GuestWorkspace for Workspace {
                     .into_iter()
                     .filter(|member| member.name.starts_with(&query))
                     .map(move |member| (uri.clone(), member))
-                    .collect::<Vec<_>>()
             })
             .collect()
     }
 
     // The class declared in `uri` and its members, or (in a `.mac`/`.int` routine) its labels,
     // as a `textDocument/documentSymbol` outline.
-    #[allow(async_fn_in_trait)]
     fn document_symbol(&self, uri: String) -> Option<bindings::DocumentSymbol> {
         let this = self.borrow();
         this.doc_cache.get(&uri)?;
@@ -1421,19 +1314,8 @@ impl bindings::GuestWorkspace for Workspace {
                         range: full_range(&text),
                         selection_range: details.name.range,
                     },
-                    members: details
-                        .members
-                        .in_order()
-                        .into_iter()
-                        .map(|member| bindings::SymbolInfo {
-                            name: member.it.name.to_string(),
-                            kind: bindings::member_kind_to_symbol_kind(
-                                &bindings::MemberKind::from(&member.it.kind),
-                            ),
-                            deprecated: member.it.deprecated,
-                            range: member.range,
-                            selection_range: member.it.name.range,
-                        })
+                    members: (details.members.in_order().into_iter())
+                        .map(|member| member_symbol(member).0)
                         .collect(),
                 })
             }
@@ -1446,7 +1328,6 @@ impl bindings::GuestWorkspace for Workspace {
     // `query`, as a `workspace/symbol` result. Tier A alone decides which classes/routines match
     // (see `uris_with_prefix`); only matches pay for the full (tier B) parse needed to list
     // their members/labels.
-    #[allow(async_fn_in_trait)]
     fn workspace_symbol(&self, query: String) -> Vec<bindings::WorkspaceSymbol> {
         fn symbol_in(
             uri: &str,
@@ -1486,20 +1367,8 @@ impl bindings::GuestWorkspace for Workspace {
                         (details.members.in_order().into_iter())
                             .filter(|member| matches(&member.it.name.it))
                             .map(move |member| {
-                                let kind = bindings::MemberKind::from(&member.it.kind);
-                                bindings::WorkspaceSymbol {
-                                    name: member.it.name.to_string(),
-                                    kind: bindings::member_kind_to_symbol_kind(&kind),
-                                    deprecated: member.it.deprecated,
-                                    location: bindings::Location::new(
-                                        uri.clone(),
-                                        member.it.name.range,
-                                    ),
-                                    container_name: Some(format!(
-                                        "{} • {class_name}",
-                                        bindings::member_keyword(&kind)
-                                    )),
-                                }
+                                let (symbol, keyword) = member_symbol(member);
+                                symbol_in(&uri, symbol, Some(format!("{keyword} • {class_name}")))
                             }),
                     )
                     .collect::<Vec<_>>()
@@ -1522,8 +1391,7 @@ impl bindings::GuestWorkspace for Workspace {
                         .map(|label| symbol_in(&uri, label, Some(format!("Label • {routine}")))),
                 )
                 .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
+            });
 
         cls_symbols.chain(rtn_symbols).collect()
     }
@@ -1546,7 +1414,7 @@ impl Workspace {
             .find(|member| position_in_range(position, member.range))?;
         if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.it.kind {
             let body_start = method.body.range.start;
-            if (position.line, position.character) >= (body_start.line, body_start.character) {
+            if position >= body_start {
                 let location = this
                     .ensure_checked(&uri)
                     .references
@@ -1605,9 +1473,23 @@ impl Workspace {
 }
 
 fn include_names(map: &SourceMap) -> HashSet<Name> {
-    map.include_names()
+    map.include_names
+        .iter()
         .map(|name| (DocKind::Inc, name.clone()))
         .collect()
+}
+
+// A member as a `documentSymbol` entry, with the keyword it is declared with.
+fn member_symbol(member: &WithRange<MemberDetails>) -> (bindings::SymbolInfo, &'static str) {
+    let kind = bindings::MemberKind::from(&member.it.kind);
+    let symbol = bindings::SymbolInfo {
+        name: member.it.name.to_string(),
+        kind: bindings::member_kind_to_symbol_kind(&kind),
+        deprecated: member.it.deprecated,
+        range: member.range,
+        selection_range: member.it.name.range,
+    };
+    (symbol, bindings::member_keyword(&kind))
 }
 
 fn full_range(text: &str) -> bindings::Range {
@@ -1618,10 +1500,7 @@ fn full_range(text: &str) -> bindings::Range {
 }
 
 fn position_in_range(position: Position, range: bindings::Range) -> bool {
-    fn le(a: Position, b: Position) -> bool {
-        (a.line, a.character) <= (b.line, b.character)
-    }
-    le(range.start, position) && le(position, range.end)
+    (range.start..=range.end).contains(&position)
 }
 
 pub(crate) fn tygr_error_to_diagnostics(
@@ -1647,28 +1526,6 @@ impl From<(usize, usize)> for Position {
         Position {
             line: line as u32,
             character: character as u32,
-        }
-    }
-}
-
-// `bindings::Position`/`Range` are generated by `wit_bindgen::generate!`, so
-// `#[derive(Default)]` can't be added to them directly.
-#[allow(clippy::derivable_impls)]
-impl Default for bindings::Position {
-    fn default() -> Self {
-        Self {
-            line: 0,
-            character: 0,
-        }
-    }
-}
-
-#[allow(clippy::derivable_impls)]
-impl Default for bindings::Range {
-    fn default() -> Self {
-        Self {
-            start: Default::default(),
-            end: Default::default(),
         }
     }
 }
@@ -1702,17 +1559,27 @@ mod tests {
         )
     }
 
+    const OPTIONS: bindings::FormattingOptions = bindings::FormattingOptions {
+        tab_size: 4,
+        insert_spaces: true,
+    };
+
     // A link's target as `references` lists it.
     fn target(link: &bindings::LocationLink) -> bindings::Location {
         bindings::Location::new(link.target_uri.clone(), link.target_selection_range)
+    }
+
+    #[track_caller]
+    fn assert_clean(workspace: &Workspace, uri: &str) {
+        let diagnostics = workspace.diagnostics(uri.to_string());
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 
     #[test]
     fn dependency_invalidation() {
         let (workspace, base_uri, sub_uri) = base_and_sub();
 
-        let diagnostics = workspace.diagnostics(sub_uri.clone());
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_clean(&workspace, &sub_uri);
 
         // Editing `Base` should invalidate `Sub` too, even though `Sub` wasn't touched.
         let affected: HashSet<String> = workspace
@@ -1744,8 +1611,7 @@ mod tests {
             "ROUTINE Main\n\n#include Shared\n\tQuit\n".to_string(),
         );
 
-        let diagnostics = workspace.diagnostics(mac_uri.clone());
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_clean(&workspace, &mac_uri);
 
         let affected: HashSet<String> = workspace
             .open(
@@ -1810,8 +1676,7 @@ mod tests {
         assert!(affected.contains(&mac_uri), "{affected:?}");
         assert!(affected.contains(&cls_uri), "{affected:?}");
         for uri in [&mac_uri, &cls_uri] {
-            let diagnostics = workspace.diagnostics(uri.clone());
-            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            assert_clean(&workspace, uri);
         }
     }
 
@@ -1836,8 +1701,7 @@ mod tests {
             .into_iter()
             .collect();
         assert!(affected.contains(&sub_uri), "{affected:?}");
-        let diagnostics = workspace.diagnostics(sub_uri.clone());
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_clean(&workspace, &sub_uri);
     }
 
     #[test]
@@ -1859,11 +1723,7 @@ mod tests {
 
     #[test]
     fn set_env_forgets_what_the_old_server_said() {
-        let iris = MockIrisClient {
-            is_datatype: None,
-            mem: None,
-        };
-        let workspace = Workspace::native(Some(Box::new(iris)), None);
+        let workspace = mock_iris(None, None);
         let uri = "Owner.cls".to_string();
         workspace.open(
             uri.clone(),
@@ -1902,8 +1762,7 @@ mod tests {
                 .set_env(vec![bindings::Env::Declarations(bytes)])
                 .unwrap();
             workspace.open("Use.cls".to_string(), source.to_string());
-            let diagnostics = workspace.diagnostics("Use.cls".to_string());
-            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            assert_clean(&workspace, "Use.cls");
         }
         // One another ascot wrote is refused.
         let incompatible = bindings::Env::Declarations(file("0.1.0").into_bytes());
@@ -1935,10 +1794,8 @@ mod tests {
                 doc: String::new(),
                 name: String::new(),
                 members: self.mem.clone().into_iter().collect(),
-                class_type: self
-                    .is_datatype
-                    .filter(|yes| *yes)
-                    .map(|_| bindings::ClassType::Datatype),
+                class_type: (self.is_datatype == Some(true))
+                    .then_some(bindings::ClassType::Datatype),
                 ..Default::default()
             }))
         }
@@ -1948,6 +1805,11 @@ mod tests {
         fn get_rtn(&self, _name: &str) -> Result<Option<bindings::RoutineInfo>, String> {
             Ok(None)
         }
+    }
+
+    fn mock_iris(is_datatype: Option<bool>, mem: Option<bindings::MemberInfo>) -> Workspace {
+        let iris = MockIrisClient { is_datatype, mem };
+        Workspace::native(Some(Box::new(iris)), None)
     }
 
     #[test]
@@ -2039,10 +1901,7 @@ mod tests {
 
     #[test]
     fn a_generated_routine_is_navigation_only() {
-        let workspace = Workspace::new();
-        workspace.set_style(Some(
-            style::parse(r#"{"command": {"case": "lower"}}"#).unwrap(),
-        ));
+        let workspace = styled(r#"{"command": {"case": "lower"}}"#);
         let generated = "Pkg.Cls.1.int".to_string();
         let text = "ROUTINE Pkg.Cls.1 [Type=INT,Generated]\n ;Pkg.Cls.1\nzFoo(a) methodimpl {\n Set unused = a\n Quit never }\nzBar() methodimpl {\n Do zFoo(1) }\n";
         workspace.open(generated.clone(), text.to_string());
@@ -2052,17 +1911,10 @@ mod tests {
                 .inlay_hint(generated.clone(), bindings::Range::default())
                 .is_empty()
         );
-        let options = || bindings::FormattingOptions {
-            tab_size: 4,
-            insert_spaces: true,
-        };
         let set = || bindings::Range::point((3, 1).into());
-        assert_eq!(workspace.format(generated.clone(), options()), Some(vec![]));
+        assert_eq!(workspace.format(generated.clone(), OPTIONS), Some(vec![]));
         assert!(workspace.code_actions(generated.clone(), set()).is_empty());
-        let call = bindings::Position {
-            line: 6,
-            character: 4,
-        };
+        let call = (6, 4).into();
         assert!(workspace.definition(generated, call).is_some());
         // The same code as a routine of its own is reported on.
         let edited = "Plain.int".to_string();
@@ -2073,7 +1925,7 @@ mod tests {
         assert!(!workspace.diagnostics(edited.clone()).is_empty());
         assert!(
             !workspace
-                .format(edited.clone(), options())
+                .format(edited.clone(), OPTIONS)
                 .unwrap()
                 .is_empty()
         );
@@ -2154,8 +2006,7 @@ mod tests {
             "ROUTINE Test\n\n\tQuit\n\nSub\t;\n\tSet foo = 1\n\tQuit\n".to_string(),
         );
 
-        let diagnostics = workspace.diagnostics(uri.clone());
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_clean(&workspace, &uri);
 
         let hints = workspace.inlay_hint(uri, bindings::Range::default());
         assert!(hints.iter().any(|h| h.label.contains("[foo]")), "{hints:?}");
@@ -2171,8 +2022,7 @@ mod tests {
                 .to_string(),
         );
 
-        let diagnostics = workspace.diagnostics(uri.clone());
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_clean(&workspace, &uri);
 
         let hints = workspace.inlay_hint(uri, bindings::Range::default());
         assert!(
@@ -2195,8 +2045,7 @@ mod tests {
                 .to_string(),
         );
 
-        let diagnostics = workspace.diagnostics(uri.clone());
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_clean(&workspace, &uri);
 
         let hints = workspace.inlay_hint(uri, bindings::Range::default());
         assert!(!hints.iter().any(|h| h.label.starts_with('[')), "{hints:?}");
@@ -2249,28 +2098,12 @@ mod tests {
 
         // Line 3 (` write x`): `x` is at character 7.
         let ty = workspace
-            .hover_type(
-                uri.clone(),
-                bindings::Position {
-                    line: 3,
-                    character: 7,
-                },
-            )
+            .hover_type(uri.clone(), (3, 7).into())
             .expect("expected a hover type for `x`");
         assert!(ty.contains("Integer"), "{ty}");
 
         // The `Set` target itself (` set x = ...`, `x` at character 5) isn't covered.
-        assert!(
-            workspace
-                .hover_type(
-                    uri,
-                    bindings::Position {
-                        line: 2,
-                        character: 5
-                    }
-                )
-                .is_none()
-        );
+        assert!(workspace.hover_type(uri, (2, 5).into()).is_none());
     }
 
     #[test]
@@ -2282,16 +2115,9 @@ mod tests {
             "ROUTINE Test\n\n#define VALUE(%v) $g(%v)\n\n\tWrite $$$VALUE(\"x\")\n\tQuit\n"
                 .to_string(),
         );
-        let diagnostics = workspace.diagnostics(uri.clone());
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_clean(&workspace, &uri);
         let expansion = workspace
-            .macro_expansion(
-                uri,
-                bindings::Position {
-                    line: 4,
-                    character: 10,
-                },
-            )
+            .macro_expansion(uri, (4, 10).into())
             .expect("expected a macro expansion at that position");
         assert!(
             expansion.contains("\"x\"") && !expansion.contains("$g("),
@@ -2307,33 +2133,16 @@ mod tests {
             uri.clone(),
             "ROUTINE Test\n\n#define GREETING \"hi\"\n\n\tWrite $$$GREETING\n\tQuit\n".to_string(),
         );
-        let diagnostics = workspace.diagnostics(uri.clone());
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_clean(&workspace, &uri);
 
         // Line 4 (`\tWrite $$$GREETING`): inside the `$$$GREETING` invocation.
         let expansion = workspace
-            .macro_expansion(
-                uri.clone(),
-                bindings::Position {
-                    line: 4,
-                    character: 10,
-                },
-            )
+            .macro_expansion(uri.clone(), (4, 10).into())
             .expect("expected a macro expansion at that position");
         assert!(expansion.contains("hi"), "{expansion:?}");
 
         // Elsewhere on the same line, not inside the invocation.
-        assert!(
-            workspace
-                .macro_expansion(
-                    uri,
-                    bindings::Position {
-                        line: 4,
-                        character: 1
-                    }
-                )
-                .is_none()
-        );
+        assert!(workspace.macro_expansion(uri, (4, 1).into()).is_none());
     }
 
     #[test]
@@ -2494,20 +2303,10 @@ mod tests {
             "Class Test.HoverCallee {\nClassMethod Foo() {\n do ..Bar()\n}\nClassMethod Bar() {\n}\n}\n"
                 .to_string(),
         );
-        assert!(
-            workspace.diagnostics(uri.clone()).is_empty(),
-            "{:?}",
-            workspace.diagnostics(uri.clone())
-        );
+        assert_clean(&workspace, &uri);
         // Character 7 on line 2 (` do ..Bar()`) is on "Bar", inside `Foo`'s own body.
         let member = workspace
-            .hover_member(
-                uri,
-                bindings::Position {
-                    line: 2,
-                    character: 7,
-                },
-            )
+            .hover_member(uri, (2, 7).into())
             .expect("expected a member at that position");
         assert_eq!(member.name, "Bar");
     }
@@ -2521,26 +2320,10 @@ mod tests {
             "Class Test.Hover {\nClassMethod Foo() {\n}\n}\n".to_string(),
         );
         let member = workspace
-            .hover_member(
-                uri.clone(),
-                bindings::Position {
-                    line: 1,
-                    character: 5,
-                },
-            )
+            .hover_member(uri.clone(), (1, 5).into())
             .expect("expected a member at that position");
         assert_eq!(member.name, "Foo");
-        assert!(
-            workspace
-                .hover_member(
-                    uri,
-                    bindings::Position {
-                        line: 0,
-                        character: 0,
-                    },
-                )
-                .is_none()
-        );
+        assert!(workspace.hover_member(uri, (0, 0).into()).is_none());
     }
 
     #[test]
@@ -2552,13 +2335,7 @@ mod tests {
             "Class Test.Hover {\nClassMethod Foo() {\n}\n}\n".to_string(),
         );
         let markdown = workspace
-            .hover(
-                uri,
-                bindings::Position {
-                    line: 1,
-                    character: 5,
-                },
-            )
+            .hover(uri, (1, 5).into())
             .expect("expected hover text at that position");
         assert_eq!(markdown, "(**Test.Hover**) ClassMethod <u>**Foo**</u>()");
     }
@@ -2572,14 +2349,10 @@ mod tests {
             "ROUTINE Test\n\n#define X(%a) %a\n\n\tSet x = 1\n\tWrite $$$X(x)\n\tQuit\n"
                 .to_string(),
         );
-        let diagnostics = workspace.diagnostics(uri.clone());
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_clean(&workspace, &uri);
 
         // `x` is a macro argument: a hover type and a macro expansion both apply.
-        let position = bindings::Position {
-            line: 5,
-            character: 12,
-        };
+        let position = (5, 12).into();
         assert!(workspace.hover_type(uri.clone(), position).is_some());
         assert!(workspace.macro_expansion(uri.clone(), position).is_some());
 
@@ -2595,13 +2368,7 @@ mod tests {
         let (workspace, base_uri, sub_uri) = base_and_sub();
 
         let link = workspace
-            .definition(
-                sub_uri,
-                bindings::Position {
-                    line: 2,
-                    character: 24,
-                },
-            )
+            .definition(sub_uri, (2, 24).into())
             .expect("expected a definition at that position");
         assert_eq!(link.target_uri, base_uri);
         // The name, `Foo` in `ClassMethod Foo() {`, is selected; the whole member is revealed.
@@ -2615,11 +2382,7 @@ mod tests {
 
     #[test]
     fn row_instance_percent_accesses_property_like_instance_percent() {
-        let iris = MockIrisClient {
-            is_datatype: Some(true),
-            mem: None,
-        };
-        let workspace = Workspace::native(Some(Box::new(iris)), None);
+        let workspace = mock_iris(Some(true), None);
         let uri = "RPercent.cls".to_string();
         workspace.open(
             uri.clone(),
@@ -2637,13 +2400,7 @@ mod tests {
         // `r%P1` inside the instance method (line 3) should resolve like `..P1`/`i%P1` —
         // go-to-definition finds the property declaration.
         let link = workspace
-            .definition(
-                uri,
-                bindings::Position {
-                    line: 3,
-                    character: 10,
-                },
-            )
+            .definition(uri, (3, 10).into())
             .expect("expected a definition for `r%P1`");
         assert_eq!(link.target_selection_range.start.line, 1);
     }
@@ -2654,13 +2411,7 @@ mod tests {
 
         // Position inside "Base", within the `##class(Test.Base)` literal itself.
         let link = workspace
-            .definition(
-                sub_uri,
-                bindings::Position {
-                    line: 2,
-                    character: 18,
-                },
-            )
+            .definition(sub_uri, (2, 18).into())
             .expect("expected a definition at that position");
         assert_eq!(link.target_uri, base_uri);
         assert_eq!(span(link.target_selection_range), ((0, 6), (0, 15)));
@@ -2694,13 +2445,7 @@ mod tests {
                 .to_string(),
         );
         let link = workspace
-            .definition(
-                uri,
-                bindings::Position {
-                    line: 2,
-                    character: 18,
-                },
-            )
+            .definition(uri, (2, 18).into())
             .expect("expected a definition at that position");
         assert_eq!(link.target_uri, "mock:///External.cls");
         // Nothing of a document outside the workspace is known beyond the host's uri.
@@ -2718,25 +2463,13 @@ mod tests {
         );
 
         let link = workspace
-            .definition(
-                uri.clone(),
-                bindings::Position {
-                    line: 5,
-                    character: 5,
-                },
-            )
+            .definition(uri.clone(), (5, 5).into())
             .expect("expected a definition at that position");
         assert_eq!(span(link.target_selection_range), ((8, 0), (8, 3)));
         assert_eq!(span(link.target_range), ((8, 0), (9, 5)));
         // Not into the blank line before the next label.
         let link = workspace
-            .definition(
-                uri,
-                bindings::Position {
-                    line: 1,
-                    character: 5,
-                },
-            )
+            .definition(uri, (1, 5).into())
             .expect("expected a definition at that position");
         assert_eq!(span(link.target_selection_range), ((4, 0), (4, 4)));
         assert_eq!(span(link.target_range), ((4, 0), (6, 5)));
@@ -2753,13 +2486,7 @@ mod tests {
         );
 
         let link = workspace
-            .definition(
-                uri,
-                bindings::Position {
-                    line: 1,
-                    character: 5,
-                },
-            )
+            .definition(uri, (1, 5).into())
             .expect("expected a definition at that position");
         assert_eq!(span(link.target_selection_range), ((4, 0), (4, 3)));
         assert_eq!(span(link.target_range), ((4, 0), (6, 1)));
@@ -2781,10 +2508,7 @@ mod tests {
                         "ROUTINE External\n\n\tQuit\n\nFoo()\n\tQuit\n",
                         None,
                     )),
-                    "Compiled" => Some(bindings::RoutineInfo {
-                        labels: None,
-                        uri: None,
-                    }),
+                    "Compiled" => Some(bindings::RoutineInfo::default()),
                     _ => None,
                 })
             }
@@ -2974,13 +2698,7 @@ mod tests {
         );
 
         let link = workspace
-            .definition(
-                uri,
-                bindings::Position {
-                    line: 2,
-                    character: 5,
-                },
-            )
+            .definition(uri, (2, 5).into())
             .expect("expected a definition at that position");
         assert_eq!(link.target_uri, callee_uri);
         assert_eq!(span(link.target_selection_range), ((4, 0), (4, 3)));
@@ -3006,13 +2724,7 @@ mod tests {
         );
 
         let link = workspace
-            .definition(
-                uri,
-                bindings::Position {
-                    line: 2,
-                    character: 5,
-                },
-            )
+            .definition(uri, (2, 5).into())
             .expect("expected a definition at that position");
         assert_eq!(link.target_uri, callee_uri);
         // In the callee's own lines, not its expansion's, which the include lengthens.
@@ -3033,17 +2745,10 @@ mod tests {
                 .to_string(),
         );
 
-        let diagnostics = workspace.diagnostics(uri.clone());
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_clean(&workspace, &uri);
 
         let link = workspace
-            .definition(
-                uri,
-                bindings::Position {
-                    line: 6,
-                    character: 3,
-                },
-            )
+            .definition(uri, (6, 3).into())
             .expect("expected a definition at that position");
         assert_eq!(span(link.target_selection_range), ((8, 0), (8, 4)));
         assert_eq!(span(link.target_range), ((8, 0), (9, 5)));
@@ -3064,17 +2769,10 @@ mod tests {
                 .to_string(),
         );
 
-        let diagnostics = workspace.diagnostics(mac_uri.clone());
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_clean(&workspace, &mac_uri);
 
         let link = workspace
-            .definition(
-                mac_uri.clone(),
-                bindings::Position {
-                    line: 6,
-                    character: 5,
-                },
-            )
+            .definition(mac_uri.clone(), (6, 5).into())
             .expect("expected a definition at that position");
         assert_eq!(link.target_uri, mac_uri);
         // In the routine's own lines, not the expansion's, which the include lengthens.
@@ -3097,10 +2795,7 @@ mod tests {
                 .to_string(),
         );
 
-        let call_site = bindings::Position {
-            line: 2,
-            character: 24,
-        };
+        let call_site = (2, 24).into();
         let definition = target(
             &workspace
                 .definition(sub_uri.clone(), call_site)
@@ -3196,53 +2891,47 @@ mod tests {
         );
 
         let link = workspace
-            .definition(
-                uri,
-                bindings::Position {
-                    line: 2,
-                    character: 7,
-                },
-            )
+            .definition(uri, (2, 7).into())
             .expect("expected a definition at that position");
         assert_eq!(link.target_selection_range.start.line, 4);
         assert_eq!(span(link.target_range), ((4, 0), (6, 1)));
     }
 
-    // The mock gives every class this one member, declared by `origin`.
-    fn masked_iris(name: &str, origin: &str, args: Vec<bindings::NormalArg>) -> Workspace {
-        let mut mem = external_method(name, args, Some("%Library.ObjectHandle"));
-        mem.origin = Some(origin.to_string());
-        if name.starts_with('%')
-            && let bindings::MemberKind::Method(m) = mem.kind
-        {
-            mem.kind = bindings::MemberKind::ClassMethod(m);
-        }
-        Workspace::native(
-            Some(Box::new(MockIrisClient {
-                is_datatype: None,
-                mem: Some(mem),
-            })),
+    // Every class gets one method: `%SQLGatewayConnection`'s `nextResultSet`, returning `t`.
+    fn gateway_iris(t: &str) -> Workspace {
+        mock_iris(
             None,
+            Some(bindings::MemberInfo {
+                doc: String::new(),
+                name: "nextResultSet".to_string(),
+                aliases: vec![],
+                deprecated: false,
+                final_: false,
+                kind: bindings::MemberKind::Method(bindings::Signature {
+                    normal: vec![],
+                    variadic: None,
+                    t: Some(t.to_string()),
+                    procedure_block: None,
+                    sql: None,
+                }),
+                uri: None,
+                origin: Some("%Library.SQLGatewayConnection".to_string()),
+            }),
         )
     }
 
+    // Without an IRIS connection, members of system classes only get "cannot confirm" hints.
     fn errors_in(workspace: &Workspace, uri: &str, text: &str) -> Vec<bindings::Diagnostic> {
         workspace.open(uri.to_string(), text.to_string());
-        without_hints(workspace.diagnostics(uri.to_string()))
+        let mut diagnostics = workspace.diagnostics(uri.to_string());
+        diagnostics.retain(|d| d.severity != bindings::DiagnosticSeverity::Hint);
+        diagnostics
     }
 
     // A declaration may type a method's result as `This`: the receiver's class.
     #[test]
     fn a_declared_this_is_the_receiver() {
-        let mut mem = external_method("nextResultSet", vec![], Some("This"));
-        mem.origin = Some("%Library.SQLGatewayConnection".to_string());
-        let workspace = Workspace::native(
-            Some(Box::new(MockIrisClient {
-                is_datatype: None,
-                mem: Some(mem),
-            })),
-            None,
-        );
+        let workspace = gateway_iris("This");
         let diagnostics = errors_in(
             &workspace,
             "T.cls",
@@ -3262,7 +2951,7 @@ mod tests {
     // Without its own `%OnNew`, `%New` takes its own arguments: an optional `initvalue`.
     #[test]
     fn an_unmasked_object_handle_stays_one() {
-        let workspace = masked_iris("nextResultSet", "%Library.SQLGatewayConnection", vec![]);
+        let workspace = gateway_iris("%Library.ObjectHandle");
         let diagnostics = errors_in(
             &workspace,
             "T.cls",
@@ -3275,29 +2964,6 @@ mod tests {
                 .contains("Cannot find member 'Next' in %ObjectHandle"),
             "{diagnostics:?}"
         );
-    }
-
-    fn external_method(
-        name: &str,
-        normal: Vec<bindings::NormalArg>,
-        t: Option<&str>,
-    ) -> bindings::MemberInfo {
-        bindings::MemberInfo {
-            doc: String::new(),
-            name: name.to_string(),
-            aliases: vec![],
-            deprecated: false,
-            final_: false,
-            kind: bindings::MemberKind::Method(bindings::Signature {
-                normal,
-                variadic: None,
-                t: t.map(str::to_string),
-                procedure_block: None,
-                sql: None,
-            }),
-            uri: None,
-            origin: None,
-        }
     }
 
     fn style_messages(workspace: &Workspace, uri: &str) -> Vec<String> {
@@ -3334,11 +3000,13 @@ mod tests {
         assert!(style_messages(&workspace, &uri).is_empty());
     }
 
+    fn styled(json: &str) -> Workspace {
+        Workspace::native(None, Some(style::parse(json).unwrap()))
+    }
+
     #[test]
     fn command_keywords_follow_the_configured_style() {
-        let style = style::parse(r#"{"command": {"form": "long", "case": "pascal"}}"#).unwrap();
-        let workspace = Workspace::new();
-        workspace.set_style(Some(style));
+        let workspace = styled(r#"{"command": {"form": "long", "case": "pascal"}}"#);
         let uri = "Style.mac".to_string();
         workspace.open(
             uri.clone(),
@@ -3368,9 +3036,7 @@ mod tests {
 
     #[test]
     fn a_style_finding_in_a_method_body_is_a_quick_fix() {
-        let style = style::parse(r#"{"command": {"case": "pascal"}}"#).unwrap();
-        let workspace = Workspace::new();
-        workspace.set_style(Some(style));
+        let workspace = styled(r#"{"command": {"case": "pascal"}}"#);
         let uri = "Fix.cls".to_string();
         let text = "Class Test.Fix {\nClassMethod Foo() {\n set x = 1\n}\n}\n";
         workspace.open(uri.clone(), text.to_string());
@@ -3395,19 +3061,13 @@ mod tests {
             (&text[start..end], edits[0].new_text.as_str()),
             ("set", "Set")
         );
-        let options = bindings::FormattingOptions {
-            tab_size: 4,
-            insert_spaces: true,
-        };
-        assert_eq!(workspace.format(uri.clone(), options).as_ref(), Some(edits));
+        assert_eq!(workspace.format(uri.clone(), OPTIONS).as_ref(), Some(edits));
         assert!(workspace.code_actions(uri, at(1, 0)).is_empty());
     }
 
     #[test]
     fn a_quick_fix_indents_a_line_it_adds_as_the_document_does() {
-        let style = style::parse(r#"{"openBrace": {"newlineAfter": true}}"#).unwrap();
-        let workspace = Workspace::new();
-        workspace.set_style(Some(style));
+        let workspace = styled(r#"{"openBrace": {"newlineAfter": true}}"#);
         let uri = "Fix.cls".to_string();
         let text = "Class Test.Fix {\nClassMethod Foo(x)\n{\n    If x { Set y = 1 }\n}\n}\n";
         workspace.open(uri.clone(), text.to_string());
@@ -3416,18 +3076,12 @@ mod tests {
         assert_eq!(actions[0].diagnostics[0].code, "S4933");
         let edits = &actions[0].edit.as_ref().unwrap().changes[0].1;
         assert_eq!(edits[0].new_text, "\n        ");
-        let options = bindings::FormattingOptions {
-            tab_size: 4,
-            insert_spaces: true,
-        };
-        assert_eq!(workspace.format(uri, options).as_ref(), Some(edits));
+        assert_eq!(workspace.format(uri, OPTIONS).as_ref(), Some(edits));
     }
 
     #[test]
     fn a_style_finding_outside_a_procedure_block_has_no_quick_fix() {
-        let style = style::parse(r#"{"command": {"case": "pascal"}}"#).unwrap();
-        let workspace = Workspace::new();
-        workspace.set_style(Some(style));
+        let workspace = styled(r#"{"command": {"case": "pascal"}}"#);
         let uri = "Plain.mac".to_string();
         workspace.open(
             uri.clone(),
@@ -3441,9 +3095,7 @@ mod tests {
 
     #[test]
     fn a_brace_never_joins_a_line_ending_in_a_macro_call() {
-        let style = style::parse(r#"{"closeBrace": {"newlineBefore": false}}"#).unwrap();
-        let workspace = Workspace::new();
-        workspace.set_style(Some(style));
+        let workspace = styled(r#"{"closeBrace": {"newlineBefore": false}}"#);
         let uri = "Macro.cls".to_string();
         let text = "Class Test.Macro {\nClassMethod Foo(x)\n{\n If x {\n  Set y = 1\n }\n If x {\n  $$$Macro(1)\n }\n If x {\n  Set y = $$$Macro(1)\n }\n}\n}\n";
         workspace.open(uri.clone(), text.to_string());
@@ -3453,11 +3105,7 @@ mod tests {
             .map(|d| d.range.start.line)
             .collect();
         assert_eq!(braces, [5, 8, 11], "{diagnostics:?}");
-        let options = bindings::FormattingOptions {
-            tab_size: 4,
-            insert_spaces: true,
-        };
-        let edits = workspace.format(uri, options).unwrap();
+        let edits = workspace.format(uri, OPTIONS).unwrap();
         assert_eq!(edits.len(), 1, "{edits:?}");
         assert_eq!(
             (span(edits[0].range), edits[0].new_text.as_str()),
@@ -3467,12 +3115,9 @@ mod tests {
 
     #[test]
     fn functions_follow_the_configured_style() {
-        let style = style::parse(
+        let workspace = styled(
             r#"{"function": {"form": "long", "case": "pascal"}, "functionListbuild": {"form": "short"}}"#,
-        )
-        .unwrap();
-        let workspace = Workspace::new();
-        workspace.set_style(Some(style));
+        );
         let uri = "F.mac".to_string();
         workspace.open(
             uri.clone(),
@@ -3489,9 +3134,7 @@ mod tests {
 
     #[test]
     fn set_targets_follow_the_configured_function_style() {
-        let style = style::parse(r#"{"function": {"form": "long", "case": "pascal"}}"#).unwrap();
-        let workspace = Workspace::new();
-        workspace.set_style(Some(style));
+        let workspace = styled(r#"{"function": {"form": "long", "case": "pascal"}}"#);
         let uri = "S.mac".to_string();
         workspace.open(
             uri.clone(),
@@ -3518,9 +3161,7 @@ mod tests {
 
     #[test]
     fn expression_methods_follow_the_configured_function_style() {
-        let style = style::parse(r#"{"function": {"case": "upper"}}"#).unwrap();
-        let workspace = Workspace::new();
-        workspace.set_style(Some(style));
+        let workspace = styled(r#"{"function": {"case": "upper"}}"#);
         let uri = "T.cls".to_string();
         workspace.open(
             uri.clone(),
@@ -3576,13 +3217,8 @@ mod tests {
     }
 
     fn class_diagnostics(body: &str) -> Vec<bindings::Diagnostic> {
-        let workspace = Workspace::new();
-        let uri = "F.cls".to_string();
-        workspace.open(
-            uri.clone(),
-            format!("Class Test.F Extends %RegisteredObject {{\n{body}\n}}\n"),
-        );
-        workspace.diagnostics(uri)
+        let text = format!("Class Test.F Extends %RegisteredObject {{\n{body}\n}}\n");
+        diagnostics_for(&[("F.cls", &text)])
     }
 
     fn diagnostics_for(files: &[(&str, &str)]) -> Vec<bindings::Diagnostic> {
@@ -3591,14 +3227,6 @@ mod tests {
             workspace.open(uri.to_string(), text.to_string());
         }
         workspace.diagnostics(files[0].0.to_string())
-    }
-
-    // Without an IRIS connection, members of system classes only get "cannot confirm" hints.
-    fn without_hints(diagnostics: Vec<bindings::Diagnostic>) -> Vec<bindings::Diagnostic> {
-        diagnostics
-            .into_iter()
-            .filter(|d| d.severity != bindings::DiagnosticSeverity::Hint)
-            .collect()
     }
 
     // IRIS compiles methods in name order and keeps a body's `#define` for the ones after it:
@@ -3651,10 +3279,7 @@ mod tests {
             uri.clone(),
             "ROUTINE Short\n#define X 1\n\twrite $$$X\n\tquit\n".to_string(),
         );
-        let position = bindings::Position {
-            line: 100,
-            character: 0,
-        };
+        let position = (100, 0).into();
         assert!(workspace.hover(uri.clone(), position).is_none());
         assert!(workspace.macro_expansion(uri, position).is_none());
     }
@@ -3692,13 +3317,7 @@ mod tests {
             "Class Test.G {\nClassMethod G(a As Test.G) {\n If $R(2) { Kill a }\n Set b = $G(a)\n Write b\n}\n}\n".to_string(),
         );
         let hover = workspace
-            .hover_type(
-                uri,
-                bindings::Position {
-                    line: 4,
-                    character: 7,
-                },
-            )
+            .hover_type(uri, (4, 7).into())
             .expect("hover on `b`");
         assert!(!hover.contains("String"), "{hover}");
     }
@@ -3773,10 +3392,7 @@ mod tests {
             "C.cls".to_string(),
             "Class Test.C {\nClassMethod M() {\n Do ##class(Test.Foo).Baz()\n}\n}\n".to_string(),
         );
-        let foo = bindings::Position {
-            line: 2,
-            character: 15,
-        };
+        let foo = (2, 15).into();
         let definition = |ws: &Workspace| {
             ws.definition("C.cls".to_string(), foo)
                 .map(|l| l.target_uri)
@@ -3802,10 +3418,7 @@ mod tests {
         let affected = workspace.close("A.cls".to_string());
         assert!(affected.contains(&"B.cls".to_string()), "{affected:?}");
         assert!(workspace.diagnostics("B.cls".to_string()).is_empty());
-        let foo = bindings::Position {
-            line: 2,
-            character: 15,
-        };
+        let foo = (2, 15).into();
         assert_eq!(
             workspace
                 .definition("C.cls".to_string(), foo)
@@ -3824,13 +3437,7 @@ mod tests {
             "ROUTINE Sub\n#define Wrap(%flag) $$Wrap^Other(%flag)\n#define Has(%flags,%flag) (%flags[%flag)\n\tWrite $$$Has($$$Wrap($g(%flag)),\"D\")\n\tQuit\n".to_string(),
         );
         let expansion = workspace
-            .macro_expansion(
-                uri,
-                bindings::Position {
-                    line: 3,
-                    character: 8,
-                },
-            )
+            .macro_expansion(uri, (3, 8).into())
             .expect("expansion");
         assert_eq!(expansion.trim(), "($$Wrap^Other($g(%flag))[\"D\")");
     }
@@ -3862,17 +3469,8 @@ mod tests {
             .find(|info| info.message.contains("Expands to"))
             .unwrap_or_else(|| panic!("{diagnostics:?}"));
         assert_eq!(expands_to.message, "↳ Expands to: Quit $$Fn^Missing(1)");
-        let range = expands_to.location.range;
-        assert_eq!(
-            (
-                range.start.line,
-                range.start.character,
-                range.end.line,
-                range.end.character
-            ),
-            (5, 4, 5, 19),
-            "{diagnostics:?}"
-        );
+        let range = span(expands_to.location.range);
+        assert_eq!(range, ((5, 4), (5, 19)), "{diagnostics:?}");
     }
 
     #[test]
@@ -3889,18 +3487,9 @@ mod tests {
             .flat_map(|d| &d.related_information)
             .find(|info| info.message.contains("Expands to"))
             .unwrap_or_else(|| panic!("{diagnostics:?}"));
-        let range = expands_to.location.range;
+        let range = span(expands_to.location.range);
         assert_eq!(expands_to.location.uri, "Lib.inc", "{diagnostics:?}");
-        assert_eq!(
-            (
-                range.start.line,
-                range.start.character,
-                range.end.line,
-                range.end.character
-            ),
-            (2, 4, 2, 19),
-            "{diagnostics:?}"
-        );
+        assert_eq!(range, ((2, 4), (2, 19)), "{diagnostics:?}");
     }
 
     // Both land right after the closing brace; the `end while` one used to be pushed one
@@ -3941,14 +3530,8 @@ mod tests {
         let expected = bindings::Location::new(
             "Shared.inc".to_string(),
             bindings::Range {
-                start: bindings::Position {
-                    line: 0,
-                    character: 8,
-                },
-                end: bindings::Position {
-                    line: 0,
-                    character: 19,
-                },
+                start: (0, 8).into(),
+                end: (0, 19).into(),
             },
         );
         let at = |uri: &str, line, character| {

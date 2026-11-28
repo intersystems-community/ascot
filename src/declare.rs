@@ -22,7 +22,7 @@ impl RawAtelier {
         self,
         mut progress: impl FnMut(DocKind, usize, usize),
     ) -> Result<Declarations, String> {
-        let namespace = self.namespace().to_string();
+        let namespace = self.namespace.clone();
         let iris_version = self.server_version()?;
         let ctx = AtelierContext::from(self);
         // `%sqlcq.*` and `%SYS.sqlcq.*` are cached SQL, which `declare`'s own queries add to, so
@@ -56,13 +56,7 @@ impl RawAtelier {
         let routines = Mutex::new(
             all_rtn_names
                 .into_iter()
-                .map(|name| {
-                    let info = RoutineInfo {
-                        labels: None,
-                        uri: None,
-                    };
-                    (name, info)
-                })
+                .map(|name| (name, RoutineInfo::default()))
                 .collect::<BTreeMap<_, _>>(),
         );
         let failed = Mutex::new(None);

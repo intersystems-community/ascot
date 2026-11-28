@@ -32,7 +32,7 @@ use crate::details::{
 use crate::diagnostic_filter::Filter;
 use crate::{
     Definitions, DocKind, MacroDefinitions, Name, SourceMap, WorkspaceStruct, bindings, cos,
-    macro_expand::{BodyMacros, Fidelity},
+    macro_expand::Fidelity,
 };
 use std::marker::PhantomData;
 
@@ -78,9 +78,7 @@ pub(crate) struct Methods;
 
 // How `..X` is used, which decides the `%Dispatch*` hook a missing property falls back to.
 pub(crate) trait Access {
-    fn hook() -> Option<&'static str> {
-        None
-    }
+    const HOOK: Option<&'static str> = None;
 }
 pub(crate) struct Read;
 pub(crate) struct Assign;
@@ -91,19 +89,13 @@ pub(crate) struct Called;
 // An index key: IRIS wants a declared property, hook or not.
 pub(crate) struct Indexed;
 impl Access for Read {
-    fn hook() -> Option<&'static str> {
-        Some("%DispatchGetProperty")
-    }
+    const HOOK: Option<&'static str> = Some("%DispatchGetProperty");
 }
 impl Access for Assign {
-    fn hook() -> Option<&'static str> {
-        Some("%DispatchSetProperty")
-    }
+    const HOOK: Option<&'static str> = Some("%DispatchSetProperty");
 }
 impl Access for AssignNode {
-    fn hook() -> Option<&'static str> {
-        Some("%DispatchSetMultidimProperty")
-    }
+    const HOOK: Option<&'static str> = Some("%DispatchSetMultidimProperty");
 }
 impl Access for Called {}
 impl Access for Indexed {}
@@ -199,7 +191,7 @@ impl<A: Access> Namespace for Properties<A> {
         mem: &str,
         find: impl FnOnce(&str) -> Option<TyProcedureOrAny>,
     ) -> Option<PropertyTy> {
-        let hook = find(A::hook()?)?;
+        let hook = find(A::HOOK?)?;
         let hook = hook.procedure();
         if hook.is_some_and(|hook| !serves(hook, 0, mem)) {
             return None;
@@ -236,11 +228,8 @@ impl Namespace for Methods {
         let normal_args = hook.normal_args.get(skip..).unwrap_or_default().to_vec();
         // The compiler gives a hook declaring no more than its name arguments the canonical
         // `Args...`; one declared without a return type returns what it dispatches to: anything.
-        let variadic_arg = (hook.variadic_arg.clone()).or_else(|| {
-            normal_args
-                .is_empty()
-                .then(|| VariadicArg::new(None, "args".into(), None))
-        });
+        let variadic_arg =
+            (hook.variadic_arg.clone()).or_else(|| normal_args.is_empty().then(any_args).flatten());
         Some(TyProcedureOrAny::Procedure(Arc::new(TyProcedure {
             normal_args,
             variadic_arg,
@@ -277,7 +266,7 @@ impl Namespace for Methods {
     }
 
     fn reported(member: bindings::MemberInfo) -> Option<(TyProcedureOrAny, bool)> {
-        let location = location(&member);
+        let location = location(member.uri.as_deref());
         let (m, is_instance_only) = match member.kind {
             MemberKind::Method(m) => (m, true),
             MemberKind::ClassMethod(m) => (m, false),
@@ -297,23 +286,6 @@ impl Namespace for Methods {
     }
 }
 
-// Why `find` can't even say whether the member exists.
-enum FindError {
-    NoSuchClass(String),
-    InstanceOnly(String),
-}
-
-impl From<FindError> for QuasiTypeError {
-    fn from(err: FindError) -> Self {
-        match err {
-            FindError::NoSuchClass(cls) => TypeErrorKind::CannotFindClass { cls }.into(),
-            FindError::InstanceOnly(mem) => {
-                TypeErrorKind::AccessInstanceOnlyMemberFromClassContext { name: mem }.into()
-            }
-        }
-    }
-}
-
 impl<T> Member<T> {
     // A member no source declares: generated, dispatched, or taken on trust.
     fn undeclared(ty: T) -> Self {
@@ -325,15 +297,15 @@ impl<T> Member<T> {
     }
 }
 
-fn generated_procedure(
+pub(super) fn generated_procedure(
     normal_args: Vec<NormalArg>,
     variadic_arg: Option<VariadicArg>,
-    out: Option<Ty>,
+    out: Ty,
 ) -> Arc<TyProcedure> {
     Arc::new(TyProcedure {
         normal_args,
         variadic_arg,
-        out,
+        out: Some(out),
         procedure_block: Some(vec![]),
         formal_list: true,
         uri: None,
@@ -347,7 +319,12 @@ fn any_args() -> Option<VariadicArg> {
 }
 
 // A generated method's argument.
-fn arg(mode: Option<RefMode>, name: &str, ty: impl Into<Ty>, default: Option<&str>) -> NormalArg {
+pub(super) fn arg(
+    mode: Option<RefMode>,
+    name: &str,
+    ty: impl Into<Ty>,
+    default: Option<&str>,
+) -> NormalArg {
     NormalArg::new(
         mode,
         name.into(),
@@ -356,13 +333,11 @@ fn arg(mode: Option<RefMode>, name: &str, ty: impl Into<Ty>, default: Option<&st
     )
 }
 
-// Where a host-reported member is declared: only known when the host could map it to a uri
-// (e.g. not a bare IRIS system class), and then only as far as the document.
-fn location(member: &bindings::MemberInfo) -> Option<bindings::Location> {
-    member
-        .uri
-        .clone()
-        .map(|uri| bindings::Location::new(uri, bindings::Range::default()))
+// Where a host-reported class or member is declared: only known when the host could map it to a
+// uri (e.g. not a bare IRIS system class), and then only as far as the document.
+fn location(uri: Option<&str>) -> Option<bindings::Location> {
+    let uri = uri?.to_string();
+    Some(bindings::Location::new(uri, bindings::Range::default()))
 }
 
 // The `IDKEY` index IRIS gives a persistent class that declares no id key: no `On` clause, so
@@ -392,10 +367,12 @@ fn iris_found<N: Namespace>(mut member: bindings::MemberInfo, cls: &str) -> Opti
     if crate::mask::dropped(&origin, &member.name) {
         return None;
     }
-    if let Some(masked) = crate::mask::replacement(&origin, &member.name, &member.kind) {
+    if let Some(masked) =
+        crate::mask::declared(&origin, &member.name, MemberNs::of_info(&member.kind))
+    {
         member.kind = masked.kind.clone();
     }
-    let location = location(&member);
+    let location = location(member.uri.as_deref());
     let final_ = member.final_;
     let (ty, is_instance_only) = N::reported(member)?;
     Some(Found {
@@ -414,13 +391,7 @@ fn location_of(class: &Class) -> Option<bindings::Location> {
         Class::Workspace(uri, details) => {
             Some(bindings::Location::new(uri.clone(), details.name.range))
         }
-        Class::Iris(info) => {
-            let zero = bindings::Range::point(bindings::Position {
-                line: 0,
-                character: 0,
-            });
-            Some(bindings::Location::new(info.uri.clone()?, zero))
-        }
+        Class::Iris(info) => location(info.uri.as_deref()),
         Class::Unknown(_) => None,
     }
 }
@@ -445,7 +416,7 @@ fn query_methods(
 ) -> Vec<(String, Generated)> {
     let (by_ref, output) = (Some(RefMode::ByRef), Some(RefMode::Output));
     let handle = |mode| arg(mode, "qHandle", "%Binary", None);
-    let status = || Some(Ty::from("%Status"));
+    let status = || Ty::from("%Status");
     let proc = generated_procedure;
     let execute = std::iter::once(handle(output))
         .chain(normal.iter().cloned())
@@ -453,11 +424,7 @@ fn query_methods(
     [
         (
             "Func",
-            proc(
-                normal,
-                variadic.clone(),
-                Some(Ty::from("%SQL.StatementResult")),
-            ),
+            proc(normal, variadic.clone(), Ty::from("%SQL.StatementResult")),
         ),
         ("Execute", proc(execute, variadic, status())),
         (
@@ -562,7 +529,7 @@ impl Shape {
             Out::Boolean => Ty::from("%Boolean"),
             Out::Oid => Ty::from("%ObjectIdentity"),
         };
-        (generated_procedure(args, None, Some(out)), is_instance_only)
+        (generated_procedure(args, None, out), is_instance_only)
     }
 }
 
@@ -592,7 +559,7 @@ const SERIAL_ACCESSORS: &[Shape] = &[Shape("IsEmpty", Arg::None, Out::Boolean, t
 fn collection_methods() -> Vec<(String, Generated)> {
     let val = || arg(None, "val", "%String", Some("\"\""));
     let delim = || arg(None, "delim", "%String", Some("\"\""));
-    let string = || Some(Ty::from("%String"));
+    let string = || Ty::from("%String");
     [
         (
             "BuildValueArray",
@@ -600,7 +567,7 @@ fn collection_methods() -> Vec<(String, Generated)> {
                 arg(None, "value", "%Binary", None),
                 arg(Some(RefMode::ByRef), "array", "%Binary", None),
             ],
-            Some(Ty::from("%Status")),
+            Ty::from("%Status"),
         ),
         ("CollectionToDisplay", vec![val(), delim()], string()),
         ("CollectionToOdbc", vec![val()], string()),
@@ -741,13 +708,10 @@ impl<'a> WorkspaceEnv<'a> {
         {
             Some(on_new) => {
                 let new = Arc::new(TyProcedure {
-                    normal_args: on_new.normal_args.clone(),
-                    variadic_arg: on_new.variadic_arg.clone(),
                     out: Some(Ty::This),
                     procedure_block: Some(vec![]),
                     formal_list: true,
-                    uri: on_new.uri.clone(),
-                    declared_at: on_new.declared_at,
+                    ..TyProcedure::clone(&on_new)
                 });
                 vec![("%New".to_string(), (new, false))]
             }
@@ -1016,7 +980,7 @@ impl<'a> WorkspaceEnv<'a> {
                 let args = args.iter().cloned().chain(extra).collect();
                 (
                     suffix.to_string(),
-                    (generated_procedure(args, None, Some(out)), false),
+                    (generated_procedure(args, None, out), false),
                 )
             })
             .collect()
@@ -1029,12 +993,11 @@ impl<'a> WorkspaceEnv<'a> {
         ty: &Ty,
         mem: String,
         range: bindings::Range,
-        own: bool,
     ) -> Result<Member<N::Ty>, TypeError> {
         let Ty::OREF(obj) = ty else {
             return Ok(Member::undeclared(N::Ty::default()));
         };
-        if let Some(found) = self.lookup_mem::<N>(ty, &mem, range, own)? {
+        if let Some(found) = self.lookup_mem::<N>(ty, &mem, range)? {
             return Ok(found);
         }
         // No class declares it: reported softly, and taken as present and untyped, so every such
@@ -1088,12 +1051,9 @@ impl<'a> WorkspaceEnv<'a> {
         ty: &Ty,
         mem: &str,
         range: bindings::Range,
-        own: bool,
     ) -> Result<Option<Member<N::Ty>>, TypeError> {
-        match self.find_mem::<N>(ty, mem, range, own)? {
-            Some(found) => Ok(Some(found)),
-            None => Ok(self.dispatched_mem::<N>(ty, mem, range, own)),
-        }
+        let found = self.find_mem::<N>(ty, mem, range)?;
+        Ok(found.or_else(|| self.dispatched_mem::<N>(ty, mem, range)))
     }
 
     // `lookup_mem` short of the dispatch: what a class declares.
@@ -1102,13 +1062,12 @@ impl<'a> WorkspaceEnv<'a> {
         ty: &Ty,
         mem: &str,
         range: bindings::Range,
-        own: bool,
     ) -> Result<Option<Member<N::Ty>>, TypeError> {
         let Ty::OREF(obj) = ty else {
             return Ok(Some(Member::undeclared(N::Ty::default())));
         };
-        let at = |err: FindError| QuasiTypeError::from(err).into_error(|| range);
-        self.find::<N>(obj, mem, own, range).map_err(at)
+        self.find::<N>(obj, mem, true, range)
+            .map_err(|err| err.into_error(|| range))
     }
 
     // Dynamic dispatch: what a class overriding the hook makes of a member name no class has.
@@ -1117,12 +1076,11 @@ impl<'a> WorkspaceEnv<'a> {
         ty: &Ty,
         mem: &str,
         range: bindings::Range,
-        own: bool,
     ) -> Option<Member<N::Ty>> {
         let Ty::OREF(obj) = ty else {
             return None;
         };
-        let hook = |hook: &str| Some(self.find::<Methods>(obj, hook, own, range).ok()??.ty);
+        let hook = |hook: &str| Some(self.find::<Methods>(obj, hook, true, range).ok()??.ty);
         N::dispatched(obj, mem, hook).map(Member::undeclared)
     }
 
@@ -1183,11 +1141,12 @@ impl<'a> WorkspaceEnv<'a> {
         mem: &str,
         own: bool,
         range: bindings::Range,
-    ) -> Result<Option<Member<N::Ty>>, FindError> {
+    ) -> Result<Option<Member<N::Ty>>, QuasiTypeError> {
         let (ClsOrIns::Ins(receiver) | ClsOrIns::Cls(receiver)) = obj;
         // A missing superclass is reported where it is named; the receiver's class is for here.
         if own && self.resolve(&receiver.name).is_none() {
-            return Err(FindError::NoSuchClass(receiver.name.clone()));
+            let cls = receiver.name.clone();
+            return Err(TypeErrorKind::CannotFindClass { cls }.into());
         }
         let found = self
             .ancestry(&receiver.name)
@@ -1212,7 +1171,7 @@ impl<'a> WorkspaceEnv<'a> {
                             TyProcedureOrAny::Procedure(generated_procedure(
                                 vec![],
                                 any_args(),
-                                Some(Ty::This),
+                                Ty::This,
                             ))
                         } else {
                             TyProcedureOrAny::Any
@@ -1231,8 +1190,7 @@ impl<'a> WorkspaceEnv<'a> {
                                             name: cls.clone(),
                                         },
                                         reason: reason.clone(),
-                                    }
-                                    .at(range),
+                                    },
                                     None => TypeErrorKind::UnconfirmedMember {
                                         cls: receiver.name.clone(),
                                         mem: mem.to_string(),
@@ -1242,10 +1200,9 @@ impl<'a> WorkspaceEnv<'a> {
                                         } else {
                                             UnseenClass::Missing(cls.clone())
                                         },
-                                    }
-                                    .at(range),
+                                    },
                                 };
-                                self.add_soft_diagnostic(err.into());
+                                self.add_soft_diagnostic(err.at(range).into());
                                 return Some(Ok(Some(Member::undeclared(N::Ty::default()))));
                             }
                         }
@@ -1269,7 +1226,10 @@ impl<'a> WorkspaceEnv<'a> {
                     }
                 };
                 if found.is_instance_only && !obj.is_ins() {
-                    return Some(Err(FindError::InstanceOnly(mem.to_string())));
+                    let name = mem.to_string();
+                    return Some(Err(
+                        TypeErrorKind::AccessInstanceOnlyMemberFromClassContext { name }.into(),
+                    ));
                 }
                 let mut member = found.member;
                 let given = |param: &str| self.parameter_value(&receiver.name, param);
@@ -1580,25 +1540,17 @@ impl<'a> WorkspaceEnv<'a> {
                     name: cls.to_string(),
                 },
                 reason,
-            }
-            .at(range),
+            },
             // Its file is in the workspace; the parse error is reported there.
             Some(Class::Unknown(None)) => return,
             None if !has_iris => TypeErrorKind::CannotFindClass {
                 cls: cls.to_string(),
-            }
-            .at(range),
+            },
             None => TypeErrorKind::UnconfirmedClass {
                 cls: cls.to_string(),
-            }
-            .at(range),
+            },
         };
-        self.add_soft_diagnostic(diagnostic.into());
-    }
-
-    // Where the include file `name` is declared, for go-to-definition on an `Include`.
-    pub(crate) fn include_definition(&self, name: &str) -> Option<bindings::Location> {
-        self.workspace.inc_definition(name)
+        self.add_soft_diagnostic(diagnostic.at(range).into());
     }
 
     pub(crate) fn resolve_class_includes(
@@ -1608,10 +1560,6 @@ impl<'a> WorkspaceEnv<'a> {
         let (definitions, failed, include_names) = self.workspace.resolve_class_includes(names);
         self.touch_includes(include_names);
         (definitions, failed)
-    }
-
-    pub(crate) fn include_labels(&self, names: &[String]) -> Labels {
-        self.workspace.include_labels(names)
     }
 
     pub(crate) fn implicit_class_definitions(&self) -> MacroDefinitions {
@@ -1624,19 +1572,6 @@ impl<'a> WorkspaceEnv<'a> {
         self.touched
             .borrow_mut()
             .extend(include_names.into_iter().map(|name| (DocKind::Inc, name)));
-    }
-
-    pub(crate) fn expand_method_body<'b>(
-        &self,
-        uri: &str,
-        method: &str,
-        header: &str,
-        body: &str,
-        base_definitions: &'b MacroDefinitions,
-        body_macros: &BodyMacros,
-    ) -> Result<(String, SourceMap, Definitions<'b>, BodyMacros), bindings::Diagnostic> {
-        self.workspace
-            .expand_method_body(uri, method, header, body, base_definitions, body_macros)
     }
 
     // A workspace-wide routine's label -> signature map, for a cross-routine label call
@@ -1689,12 +1624,17 @@ impl<'a> WorkspaceEnv<'a> {
     }
 
     // `""` is also the null OREF (`$$$NULLOREF`), so it goes wherever an object is expected:
-    // `Set`, `#Dim` defaults, arguments and return values alike.
-    pub(crate) fn assert_value_compatible(
+    // `Set`, `#Dim` defaults, arguments and return values alike. Any other incompatibility of a
+    // value assigned to or passed as `name`, or returned (none), is raised, except a downcast: a
+    // warning, reported softly so that checking goes on.
+    pub(crate) fn check_value(
         &self,
         source: &PowerTy,
         target: &Ty,
-    ) -> Result<(), Incompatible> {
+        range: bindings::Range,
+        name: Option<String>,
+    ) -> Result<(), QuasiTypeError> {
+        self.check_pattern(source, target, range, name.as_deref());
         if matches!(source, PowerTy::Const(Const::String(s)) if s.is_empty())
             && matches!(target, Ty::OREF(_))
         {
@@ -1705,7 +1645,16 @@ impl<'a> WorkspaceEnv<'a> {
             .maybe_defined()
             .cloned()
             .unwrap_or_default();
-        self.assert_compatible(source, target)
+        let Err(incompatible) = self.assert_compatible(source, target) else {
+            return Ok(());
+        };
+        let downcast = incompatible.downcast;
+        let err = incompatible.error(name);
+        if downcast {
+            self.add_soft_error(err, range);
+            return Ok(());
+        }
+        Err(err)
     }
 
     // A constant held to the PATTERN of the type it is assigned to or passed as `name`, or
@@ -1803,19 +1752,11 @@ impl<'a> WorkspaceEnv<'a> {
                 params,
             };
         }
-        let y_ancestors: HashSet<String> = self.ancestors(&y.name).into_iter().collect();
-        for a in self.ancestors(&x.name) {
-            if y_ancestors.contains(&a) {
-                return ClassTy::from(a);
-            }
-        }
-        ClassTy::from("%Any".to_string())
-    }
-
-    // `cls` and its ancestors, nearest first. Not IRIS's exact MRO, but any
-    // shared ancestor is a sound upper bound for merging.
-    fn ancestors(&self, cls: &str) -> Vec<String> {
-        self.ancestry(cls).map(|(cls, _)| cls).collect()
+        // Nearest first. Not IRIS's exact MRO, but any shared ancestor is a sound upper bound.
+        let y_ancestors: HashSet<String> = self.ancestry(&y.name).map(|(cls, _)| cls).collect();
+        let x_ancestors: Vec<String> = self.ancestry(&x.name).map(|(cls, _)| cls).collect();
+        let shared = x_ancestors.into_iter().find(|a| y_ancestors.contains(a));
+        ClassTy::from(shared.unwrap_or_else(|| "%Any".to_string()))
     }
 
     pub(super) fn is_persistent(&self, cls: &str) -> bool {
@@ -1835,6 +1776,11 @@ impl<'a> WorkspaceEnv<'a> {
             qualifying: RefCell::new(HashSet::new()),
             sql: RefCell::new(Default::default()),
         }
+    }
+
+    // The workspace's style rules, if a style was given.
+    pub(crate) fn style(&self) -> Option<&crate::style::Styles> {
+        self.workspace.style.as_ref()
     }
 
     pub(crate) fn touched_names(&self) -> HashSet<Name> {
@@ -1933,58 +1879,27 @@ pub(crate) struct Incompatible {
 }
 
 impl Incompatible {
-    // Reports the incompatibility of a value assigned to or passed as `name`, or returned (none):
-    // a downcast is a warning, reported softly so that checking goes on; anything else is raised.
-    pub(crate) fn raise(
-        self,
-        env: &WorkspaceEnv<'_>,
-        range: bindings::Range,
-        name: Option<String>,
-    ) -> Result<(), QuasiTypeError> {
-        let downcast = self.downcast;
-        let err = match name {
-            Some(name) => self.assign(name),
-            None => self.general(),
-        };
-        if downcast {
-            env.add_soft_error(err, range);
-            return Ok(());
-        }
-        Err(err)
-    }
-
-    fn assign(self, name: String) -> QuasiTypeError {
-        if self.downcast {
-            TypeErrorKind::DowncastFromAbstract {
+    fn error(self, name: Option<String>) -> QuasiTypeError {
+        let Incompatible {
+            source,
+            target,
+            downcast,
+        } = self;
+        match (name, downcast) {
+            (Some(name), true) => TypeErrorKind::DowncastFromAbstract {
                 name,
-                source: self.source,
-                target: self.target,
-            }
-            .into()
-        } else {
-            TypeErrorKind::AssignIncompatible {
+                source,
+                target,
+            },
+            (Some(name), false) => TypeErrorKind::AssignIncompatible {
                 name,
-                source: self.source,
-                target: self.target,
-            }
-            .into()
+                source,
+                target,
+            },
+            (None, true) => TypeErrorKind::TypeDowncast { source, target },
+            (None, false) => TypeErrorKind::TypeIncompatible { source, target },
         }
-    }
-
-    pub(crate) fn general(self) -> QuasiTypeError {
-        if self.downcast {
-            TypeErrorKind::TypeDowncast {
-                source: self.source,
-                target: self.target,
-            }
-            .into()
-        } else {
-            TypeErrorKind::TypeIncompatible {
-                source: self.source,
-                target: self.target,
-            }
-            .into()
-        }
+        .into()
     }
 }
 
@@ -2078,11 +1993,6 @@ impl<'a> DocumentEnv<'a> {
         }
     }
 
-    // The workspace's style rules, if a style was given.
-    pub(crate) fn style(&self) -> Option<&crate::style::Styles> {
-        self.base.workspace.style.as_ref()
-    }
-
     pub fn with_source_map(mut self, source_map: &'a SourceMap) -> Self {
         self.source_map = Some(source_map);
         self
@@ -2090,6 +2000,10 @@ impl<'a> DocumentEnv<'a> {
 
     pub fn olc(&self) -> &'a OLC {
         self.olc
+    }
+
+    pub fn uri(&self) -> &str {
+        self.uri
     }
 
     pub fn for_routine<'b>(
@@ -2102,7 +2016,7 @@ impl<'a> DocumentEnv<'a> {
             is_instance: false,
             offset: 0,
             this: None,
-            labels: Some(Rc::new(labels)),
+            labels: Rc::new(labels),
             method_name: None,
             macro_definitions: Some(macro_definitions),
             procedure_block: false,
@@ -2126,7 +2040,7 @@ impl<'a> DocumentEnv<'a> {
             is_instance,
             offset,
             this: Some(&cls.class),
-            labels: (!cls.include_labels.is_empty()).then(|| cls.include_labels.clone()),
+            labels: cls.include_labels.clone(),
             method_name: Some(method_name),
             procedure_block,
             trap_joins: Default::default(),
@@ -2197,10 +2111,7 @@ pub(crate) fn labels_of(map: &SourceMap, routine: &cos::Routine, uri: Option<&st
         .filter_map(|elem| crate::details::routine_element_kind(&map.expanded_olc, elem))
         .map(|details| {
             let mut proc = details.to_ty_procedure(uri);
-            proc.declared_at = proc.declared_at.and_then(|range| {
-                let (range, fidelity) = map.map_lsp_range(range)?;
-                (fidelity != Fidelity::Inexact).then_some(range)
-            });
+            proc.declared_at = proc.declared_at.and_then(|range| map.map_in_source(range));
             (
                 details.name.it.clone(),
                 TyProcedureOrAny::Procedure(Arc::new(proc)),
@@ -2215,7 +2126,7 @@ pub struct CodeEnv<'a> {
     base: &'a DocumentEnv<'a>,
     is_instance: bool,
     offset: usize,
-    labels: Option<Rc<ScopedLabels>>,
+    labels: Rc<ScopedLabels>,
     // The enclosing method's name, when known — `##super(...)` calls the superclass's version
     // of this same method, so resolving it needs to know which method that is.
     method_name: Option<&'a str>,
@@ -2236,16 +2147,12 @@ pub struct CodeEnv<'a> {
 }
 
 impl<'a> CodeEnv<'a> {
-    pub(crate) fn style(&self) -> Option<&crate::style::Styles> {
-        self.base.style()
-    }
-
-    pub(crate) fn inlay_hints(&self) -> &bindings::InlayHintOptions {
-        &self.base.base.workspace.inlay_hints
+    pub(crate) fn uri(&self) -> &str {
+        self.base.uri()
     }
 
     pub(crate) fn soft_diagnostic(&self, err: TypeError) {
-        self.base.base.add_soft_diagnostic(err.into())
+        self.add_soft_diagnostic(err.into())
     }
 
     /// Whether a collection's element class is a datatype; `None` while it is unresolved.
@@ -2281,10 +2188,7 @@ impl<'a> CodeEnv<'a> {
         nested: ScopedLabels,
         is_procedure: bool,
     ) -> CodeEnv<'a> {
-        let mut labels: ScopedLabels = self
-            .labels
-            .iter()
-            .flat_map(|labels| labels.iter())
+        let mut labels: ScopedLabels = (self.labels.iter())
             .map(|(name, label)| {
                 let label = LabelEntry {
                     outside_block: is_procedure || label.outside_block,
@@ -2298,7 +2202,7 @@ impl<'a> CodeEnv<'a> {
             (name, label)
         }));
         CodeEnv {
-            labels: Some(Rc::new(labels)),
+            labels: Rc::new(labels),
             procedure_block: is_procedure || self.procedure_block,
             trap_joins: Default::default(),
             ..self.clone()
@@ -2306,7 +2210,7 @@ impl<'a> CodeEnv<'a> {
     }
 
     pub(crate) fn label_entry(&self, label: &str) -> Option<&LabelEntry> {
-        self.labels.as_ref().and_then(|labels| labels.get(label))
+        self.labels.get(label)
     }
 
     pub(crate) fn goto_leaves_block(&self, label: &str) -> bool {
@@ -2354,11 +2258,8 @@ impl<'a> CodeEnv<'a> {
     }
 
     pub(crate) fn label_writes(&self, label: &str) -> Vec<String> {
-        self.label_writes
-            .borrow()
-            .get(label)
-            .map(|writes| writes.iter().cloned().collect())
-            .unwrap_or_default()
+        let writes = self.label_writes.borrow();
+        writes.get(label).into_iter().flatten().cloned().collect()
     }
 
     pub(crate) fn label_writes_total(&self) -> usize {
@@ -2449,7 +2350,7 @@ impl<'a> CodeEnv<'a> {
                 cls: this.name().to_string(),
             }
             .at(range)),
-            Err(err) => Err(QuasiTypeError::from(err).into_error(|| range)),
+            Err(err) => Err(err.into_error(|| range)),
         }
     }
 
@@ -2458,54 +2359,48 @@ impl<'a> CodeEnv<'a> {
         label: Option<String>,
         routine: Option<String>,
     ) -> Result<TyProcedureOrAny, QuasiTypeError> {
-        match routine {
+        match (routine, label) {
             // `label^routine`: resolved against that routine's own labels -- in the workspace,
             // or via IRIS (see `resolve_rtn_labels`).
-            Some(routine) => match label {
-                Some(label) => match self.resolve_rtn_labels(&routine) {
-                    // A routine IRIS has without source: the curated signatures still cover the
-                    // labels the system macros call.
-                    Err(
-                        err @ QuasiTypeError::WithoutRange(
-                            TypeErrorKind::RoutineWithoutSource { .. }
-                            | TypeErrorKind::IrisLookupFailed { .. },
-                            _,
-                        ),
-                    ) => crate::mask::curated_label(&routine, &label)
-                        .map(|signature| {
-                            TyProcedureOrAny::Procedure(Arc::new(TyProcedure::from_label(
-                                signature, None,
-                            )))
+            (Some(routine), Some(label)) => match self.resolve_rtn_labels(&routine) {
+                // A routine IRIS has without source: the curated signatures still cover the
+                // labels the system macros call.
+                Err(
+                    err @ QuasiTypeError::WithoutRange(
+                        TypeErrorKind::RoutineWithoutSource { .. }
+                        | TypeErrorKind::IrisLookupFailed { .. },
+                        _,
+                    ),
+                ) => crate::mask::curated_label(&routine, &label)
+                    .map(|signature| {
+                        TyProcedureOrAny::Procedure(Arc::new(TyProcedure::from_label(
+                            signature, None,
+                        )))
+                    })
+                    .ok_or(err),
+                labels => match labels? {
+                    Some(labels) => labels.get(&label).cloned().ok_or_else(|| {
+                        QuasiTypeError::from(TypeErrorKind::CannotFindLabel {
+                            label,
+                            routine: InRoutine(Some(routine)),
                         })
-                        .ok_or(err),
-                    labels => match labels? {
-                        Some(labels) => match labels.get(&label) {
-                            Some(proc) => Ok(proc.clone()),
-                            None => Err(TypeErrorKind::CannotFindLabel {
-                                label,
-                                routine: InRoutine(Some(routine)),
-                            }
-                            .into()),
-                        },
-                        None => Ok(TyProcedureOrAny::Any),
-                    },
+                    }),
+                    None => Ok(TyProcedureOrAny::Any),
                 },
-                None => self
-                    .resolve_rtn_labels(&routine)
-                    .map(|_| TyProcedureOrAny::Any),
             },
+            (Some(routine), None) => self
+                .resolve_rtn_labels(&routine)
+                .map(|_| TyProcedureOrAny::Any),
             // No explicit routine: the current one.
-            None => match label {
-                Some(label) => match self.labels.as_ref().and_then(|labels| labels.get(&label)) {
-                    Some(label) => Ok(TyProcedureOrAny::Procedure(label.proc.clone())),
-                    None => Err(TypeErrorKind::CannotFindLabel {
-                        label,
-                        routine: InRoutine(None),
-                    }
-                    .into()),
-                },
-                None => Ok(TyProcedureOrAny::Any),
+            (None, Some(label)) => match self.label_entry(&label) {
+                Some(label) => Ok(TyProcedureOrAny::Procedure(label.proc.clone())),
+                None => Err(TypeErrorKind::CannotFindLabel {
+                    label,
+                    routine: InRoutine(None),
+                }
+                .into()),
             },
+            (None, None) => Ok(TyProcedureOrAny::Any),
         }
     }
 
@@ -2539,44 +2434,14 @@ impl<'a> CodeEnv<'a> {
     }
 }
 
-pub trait Locator: Positions {
-    fn uri(&self) -> &str;
-}
-
-impl<'a> Locator for DocumentEnv<'a> {
-    fn uri(&self) -> &str {
-        self.uri
-    }
-}
-
-impl<'a> Positions for DocumentEnv<'a> {
-    fn offset_to_line_character(&self, offset: usize) -> (usize, usize) {
-        self.olc
-            .offset_to_line_character(offset)
-            .unwrap_or_else(|e| e.bound)
-    }
-
-    fn line_character_to_offset(&self, line_character: (usize, usize)) -> usize {
-        self.olc
-            .line_character_to_offset(line_character)
-            .unwrap_or_else(|e| e.bound)
-    }
-}
-
-impl<'a> Locator for CodeEnv<'a> {
-    fn uri(&self) -> &str {
-        self.base.uri()
-    }
-}
-
 // A method body's offsets, shifted to where the body sits in its class.
 impl<'a> Positions for CodeEnv<'a> {
     fn offset_to_line_character(&self, offset: usize) -> (usize, usize) {
-        self.base.offset_to_line_character(offset + self.offset)
+        Positions::offset_to_line_character(self.base.olc, offset + self.offset)
     }
 
     fn line_character_to_offset(&self, line_character: (usize, usize)) -> usize {
-        self.base.line_character_to_offset(line_character) - self.offset
+        Positions::line_character_to_offset(self.base.olc, line_character) - self.offset
     }
 }
 
