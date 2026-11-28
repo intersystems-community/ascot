@@ -2261,11 +2261,11 @@ type_error_kinds! {
     #[severity = Information]
     #[message = "Do discards the {class} this call returns"]
     DiscardedReturnValue { class: String },
-    /// A command, intrinsic function or system variable keyword spelled in a form or case the
-    /// style's `command`, `function` or `variable` rule, or a per-keyword `command<Name>`,
-    /// `function<Name>` or `variable<Name>`, doesn't allow: `s` under `{"form":"long"}`, `SET`
-    /// under `{"case":"pascal"}`. IRIS compiles every spelling alike; write the one the message
-    /// gives. A keyword a macro expands to is not reported.
+    /// This command, function or special variable is spelled in a form or case the style does not
+    /// allow. `s` breaks `{"form":"long"}`, and `SET` breaks `{"case":"pascal"}`. The `command`,
+    /// `function` and `variable` rules apply to every keyword of their kind. A `commandSet`,
+    /// `functionPiece` or `variableHorolog` rule applies to that one keyword. Write the spelling
+    /// the message gives.
     ///
     /// ```objectscript style={"command":{"form":"long","case":"pascal"},"function":{"form":"long","case":"pascal"},"variable":{"form":"long","case":"upper"}}
     /// Class Demo.KeywordStyle
@@ -2288,9 +2288,10 @@ type_error_kinds! {
         found: String,
         expected: String,
     },
-    /// Under `{"allowQuitForReturn":false}`, a `Quit` that leaves the method or procedure, with no
-    /// loop or `Try` block around it to leave instead. There it does what `Return` does, and IRIS runs
-    /// either; write `Return`, keeping `Quit` for loops and `Try` blocks.
+    /// Under `{"allowQuitForReturn":false}`, this `Quit` stands in no loop, `Try` or `Catch` block,
+    /// and an `If` block does not count as one. Such a `Quit` leaves the method, procedure or
+    /// label, which is what `Return` does. Write `Return` instead. Keep `Quit` for leaving a loop,
+    /// `Try` or `Catch` block, where `Return` would leave the whole method.
     ///
     /// ```objectscript style={"allowQuitForReturn":false}
     /// Class Demo.QuitExits
@@ -2312,9 +2313,10 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Use `Return` to leave a method or procedure; `Quit` is for loops and `Try` blocks"]
     QuitExits,
-    /// Under `{"allowRequiredAfterOptional":false}`, a formal argument without a default after one
-    /// with a default, `M(a As %String = "", b As %String)`. IRIS compiles it, and a caller passing
-    /// the first argument alone leaves the required one undefined. Put the required arguments first.
+    /// Under `{"allowRequiredAfterOptional":false}`, this formal argument has no default and
+    /// follows one that has, as `b` does in `M(a As %String = "", b As %String)`. A call that
+    /// passes only `a` leaves `b` undefined, so reading `b` raises `<UNDEFINED>`. Put the arguments
+    /// without a default first.
     ///
     /// ```objectscript style={"allowRequiredAfterOptional":false}
     /// Class Demo.RequiredAfterOptional
@@ -2331,10 +2333,12 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Argument '{name}' has no default but follows one that has"]
     RequiredAfterOptional { name: String },
-    /// Under `{"command":{"allowPostconditionOnArgument":false}}` (or `commandDo`, `commandGoto`,
-    /// `commandXecute` for one command), a postconditional on an argument of `Do`, `Goto` or
-    /// `Xecute`, `Do ^R:x`, rather than on the keyword, `Do:x ^R`. IRIS accepts both, and with a
-    /// single argument they mean the same; move the condition onto the keyword.
+    /// Under `{"command":{"allowPostconditionOnArgument":false}}`, a postconditional on an argument
+    /// of `Do`, `Goto` or `Xecute` is reported, as in `Do ^R:x`. The same key under `commandDo`,
+    /// `commandGoto` or `commandXecute` sets the rule for that one command. A condition on an
+    /// argument skips that argument alone, while one on the keyword, as in `Do:x ^R`, skips the
+    /// whole command. Move the condition onto the keyword, and split a command with several
+    /// arguments into one command per argument.
     ///
     /// ```objectscript style={"command":{"allowPostconditionOnArgument":false}}
     /// Class Demo.ArgumentPostconditional
@@ -2357,9 +2361,12 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Put the postconditional on the command keyword, not on its argument"]
     ArgumentPostconditional,
-    /// Under `{"conditionAnd":"double-ampersand"}`, the conditions of an `If`, `ElseIf` or `While`
-    /// joined by a comma, `If a, b`; under `"comma"`, ones joined by `&&`. To IRIS the two mean the
-    /// same; join them as the message says.
+    /// Under `{"conditionAnd":"double-ampersand"}`, the conditions of an `If`, `ElseIf`, `While` or
+    /// `Do ... While` joined by a comma are reported, as in `If a, b`. Under `"comma"`, conditions
+    /// joined by `&&` are reported. Both forms stop at the first false condition. ObjectScript
+    /// evaluates operators left to right, so `If n >= low && n <= high` means
+    /// `((n >= low) && n) <= high`. Join the conditions as the message says, with parentheses
+    /// around each condition that has operators of its own.
     ///
     /// ```objectscript style={"conditionAnd":"double-ampersand"}
     /// Class Demo.AndOperator
@@ -2377,9 +2384,9 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Join these conditions with `{wanted}`"]
     AndOperator { wanted: crate::bindings::AndOperator },
-    /// Under `{"maxNewPerBlock":N}`, each `New` past the Nth in one method body, label body or
-    /// `{ }` block; a nested block counts its own. IRIS runs any number of them; gather the names into
-    /// one `New a, b`.
+    /// Under `{"maxNewPerBlock":N}`, each `New` past the Nth in one method body, routine body,
+    /// label body or `{ }` block is reported. A nested block counts its own `New` commands. Gather
+    /// the names into one `New a, b`.
     ///
     /// ```objectscript style={"maxNewPerBlock":1}
     /// ROUTINE Demo.NewPerBlock
@@ -2394,9 +2401,9 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "The style allows {max} `New` per block; this is one more"]
     NewPerBlock { max: u32 },
-    /// Under `{"maxCommandsPerLine":N}`, each command past the Nth on one line; a brace-less `If`,
-    /// `Else` or `For` and the commands it governs count as one. IRIS reads the line as it would the
-    /// commands on separate lines; give each its own.
+    /// Under `{"maxCommandsPerLine":N}`, each command past the Nth on one line is reported. An
+    /// `If`, `Else` or `For` without braces counts as one command together with the commands it
+    /// governs. Move the extra commands to lines of their own.
     ///
     /// ```objectscript style={"maxCommandsPerLine":1}
     /// Class Demo.CommandsPerLine
@@ -2413,10 +2420,11 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "The style allows {max} command(s) per line; this is one more"]
     CommandsPerLine { max: u32 },
-    /// Under `{"requireDescription":{"minBodyLines":N}}`, a method, or a routine label with a
-    /// parameter list, whose body spans at least N lines and has no description: `///` lines right
-    /// above a method, comment lines right above a label. Private methods are exempt. IRIS compiles
-    /// it with or without; say what it does above it.
+    /// Under `{"requireDescription":{"minBodyLines":N}}`, a method whose body spans N lines or more
+    /// and has no description is reported. The same rule applies to a routine label with a formal
+    /// argument list. A method's description is the `///` lines right above it, and a label's is
+    /// the comment lines right above it. Private methods are exempt. Write above the method or
+    /// label what it does.
     ///
     /// ```objectscript style={"requireDescription":{"minBodyLines":2}}
     /// Class Demo.Undescribed
@@ -2441,9 +2449,9 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Describe this {kind}: its body is {lines} line(s)"]
     Undescribed { kind: String, lines: usize },
-    /// Under `{"openBrace":{"newlineBefore":false}}`, a block's `{` on a line of its own below its
-    /// command; under `true`, one on the command's line, `If x {`. IRIS accepts either layout; move
-    /// the brace.
+    /// Under `{"openBrace":{"newlineBefore":false}}`, a block's `{` on a line below its command is
+    /// reported. Under `true`, one on the command's line is reported, as in `If x {`. Move the
+    /// brace onto the command's line or onto the line below it, as the message says.
     ///
     /// ```objectscript style={"openBrace":{"newlineBefore":false}}
     /// Class Demo.OpenBraceBreak
@@ -2464,9 +2472,10 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Put {wanted} before `{{`"]
     OpenBraceBreak { wanted: Break },
-    /// Under `{"openBrace":{"newlineAfter":true}}`, a block's first command on the line of its `{`,
-    /// `If x { Set y = 1`; under `false`, one on the next line. IRIS accepts either layout; break the
-    /// line after the brace, or join it.
+    /// Under `{"openBrace":{"newlineAfter":true}}`, a block's first command on the line of its `{`
+    /// is reported, as in `If x { Set y = 1`. Under `false`, one on a line below the `{` is
+    /// reported. Move the first command onto the line below the brace or onto the brace's line, as
+    /// the message says.
     ///
     /// ```objectscript style={"openBrace":{"newlineAfter":true}}
     /// Class Demo.BodyBreak
@@ -2484,9 +2493,10 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Put {wanted} after `{{`"]
     BodyBreak { wanted: Break },
-    /// Under `{"closeBrace":{"newlineBefore":true}}`, a block's `}` on the line of its last command,
-    /// `Set y = 1 }`; under `false`, one on a line of its own. IRIS accepts either layout; move the
-    /// brace.
+    /// Under `{"closeBrace":{"newlineBefore":true}}`, a block's `}` on the line of its last command
+    /// is reported, as in `Set y = 1 }`. Under `false`, one on a line below the last command is
+    /// reported. Move the brace onto the line below the last command or onto the last command's
+    /// line, as the message says.
     ///
     /// ```objectscript style={"closeBrace":{"newlineBefore":true}}
     /// Class Demo.CloseBraceBreak
@@ -2505,9 +2515,10 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Put {wanted} before `}}`"]
     CloseBraceBreak { wanted: Break },
-    /// Under `{"closeBrace":{"newlineAfter":false}}`, an `Else`, `ElseIf` or `Catch` on the line
-    /// below the `}` it follows; under `true`, one on the brace's line, `} Else {`. IRIS accepts either
-    /// layout; move the keyword.
+    /// Under `{"closeBrace":{"newlineAfter":false}}`, an `Else`, `ElseIf` or `Catch` on a line
+    /// below the `}` it follows is reported. Under `true`, one on the brace's line is reported, as
+    /// in `} Else {`. Move the keyword onto the brace's line or onto the line below it, as the
+    /// message says.
     ///
     /// ```objectscript style={"closeBrace":{"newlineAfter":false}}
     /// Class Demo.ChainBreak
@@ -2532,11 +2543,10 @@ type_error_kinds! {
         keyword: &'static str,
         wanted: Break,
     },
-    /// Under `{"indent":{"unit":"    "}}`, a line whose first command, or whose `{` or `}`, isn't
-    /// indented to its depth: a method body's or a label's commands sit one level in, each `{ }`
-    /// block adds a level, and a brace on a line of its own sits at its block's depth. `unit` is
-    /// one level, spaces or a tab. IRIS reads any indentation alike, a label at column 0 apart;
-    /// indent the line as the message says.
+    /// Under `{"indent":{"unit":"    "}}`, a command, `{` or `}` that begins its line and is not
+    /// indented to its depth is reported. The `unit` is one level, given as spaces or a tab. A
+    /// method body's or a label's commands sit one level in, and each `{ }` block adds a level. A
+    /// brace that begins its line sits at its block's depth. Indent the line as the message says.
     ///
     /// ```objectscript style={"indent":{"unit":"    "}}
     /// Class Demo.Indentation
@@ -2556,10 +2566,10 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Indent this line {wanted}, not {found}"]
     Indentation { wanted: String, found: String },
-    /// Under `{"spaceAfterComma":true}`, a list's comma with no space after it or one before,
-    /// `$ListBuild(a,b)`; under `false`, one with a space on either side. A comma whose whitespace holds
-    /// a line break, the two around an omitted argument, and one a macro expands to are left alone.
-    /// IRIS ignores the spacing; respace the comma.
+    /// This comma in a list is not spaced as the `spaceAfterComma` option requires. Under
+    /// `{"spaceAfterComma":true}`, a comma has one space after it and none before. Under `false`,
+    /// it has no space on either side. A comma next to a line break, one beside an omitted item,
+    /// and one that a macro expands to are not checked. Respace the comma as the message says.
     ///
     /// ```objectscript style={"spaceAfterComma":true}
     /// Class Demo.CommaSpacing
