@@ -125,45 +125,47 @@ fn name(severity: &DiagnosticSeverity) -> &'static str {
     }
 }
 
-// The doc comment as written, except that each example's fence loses the words the tests read,
-// which become a sentence on what IRIS does with the example.
+// The doc comment as written, except that the examples' fences lose the words the tests read,
+// which become one sentence, before the first example, on what IRIS does with them.
 fn rendered(doc: &str, error: bool) -> String {
-    let mut out = String::new();
-    let mut lines = doc
+    let lines = doc
         .lines()
         .map(|line| line.strip_prefix(' ').unwrap_or(line));
-    while let Some(line) = lines.next() {
-        match line.strip_prefix("```objectscript") {
-            Some(info) => {
-                out += &format!("{}\n\n```objectscript\n", iris(info.trim(), error));
-                for line in lines.by_ref() {
-                    out += line;
-                    out.push('\n');
-                    if line == "```" {
-                        break;
-                    }
-                }
+    let infos: Vec<&str> = (lines.clone())
+        .filter_map(|line| line.strip_prefix("```objectscript"))
+        .collect();
+    let mut out = String::new();
+    let mut first = true;
+    for line in lines {
+        if line.starts_with("```objectscript") {
+            if first {
+                out += &format!("{}\n\n", iris(&infos, error));
+                first = false;
             }
-            None => {
-                out += line;
-                out.push('\n');
-            }
+            out += "```objectscript\n";
+        } else {
+            out += line;
+            out.push('\n');
         }
     }
     out.push('\n');
     out
 }
 
-// What IRIS does with the example, from the fence's words `scripts/verify-examples.py` checks: an
-// error's example is rejected unless it says `compiles` or `raises=<ERROR> statement`.
-fn iris(info: &str, error: bool) -> String {
-    // `style=` ends the info string: its JSON may hold spaces.
-    let (info, style) = (info.split_once("style=")).map_or((info, None), |(i, s)| (i, Some(s)));
-    let words: Vec<&str> = info.split_whitespace().collect();
-    let mut sentence = match info
-        .strip_prefix("raises=")
-        .and_then(|rest| rest.split_once('>'))
-    {
+// What IRIS does with the example, from the words on its blocks' fences that
+// `scripts/verify-examples.py` checks, which take all the blocks of a kind together: an error's
+// example is rejected unless a block says `compiles` or `raises=<ERROR> statement`.
+fn iris(infos: &[&str], error: bool) -> String {
+    // `style=` ends an info string: its JSON may hold spaces.
+    fn split(info: &str) -> (&str, Option<&str>) {
+        (info.split_once("style=")).map_or((info, None), |(i, s)| (i, Some(s)))
+    }
+    let words: Vec<&str> = (infos.iter())
+        .flat_map(|info| split(info).0.split_whitespace())
+        .collect();
+    let raises =
+        (infos.iter()).find_map(|info| info.trim().strip_prefix("raises=")?.split_once('>'));
+    let mut sentence = match raises {
         Some((err, statement)) => {
             format!(
                 "IRIS compiles the example, and `{}` raises `{err}>` when it runs.",
@@ -178,7 +180,7 @@ fn iris(info: &str, error: bool) -> String {
     if words.contains(&"env=none") {
         sentence += " Checked without an environment, as `--iris none`.";
     }
-    if let Some(style) = style {
+    for style in infos.iter().filter_map(|info| split(info).1) {
         sentence += &format!(" Checked with the style `{}`.", style.trim());
     }
     sentence
