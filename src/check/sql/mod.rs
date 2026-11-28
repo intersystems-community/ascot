@@ -132,6 +132,7 @@ pub(super) fn analyze(sql: &SQL, check: Option<&dyn Resolver>) -> Hosts {
         frames: vec![Frame::default()],
         check,
         unchecked: false,
+        call_args: false,
         access: Access::Read,
     };
     sql.statement.walk(&mut w);
@@ -151,6 +152,8 @@ struct Walker<'r> {
     check: Option<&'r dyn Resolver>,
     // Inside DDL or a statement for a foreign server, whose names are not this namespace's.
     unchecked: bool,
+    // Inside a CALL's arguments, where no table is in scope.
+    call_args: bool,
     access: Access,
 }
 
@@ -250,8 +253,55 @@ impl Walker<'_> {
                 }
             }
         };
+        if self.call_args {
+            let mut parts = column.qualifier.clone();
+            parts.extend(column.name.clone());
+            let column_name = parts.join(".");
+            return check.report(
+                TypeErrorKind::SqlCallColumn {
+                    column: column_name,
+                },
+                &column.range,
+            );
+        }
         if let Some(kind) = resolve::column_issue(&self.frames, &column) {
             check.report(kind, &column.range);
+        }
+    }
+
+    // CREATE INDEX's options go in one order, each once (measured on 2026.2).
+    fn index_options(&self, with: &CreateIndexWithClause) {
+        let mut last = None;
+        for option in with.options.iter().flat_map(|(_, options)| &options.items) {
+            let (rank, name) = match option.ranged {
+                IndexOption::PadIndex(_) => (0, "PAD_INDEX"),
+                IndexOption::FillFactor(..) => (1, "FILLFACTOR"),
+                IndexOption::IgnoreDupKey(_) => (2, "IGNORE_DUP_KEY"),
+                IndexOption::DropExisting(_) => (3, "DROP_EXISTING"),
+                IndexOption::StatisticsNoRecompute(_) => (4, "STATISTICS_NORECOMPUTE"),
+            };
+            if last.is_some_and(|last| rank <= last)
+                && let Some(check) = self.check
+            {
+                let option_name = name.to_string();
+                check.report(
+                    TypeErrorKind::SqlIndexOptionOrder {
+                        option: option_name,
+                    },
+                    &option.range(),
+                );
+            }
+            last = last.max(Some(rank));
+        }
+    }
+
+    // `%SAMPLE_PERCENT` is a share of the rows, in (0, 1] (measured on 2026.2).
+    fn sample_percent(&self, share: &Ranged<tygr_objectscript::sql::Number>) {
+        let value = share.ranged.print();
+        if !value.parse::<f64>().is_ok_and(|v| v > 0.0 && v <= 1.0)
+            && let Some(check) = self.check
+        {
+            check.report(TypeErrorKind::SqlPercentRange { value }, &share.range());
         }
     }
 
@@ -277,6 +327,9 @@ impl Walker<'_> {
         let written = format!("{dollar}{}", text(&name.ranged.head));
         let upper = written.to_uppercase();
         let kind = match functions::signature(&upper) {
+            _ if functions::OWN_SYNTAX.contains(&upper.as_str()) => {
+                TypeErrorKind::SqlFunctionSyntax { name: written }
+            }
             Some((min, max)) if count < min || max.is_some_and(|max| count > max) => {
                 let takes = Arity(min, max);
                 TypeErrorKind::SqlArgumentCount {

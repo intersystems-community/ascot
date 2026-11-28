@@ -10,6 +10,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A1727](A1727.md) | Syntax error {scope}: {detail} |
 | [A1935](A1935.md) | Too many arguments: '{name}' takes {takes}; the statement fails when it runs |
 | [A2357](A2357.md) | '{name}' is not a parameter of {class}{hint} |
+| [A2521](A2521.md) | A CALL argument cannot name a column: '{column}' has no table to come from |
 | [A2716](A2716.md) | Too many arguments to the macro '{name}', which takes {expected} |
 | [A2733](A2733.md) | $CASE needs a case:value arm or a :default after its target |
 | [A2746](A2746.md) | Property '{name}' is not MultiDimensional, so it stands for no variable here |
@@ -29,6 +30,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A4304](A4304.md) | {what} is not allowed in {context} (IRIS: {iris}) |
 | [A4439](A4439.md) | Cannot find routine '{routine}' in the workspace or on the IRIS instance |
 | [A4652](A4652.md) | $ZCONVERT's fourth argument must be an unsubscripted local variable |
+| [A4912](A4912.md) | %SAMPLE_PERCENT takes a number greater than 0 and at most 1, not {value} |
 | [A4963](A4963.md) | Quit inside a loop or Try block takes no value; this one carries {actual} |
 | [A4983](A4983.md) | Variable '{name}' is already declared |
 | [A5086](A5086.md) | Label '{label}' is not listed among the applicable tables; the statement gets SQLCODE -23 when it runs |
@@ -46,6 +48,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A6418](A6418.md) | '{name}' is a {actual}, which cannot serve as a {used}; the statement fails when it runs |
 | [A6442](A6442.md) | Method '{name}' has the name of a label in include file '{include}', which IRIS refuses (`<LABELREDEF>`) |
 | [A6587](A6587.md) | Invalid macro argument: {reason} |
+| [A6734](A6734.md) | Index option '{option}' is out of order: they go PAD_INDEX, FILLFACTOR, IGNORE_DUP_KEY, DROP_EXISTING, STATISTICS_NORECOMPUTE, each once |
 | [A6781](A6781.md) | Returns nothing where '{wanted}' is declared |
 | [A6851](A6851.md) | Cannot find label '{label}' in {routine} |
 | [A6866](A6866.md) | Cannot NEW the private variable '{name}' in a procedure block |
@@ -58,6 +61,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A7461](A7461.md) | No superclass of {cls} has a method '{method}' for ##super to call |
 | [A7471](A7471.md) | No function '{name}': SQL provides no ObjectScript function of that name; the statement fails when it runs |
 | [A7604](A7604.md) | Label '{label}' has no formal argument list, so $$ cannot call it (IRIS: `<PARAMETER>`) |
+| [A7693](A7693.md) | '{name}' has a syntax of its own, which this call does not follow; the statement fails when it runs |
 | [A7831](A7831.md) | Cannot find include file '{name}' in the workspace or on the IRIS instance |
 | [A7895](A7895.md) | '{format}' is not a valid $FNUMBER format: {reason} |
 | [A8061](A8061.md) | Cannot find class '{cls}' in the workspace or on the IRIS instance |

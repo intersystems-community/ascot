@@ -1356,6 +1356,87 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "The length of '{name}' must be a literal or a host variable; the statement fails when it runs"]
     SqlLengthNotLiteral { name: String },
+    /// A function with a syntax of its own, such as `CAST(value AS type)`, `TRIM(chars FROM value)`
+    /// or `POSITION(a IN b)`, called with a plain argument list instead. IRIS compiles the class, and
+    /// the statement fails when it first runs (SQLCODE -1 for the example).
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.SqlFunctionSyntax
+    /// {
+    ///
+    /// ClassMethod Number() As %Integer
+    /// {
+    ///     &sql(SELECT CAST('7', 1) INTO :number) //! A7693
+    ///     Quit number
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A7693"]
+    #[severity = Error]
+    #[message = "'{name}' has a syntax of its own, which this call does not follow; the statement fails when it runs"]
+    SqlFunctionSyntax { name: String },
+    /// A column in an argument of `CALL`. A `CALL` reads no table, so an argument is a literal, a
+    /// host variable or an expression of those. IRIS refuses to compile the class (SQLCODE -1).
+    ///
+    /// ```objectscript
+    /// Class Demo.SqlCallColumn
+    /// {
+    ///
+    /// ClassMethod Twice(n As %Integer) As %Integer [ SqlProc ]
+    /// {
+    ///     Quit n * 2
+    /// }
+    ///
+    /// ClassMethod Run()
+    /// {
+    ///     &sql(CALL Demo.SqlCallColumn_Twice(Age)) //! A2521
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A2521"]
+    #[severity = Error]
+    #[message = "A CALL argument cannot name a column: '{column}' has no table to come from"]
+    SqlCallColumn { column: String },
+    /// An option after `WITH` in `CREATE INDEX` that comes before, or repeats, one already given.
+    /// IRIS takes the options in one order, each at most once, and refuses to compile the class
+    /// otherwise (SQLCODE -25).
+    ///
+    /// ```objectscript
+    /// Class Demo.SqlIndexOptionOrder
+    /// {
+    ///
+    /// ClassMethod Index()
+    /// {
+    ///     &sql(CREATE INDEX NameIdx ON Demo.Person (Name) WITH FILLFACTOR = 80, PAD_INDEX) //! A6734
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A6734"]
+    #[severity = Error]
+    #[message = "Index option '{option}' is out of order: they go PAD_INDEX, FILLFACTOR, IGNORE_DUP_KEY, DROP_EXISTING, STATISTICS_NORECOMPUTE, each once"]
+    SqlIndexOptionOrder { option: String },
+    /// The share of rows `%SAMPLE_PERCENT` samples, given outside its range. It is a fraction,
+    /// greater than 0 and at most 1: `0.5` samples half the rows, and `50` is not accepted. IRIS
+    /// refuses to compile the class (SQLCODE -1).
+    ///
+    /// ```objectscript
+    /// Class Demo.SqlPercentRange
+    /// {
+    ///
+    /// ClassMethod Tune()
+    /// {
+    ///     &sql(TUNE TABLE Demo.Person %SAMPLE_PERCENT 50) //! A4912
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A4912"]
+    #[severity = Error]
+    #[message = "%SAMPLE_PERCENT takes a number greater than 0 and at most 1, not {value}"]
+    SqlPercentRange { value: String },
     /// A table, field or procedure of embedded SQL the workspace doesn't settle, checked against
     /// IRIS declarations from before ascot recorded SQL names (format 1.0): the schema's package
     /// has classes there, and any of them may project the name through a `SqlTableName`,

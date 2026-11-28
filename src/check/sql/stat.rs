@@ -162,7 +162,9 @@ impl Walk for CallStatement {
             .as_ref()
             .map_or(0, |args| args.items.len());
         w.call(&self.routine.1, args, SqlProcedureUse::Call);
+        w.call_args = true;
         self.args.walk(w);
+        w.call_args = false;
         if let Some((.., names)) = &self.using {
             for name in &names.items {
                 if let Either::Left(host) = name {
@@ -215,6 +217,17 @@ impl Walk for DDL {
     fn walk(&self, w: &mut Walker) {
         match self {
             DDL::Create { what, .. } => what.walk(w),
+            DDL::Collect {
+                sample: Some((_, share)),
+                ..
+            } => w.sample_percent(share),
+            DDL::TuneTable { options, .. } => {
+                for (_, option) in options {
+                    if let TuneOption::SamplePercent(_, (_, share)) = option {
+                        w.sample_percent(share)
+                    }
+                }
+            }
             DDL::Alter {
                 what: Altered::View(definition),
                 ..
@@ -267,6 +280,10 @@ impl Walk for Created {
     fn walk(&self, w: &mut Walker) {
         match self {
             Created::View { definition, .. } => definition.walk(w),
+            Created::Index {
+                with_clause: Some((_, with)),
+                ..
+            } => w.index_options(with),
             Created::TableAs {
                 with_clause, query, ..
             } => {
