@@ -46,6 +46,7 @@ identity!(
     Space1,
     Ident,
     SQLIdentNonKeyword,
+    DataTypeName,
     IdentifierStart,
     IdentifierPart,
     WordEnd,

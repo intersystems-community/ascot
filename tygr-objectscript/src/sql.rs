@@ -178,6 +178,21 @@ impl Validate for SQLIdentNonKeyword {
     }
 }
 
+/// A type's name, which is no column clause keyword: `ALTER COLUMN a DEFAULT 1` gives a default, not a type.
+#[derive(Grammar, Clone)]
+#[tygr(validated, inline)]
+pub struct DataTypeName(pub Ident);
+
+impl Validate for DataTypeName {
+    const REQUIREMENT: &'static str = "not be a column clause keyword";
+    fn validate(&self) -> bool {
+        !matches!(
+            self.0.print().to_uppercase().as_str(),
+            "COLLATE" | "CONSTRAINT" | "DEFAULT" | "DROP" | "NOT" | "NULL" | "RENAME" | "SET"
+        )
+    }
+}
+
 // The words an alias cannot be: IRIS's reserved words, per
 // https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=RSQL_reservedwords,
 // plus the clause starters LIMIT, OFFSET and ORDER, which IRIS does not reserve.
@@ -662,58 +677,6 @@ pub enum Subscript {
 
 pub type ArgSep = (Space, StringEq!(","), Space);
 
-/// The functions whose arguments both levels spell: the builtins, aggregates and window functions.
-const OWN_SYNTAX: &[&str] = &[
-    "CAST",
-    "JSON_ARRAY",
-    "JSON_OBJECT",
-    "PREDICT",
-    "PROBABILITY",
-    "SEARCH_INDEX",
-    "TIMESTAMPADD",
-    "TIMESTAMPDIFF",
-    "TO_VECTOR",
-    "TRIM",
-    "POSITION",
-    "CURRENT_TIMESTAMP",
-    "CURRENT_TIME",
-    "XMLCONCAT",
-    "XMLELEMENT",
-    "XMLFOREST",
-    "XMLATTRIBUTES",
-    "DATEADD",
-    "DATEDIFF",
-    "DATENAME",
-    "DATE_TRUNC",
-    "AVG",
-    "COUNT",
-    "SUM",
-    "MAX",
-    "MIN",
-    "LIST",
-    "XMLAGG",
-    "%DLIST",
-    "STDDEV",
-    "STDDEV_POP",
-    "STDDEV_SAMP",
-    "VARIANCE",
-    "VAR_POP",
-    "VAR_SAMP",
-    "JSON_ARRAYAGG",
-    "APPROX_COUNT_DISTINCT",
-    "ROW_NUMBER",
-    "RANK",
-    "DENSE_RANK",
-    "PERCENT_RANK",
-    "CUME_DIST",
-    "NTILE",
-    "FIRST_VALUE",
-    "LAST_VALUE",
-    "NTH_VALUE",
-    "LEAD",
-    "LAG",
-];
-
 /// The functions called by name, the ObjectScript `$` functions among them (2026.2 takes these and no other
 /// `$` name): each its variant, keyword and argument shape, and the name the core calls where another.
 #[tygr_objectscript_macros::levels]
@@ -905,21 +868,12 @@ pub mod leveled {
     }
 
     /// A function called by name: built-in, ObjectScript's (`$LENGTH`) or user-defined, in the default schema when
-    /// unqualified (2026.2 takes `Thrice(2)` for SQLUser.Thrice); what a built-in takes is the check's (A6071). A
-    /// function with a syntax of its own cannot be called otherwise (2026.2 rejects TIMESTAMPADD(:u, 1, a),
-    /// POSITION(a, b) and COUNT(a, b)).
+    /// unqualified (2026.2 takes `Thrice(2)` for SQLUser.Thrice). What a built-in takes is the check's: its
+    /// arguments (A6071), and that a function with a syntax of its own is not called otherwise (A7693).
     #[derive(Grammar)]
-    #[tygr(validated)]
     pub struct Call {
         pub name: FunctionName,
         pub args: ArgsN,
-    }
-
-    impl Validate for Call {
-        const REQUIREMENT: &'static str = "not name a function with a syntax of its own";
-        fn validate(&self) -> bool {
-            !OWN_SYNTAX.contains(&self.name.print().to_uppercase().as_str())
-        }
     }
 
     /// A function without parentheses; `USER` takes an empty pair too (2026.2).
@@ -2909,7 +2863,6 @@ pub mod leveled {
     }
 
     #[derive(Grammar)]
-    #[tygr(validated)]
     pub struct CallStatement {
         pub output: Option<(
             Either<Ranged<HostVariable>, Ranged<StringEq!("?")>>,
@@ -2926,24 +2879,6 @@ pub mod leveled {
             Space,
             VecSep<Either<Ranged<HostVariable>, Ranged<StringEq!("?")>>, ArgSep>,
         )>,
-    }
-
-    impl Validate for CallStatement {
-        const REQUIREMENT: &'static str = "take no column as an argument";
-        fn validate(&self) -> bool {
-            (self
-                .args
-                .1
-                .wrapped
-                .iter()
-                .flat_map(|args| args.items.iter()))
-            .all(|expression| {
-                let rest = expression.rest.iter().map(|(.., operand)| operand);
-                std::iter::once(&expression.first).chain(rest).all(|operand| {
-                    !matches!(operand, Operand::Plain(_, term) if matches!(term.ranged, ValueExpressionPrimary::Column(_)))
-                })
-            })
-        }
     }
 
     #[derive(Grammar)]
@@ -3390,7 +3325,7 @@ pub mod leveled {
             kw: (Kw!("COLLECT"), Space1),
             clause: StatisticsKeyword,
             target: (Space1, Kw!("FOR"), Space1, StatisticsScope),
-            sample: Option<((Space1, Kw!("%SAMPLE_PERCENT"), Space1), PercentValue)>,
+            sample: Option<((Space1, Kw!("%SAMPLE_PERCENT"), Space1), Ranged<Number>)>,
         },
         FreezePlans {
             kw: Kw!("FREEZE PLANS"),
@@ -3834,23 +3769,13 @@ pub mod leveled {
     }
 
     /// 2026.2 takes `WITH DATA (b) PAD_INDEX, FILLFACTOR = 80` and `WITH PAD_INDEX FILLFACTOR = 80`, not
-    /// `WITH DATA (b), PAD_INDEX`, `WITH FILLFACTOR = 80, PAD_INDEX` or `WITH PAD_INDEX PAD_INDEX`.
+    /// `WITH DATA (b), PAD_INDEX`; the options' order is the check's (A6734).
     #[derive(Grammar)]
-    #[tygr(inline, validated)]
+    #[tygr(inline)]
     pub struct CreateIndexWithClause {
         pub kw: Kw!("WITH"),
         pub data: Option<(Space1, Kw!("DATA"), Space, ColumnNameList)>,
-        pub options: Option<(Space1, VecSep<IndexOption, Either<ArgSep, Space1>>)>,
-    }
-
-    impl Validate for CreateIndexWithClause {
-        const REQUIREMENT: &'static str = "list the index options in order, each once";
-        fn validate(&self) -> bool {
-            (self.options.iter()).all(|(_, options)| {
-                let ranks = options.items.iter().map(IndexOption::rank);
-                ranks.clone().zip(ranks.skip(1)).all(|(a, b)| a < b)
-            })
-        }
+        pub options: Option<(Space1, VecSep<Ranged<IndexOption>, Either<ArgSep, Space1>>)>,
     }
 
     #[derive(Grammar)]
@@ -3864,18 +3789,6 @@ pub mod leveled {
         IgnoreDupKey(Kw!("IGNORE_DUP_KEY")),
         DropExisting(Kw!("DROP_EXISTING")),
         StatisticsNoRecompute(Kw!("STATISTICS_NORECOMPUTE")),
-    }
-
-    impl IndexOption {
-        fn rank(&self) -> u8 {
-            match self {
-                Self::PadIndex(_) => 0,
-                Self::FillFactor(..) => 1,
-                Self::IgnoreDupKey(_) => 2,
-                Self::DropExisting(_) => 3,
-                Self::StatisticsNoRecompute(_) => 4,
-            }
-        }
     }
 
     #[derive(Grammar)]
@@ -4031,7 +3944,7 @@ pub mod leveled {
         ClearValues(Kw!("%CLEAR_VALUES")),
         KeepUpToDate(Kw!("%KEEP_UP_TO_DATE")),
         RecompileCQ(Kw!("%RECOMPILE_CQ")),
-        SamplePercent(Kw!("%SAMPLE_PERCENT"), (Space, PercentValue)),
+        SamplePercent(Kw!("%SAMPLE_PERCENT"), (Space, Ranged<Number>)),
     }
 
     #[derive(Grammar)]
@@ -4220,20 +4133,6 @@ pub mod leveled {
         ExplainStatement(ExplainStatement),
         SetMlConfigurationStatement(SetMlConfigurationStatement),
         CheckPrivilegeStatement(CheckPrivilegeStatement),
-    }
-
-    #[derive(Grammar)]
-    #[tygr(validated)]
-    pub struct PercentValue(pub Number);
-
-    impl Validate for PercentValue {
-        const REQUIREMENT: &'static str = "be in the range (0, 1]";
-        fn validate(&self) -> bool {
-            self.0
-                .print()
-                .parse::<f64>()
-                .is_ok_and(|v| v > 0.0 && v <= 1.0)
-        }
     }
 
     #[derive(Grammar)]
@@ -4678,19 +4577,19 @@ pub mod leveled {
 
     pub type ModifySpecificationList = VecSep<ModifySpecification, ArgSep>;
 
+    /// A default, a constraint and nullability in that order, at least one.
     #[derive(Grammar)]
-    #[tygr(validated)]
-    pub struct ModifyColumnClauses {
-        pub default: Option<(Kw!("DEFAULT"), Space, DefaultOption)>,
-        pub constraint: Option<(Space, Kw!("CONSTRAINT"), Space1, Ident)>,
-        pub null: Option<(Space, Nullability)>,
-    }
-
-    impl Validate for ModifyColumnClauses {
-        const REQUIREMENT: &'static str = "name a default, a constraint or nullability";
-        fn validate(&self) -> bool {
-            self.default.is_some() || self.constraint.is_some() || self.null.is_some()
-        }
+    pub enum ModifyColumnClauses {
+        Default {
+            default: (Kw!("DEFAULT"), Space, DefaultOption),
+            constraint: Option<(Space, Kw!("CONSTRAINT"), Space1, Ident)>,
+            null: Option<(Space, Nullability)>,
+        },
+        Constraint {
+            constraint: (Kw!("CONSTRAINT"), Space1, Ident),
+            null: Option<(Space, Nullability)>,
+        },
+        Nullability(Nullability),
     }
 
     #[derive(Grammar)]
@@ -5211,20 +5110,6 @@ pub mod leveled {
             head: DataTypeName,
             rest: Vec<(StringEq!("."), Ident)>,
         },
-    }
-
-    #[derive(Grammar)]
-    #[tygr(validated, inline)]
-    pub struct DataTypeName(pub Ident);
-
-    impl Validate for DataTypeName {
-        const REQUIREMENT: &'static str = "not be a column clause keyword";
-        fn validate(&self) -> bool {
-            !matches!(
-                self.0.print().to_uppercase().as_str(),
-                "COLLATE" | "CONSTRAINT" | "DEFAULT" | "DROP" | "NOT" | "NULL" | "RENAME" | "SET"
-            )
-        }
     }
 
     #[derive(Grammar)]
