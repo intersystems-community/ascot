@@ -1971,12 +1971,12 @@ pub mod leveled {
         pub query: Subquery,
     }
 
-    /// An ordered SELECT, TOP with its own ORDER BY, or a limited one, with its row limit (2026.2 refuses TOP with a
-    /// LIMIT, -386); an ORDER BY after a limited SELECT is the statement's (-25 before UNION, -143 in a subquery).
-    /// The core's ordered SELECT has TOP ALL alone: TOP n is the limited SELECT's LIMIT n, and with an ORDER BY the
-    /// ordered SELECT stands under `SELECT * FROM (…) LIMIT n`, DISTINCT and the options inside and INTO outside
-    /// (2026.2 gives `TOP 2 a FROM t ORDER BY a` and the nested form the same rows, for DISTINCT, a UNION operand, a
-    /// scalar or correlated subquery and a CTE alike).
+    /// In the core a SELECT is ordered, `TOP ALL … ORDER BY …`, TOP ALL saying that it sorts, or limited, its clauses
+    /// with an optional OFFSET and FETCH. TOP n is the limited SELECT's FETCH n, a bare TOP ALL nothing, and TOP n
+    /// with an ORDER BY the ordered SELECT under `SELECT * FROM (…) FETCH n`, DISTINCT and the options inside and
+    /// INTO outside (2026.2 gives `TOP 2 a FROM t ORDER BY a` and the nested form the same rows, for DISTINCT, a
+    /// UNION operand, a scalar or correlated subquery and a CTE alike). 2026.2 refuses TOP with a row limit (-386);
+    /// an ORDER BY after a limited SELECT is the statement's (-25 before UNION, -143 in a subquery).
     #[derive(Grammar)]
     #[sugar]
     pub struct QuerySpecification {
@@ -1995,12 +1995,19 @@ pub mod leveled {
             count: TopCount,
             space: Space1,
             clauses: SelectClauses,
-            order: Option<(Space1, Ranged<OrderByClause>)>,
+            order: TopOrder,
         },
         Limit {
             clauses: SelectClauses,
-            limit: Option<Prefix<Space1, RowLimitingClause>>,
+            limit: RowLimit,
         },
+    }
+
+    #[derive(Grammar)]
+    pub enum TopOrder {
+        By(Space1, Ranged<OrderByClause>),
+        #[sugar]
+        Unordered,
     }
 
     #[derive(Grammar)]
@@ -2035,33 +2042,36 @@ pub mod leveled {
                 TopOrLimit::Top {
                     count,
                     clauses,
-                    order: None,
+                    order: TopOrder::Unordered,
                     ..
                 } => select(core::TopOrLimit::Limit {
                     clauses: clauses.desugar(),
-                    limit: top_limit(count).map(limit),
+                    limit: core::RowLimit::OffsetFetch {
+                        offset: None,
+                        fetch: top_fetch(count),
+                    },
                 }),
                 TopOrLimit::Top {
                     top,
                     count,
                     space,
                     mut clauses,
-                    order: Some((_, order)),
+                    order: TopOrder::By(_, order),
                 } => {
-                    let count = top_limit(count);
-                    let into = count.as_ref().and_then(|_| clauses.into.take());
+                    let fetch = top_fetch(count);
+                    let into = fetch.as_ref().and_then(|_| clauses.into.take());
                     let (start, end) = (order.start, order.end);
                     let order = select(core::TopOrLimit::Top {
                         top: top.desugar(),
                         count: core::TopCount::All(Default::default(), Default::default()),
                         space: space.desugar(),
                         clauses: clauses.desugar(),
-                        order: Some((Default::default(), order.desugar())),
+                        order: core::TopOrder::By(Default::default(), order.desugar()),
                     });
-                    let Some(count) = count else {
+                    if fetch.is_none() {
                         return order;
-                    };
-                    // `SELECT * [INTO …] FROM (ordered) LIMIT n`
+                    }
+                    // `SELECT * [INTO …] FROM (ordered) FETCH n`
                     core::QuerySpecification {
                         kw: Default::default(),
                         options: Vec::new(),
@@ -2104,7 +2114,10 @@ pub mod leveled {
                                 group: None,
                                 having: None,
                             },
-                            limit: Some(limit(count)),
+                            limit: core::RowLimit::OffsetFetch {
+                                offset: None,
+                                fetch,
+                            },
                         },
                     }
                 }
@@ -2112,21 +2125,12 @@ pub mod leveled {
         }
     }
 
-    /// The count TOP limits by, none for ALL.
-    fn top_limit(count: TopCount) -> Option<core::LimitCount> {
+    /// ` FETCH n` for TOP n, none for TOP ALL.
+    fn top_fetch(count: TopCount) -> Option<(Space1, core::FetchFirstClause)> {
         match count {
             TopCount::All(..) => None,
-            TopCount::Num(count) => Some(core::LimitCount::Num(count.desugar())),
+            TopCount::Num(count) => Some((Default::default(), fetch(count.desugar()))),
         }
-    }
-
-    /// ` LIMIT n`.
-    fn limit(count: core::LimitCount) -> Prefix<Space1, core::RowLimitingClause> {
-        let limit = core::RowLimitingClause::LimitOffset {
-            limit: Prefix::new(Default::default(), count),
-            offset: None,
-        };
-        Prefix::new(Default::default(), limit)
     }
 
     #[derive(Grammar)]
@@ -2477,63 +2481,45 @@ pub mod leveled {
         ValueExpression(ValueExpression),
     }
 
-    /// A row limit; in the core it is LIMIT n [OFFSET m] or OFFSET m. Where a query may take one, the optional
-    /// limit is converted, since LIMIT ALL cuts nothing: alone it is no limit and before an OFFSET it leaves the
-    /// OFFSET (2026.2 takes `OFFSET 1` alone everywhere a LIMIT goes); `OFFSET m [ROWS] FETCH … n …` is LIMIT n
-    /// OFFSET m, and a lone FETCH is LIMIT n.
+    /// The row limit a query may take, in the order it applies: skip OFFSET's rows, then take FETCH's. Both are
+    /// optional (2026.2 takes `OFFSET 1` and `FETCH 2` alone everywhere a LIMIT goes). `LIMIT n [OFFSET m]` is
+    /// `[OFFSET m] FETCH n`, and LIMIT ALL fetches all, so it leaves its OFFSET alone or nothing.
     #[derive(Grammar)]
-    #[sugar]
-    pub enum RowLimitingClause {
-        LimitOffset {
-            limit: Prefix<Kw!("LIMIT"), LimitCount>,
+    pub enum RowLimit {
+        #[sugar(limit)]
+        Limit(
+            Space1,
+            Kw!("LIMIT"),
+            LimitCount,
+            Option<(Space1, ResultOffsetClause)>,
+        ),
+        OffsetFetch {
             offset: Option<(Space1, ResultOffsetClause)>,
+            fetch: Option<(Space1, FetchFirstClause)>,
         },
-        #[sugar]
-        OffsetFetch(ResultOffsetClause, Space1, Fetch),
-        Offset(ResultOffsetClause),
-        #[sugar]
-        FetchOnly(Fetch),
     }
 
-    #[derive(Grammar)]
-    pub enum LimitCount {
-        #[sugar]
-        All(Space1, Kw!("ALL")),
-        Num(Nested<Count, Space1>),
-    }
-
-    impl Desugar for Option<Prefix<Space1, RowLimitingClause>> {
-        type Core = Option<Prefix<Space1, core::RowLimitingClause>>;
-        fn desugar(self) -> Self::Core {
-            let Prefix { prefix, prefixed } = self?;
-            let offset =
-                |offset: ResultOffsetClause| core::RowLimitingClause::Offset(offset.desugar());
-            let clause = match prefixed {
-                RowLimitingClause::LimitOffset {
-                    limit,
-                    offset: rest,
-                } => match limit.prefixed {
-                    LimitCount::All(..) => offset(rest?.1),
-                    LimitCount::Num(count) => limit_offset(count.desugar(), rest.desugar()),
-                },
-                RowLimitingClause::OffsetFetch(rest, _, fetch) => {
-                    let rest = Some((Default::default(), rest.desugar()));
-                    limit_offset(fetch.valspec.desugar(), rest)
-                }
-                RowLimitingClause::Offset(rest) => offset(rest),
-                RowLimitingClause::FetchOnly(fetch) => limit_offset(fetch.valspec.desugar(), None),
-            };
-            Some(Prefix::new(prefix.desugar(), clause))
+    fn limit(
+        _: Space1,
+        _: Kw!("LIMIT"),
+        count: LimitCount,
+        offset: Option<(Space1, ResultOffsetClause)>,
+    ) -> core::RowLimit {
+        let fetch = match count {
+            LimitCount::All(..) => None,
+            LimitCount::Num(count) => Some((Default::default(), fetch(count.desugar()))),
+        };
+        core::RowLimit::OffsetFetch {
+            offset: offset.desugar(),
+            fetch,
         }
     }
 
-    fn limit_offset(
-        count: core::Nested<core::Count, Space1>,
-        offset: Option<(Space1, core::ResultOffsetClause)>,
-    ) -> core::RowLimitingClause {
-        core::RowLimitingClause::LimitOffset {
-            limit: Prefix::new(Default::default(), core::LimitCount::Num(count)),
-            offset,
+    /// `FETCH n`.
+    fn fetch(count: core::Nested<core::Count, Space1>) -> core::FetchFirstClause {
+        core::FetchFirstClause {
+            keyword: Default::default(),
+            count,
         }
     }
 
@@ -2543,6 +2529,18 @@ pub mod leveled {
         pub count: Nested<Count, Space1>,
         #[sugar]
         pub rows: Option<(Space1, RowOrRows)>,
+    }
+
+    #[derive(Grammar)]
+    pub struct FetchFirstClause {
+        pub keyword: Kw!("FETCH"),
+        #[sugar]
+        pub direction: Option<(Space1, Either<Kw!("FIRST"), Kw!("NEXT")>)>,
+        pub count: Nested<Count, Space1>,
+        #[sugar]
+        pub rows: Option<(Space1, RowOrRows)>,
+        #[sugar]
+        pub only: Option<(Space1, Kw!("ONLY"))>,
     }
 
     /// ISO's query expression body: the operands and the set operators between them.
@@ -2964,7 +2962,7 @@ pub mod leveled {
         pub with_clause: Option<(WithClause, Space)>,
         pub query: QueryExpressionBody,
         pub order: Option<(Space1, OrderByClause)>,
-        pub limit: Option<Prefix<Space1, RowLimitingClause>>,
+        pub limit: RowLimit,
     }
 
     #[derive(Grammar)]
@@ -3933,7 +3931,7 @@ pub mod leveled {
             group: Option<(Space, GroupByClause)>,
             having: Option<(Space, HavingClause)>,
             order: Option<(Space, OrderByClause)>,
-            limit: Option<Prefix<Space1, RowLimitingClause>>,
+            limit: RowLimit,
         },
     }
 
@@ -5695,12 +5693,9 @@ mod sugar {
     }
 
     #[derive(Grammar, Clone)]
-    pub struct Fetch {
-        pub keyword: Kw!("FETCH"),
-        pub direction: Option<(Space1, Either<Kw!("FIRST"), Kw!("NEXT")>)>,
-        pub valspec: Nested<Count, Space1>,
-        pub row_keyword: Option<(Space1, RowOrRows)>,
-        pub only: Option<(Space1, Kw!("ONLY"))>,
+    pub enum LimitCount {
+        All(Space1, Kw!("ALL")),
+        Num(Nested<Count, Space1>),
     }
 
     #[derive(Grammar, Clone)]

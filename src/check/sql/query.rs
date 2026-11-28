@@ -183,10 +183,24 @@ impl Walk for ParenthesizedTable {
     }
 }
 
-impl Walk for LimitCount {
+impl Walk for TopOrder {
     fn walk(&self, w: &mut Walker) {
-        let LimitCount::Num(count) = self;
-        count.walk(w)
+        let TopOrder::By(_, order) = self;
+        order.walk(w)
+    }
+}
+
+impl Walk for RowLimit {
+    fn walk(&self, w: &mut Walker) {
+        let RowLimit::OffsetFetch { offset, fetch } = self;
+        offset.walk(w);
+        fetch.walk(w)
+    }
+}
+
+impl Walk for FetchFirstClause {
+    fn walk(&self, w: &mut Walker) {
+        self.count.walk(w)
     }
 }
 
@@ -198,18 +212,6 @@ impl Walk for SourceQuery {
         self.query.walk(w);
         self.order.walk(w);
         w.pop_frame()
-    }
-}
-
-impl Walk for RowLimitingClause {
-    fn walk(&self, w: &mut Walker) {
-        match self {
-            RowLimitingClause::LimitOffset { limit, offset } => {
-                limit.walk(w);
-                offset.walk(w)
-            }
-            RowLimitingClause::Offset(offset) => offset.walk(w),
-        }
     }
 }
 
