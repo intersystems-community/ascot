@@ -88,7 +88,9 @@ fn expand(module: ItemMod) -> syn::Result<TokenStream2> {
     let Output {
         full, core, impls, ..
     } = out;
-    let (full, core) = (full.items, core.items);
+    let names = core.names.iter();
+    let core_names = core.names.iter().map(|name| format_ident!("{name}Core"));
+    let (full, core) = (full.items, &core.items);
     Ok(quote! {
         #vis mod full {
             use super::core;
@@ -96,6 +98,7 @@ fn expand(module: ItemMod) -> syn::Result<TokenStream2> {
             #(#full)* #(#impls)*
         }
         #vis mod core { #(#core)* }
+        #vis use self::core::{#(#names as #core_names),*};
     })
 }
 
@@ -363,6 +366,8 @@ fn impl_of(name: &Ident, generics: &Generics, body: TokenStream2) -> TokenStream
 #[derive(Default)]
 struct Level {
     items: Vec<TokenStream2>,
+    /// The types and aliases defined, each renamed `NameCore` beside the core module.
+    names: Vec<Ident>,
 }
 
 #[derive(Default)]
@@ -403,6 +408,11 @@ impl Output {
             canonical(&mut alias.ty);
         }
         if !marked && !full_only {
+            if let Item::Type(alias) = &item
+                && matches!(alias.vis, syn::Visibility::Public(_))
+            {
+                self.core.names.push(alias.ident.clone());
+            }
             self.core.items.push(item.to_token_stream());
         }
         Ok(())
@@ -421,6 +431,7 @@ impl Output {
             }
         });
         core_fields(&mut item.fields, &dropped);
+        self.core.names.push(item.ident.clone());
         self.core.items.push(item.to_token_stream());
         self.core.items.push(clone_struct(&item));
         if !marked {
@@ -459,6 +470,7 @@ impl Output {
         self.full.items.push(item.to_token_stream());
         self.full.items.push(clone_enum(&item));
         item.variants = core_variants;
+        self.core.names.push(item.ident.clone());
         self.core.items.push(item.to_token_stream());
         self.core.items.push(clone_enum(&item));
         if marked || partial {

@@ -1,9 +1,9 @@
-use tygr_objectscript::sql::core::*;
+use tygr_objectscript::sql::*;
 
 use super::{SqlProcedureUse, Walk, Walker, name_of};
 
 // The CTEs are tables of every query under the `WITH`.
-impl<T: Walk + tygr::Grammar> Walk for WithStatement<T> {
+impl<T: Walk + tygr::Grammar> Walk for WithStatementCore<T> {
     fn walk(&self, w: &mut Walker) {
         w.push_frame();
         if let Some((with, _)) = &self.with_clause {
@@ -14,7 +14,7 @@ impl<T: Walk + tygr::Grammar> Walk for WithStatement<T> {
     }
 }
 
-impl Walk for WithListElement {
+impl Walk for WithListElementCore {
     fn walk(&self, w: &mut Walker) {
         let cte = super::text(&self.name);
         w.current().ctes.push(cte);
@@ -24,7 +24,7 @@ impl Walk for WithListElement {
 
 // The CTEs are tables of every query under the `WITH`; the statement around its branches, whose
 // `ORDER BY` and row limit see the first branch's names.
-impl Walk for QueryExpression {
+impl Walk for QueryExpressionCore {
     fn walk(&self, w: &mut Walker) {
         w.push_frame();
         if let Some((with, _)) = &self.with_clause {
@@ -40,28 +40,28 @@ impl Walk for QueryExpression {
     }
 }
 
-impl Walk for QueryExpressionBody {
+impl Walk for QueryExpressionBodyCore {
     fn walk(&self, w: &mut Walker) {
         self.0.walk(w)
     }
 }
 
-impl Walk for QueryTerm {
+impl Walk for QueryTermCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            QueryTerm::Query(query) => query.walk(w),
-            QueryTerm::QuerySpecification(query) => query.walk(w),
+            QueryTermCore::Query(query) => query.walk(w),
+            QueryTermCore::QuerySpecification(query) => query.walk(w),
         }
     }
 }
 
-impl Walk for QuerySpecification {
+impl Walk for QuerySpecificationCore {
     // In the order SQL evaluates the clauses, so that each name is bound before it is used.
     fn walk(&self, w: &mut Walker) {
         w.push_frame();
         let (clauses, tail): (_, &dyn Walk) = match &self.top_or_limit {
-            TopOrLimit::Top { clauses, order, .. } => (clauses, order),
-            TopOrLimit::Limit { clauses, limit } => (clauses, limit),
+            TopOrLimitCore::Top { clauses, order, .. } => (clauses, order),
+            TopOrLimitCore::Limit { clauses, limit } => (clauses, limit),
         };
         clauses.from.walk(w);
         clauses.where_clause.walk(w);
@@ -78,18 +78,20 @@ impl Walk for QuerySpecification {
     }
 }
 
-impl Walk for SelectOption {
+impl Walk for SelectOptionCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            SelectOption::RowLimit(_, value) | SelectOption::RowOffset(_, value) => value.walk(w),
+            SelectOptionCore::RowLimit(_, value) | SelectOptionCore::RowOffset(_, value) => {
+                value.walk(w)
+            }
             _ => {}
         }
     }
 }
 
-impl Walk for SelectItem {
+impl Walk for SelectItemCore {
     fn walk(&self, w: &mut Walker) {
-        if let SelectItem::Expr { expr, alias } = self {
+        if let SelectItemCore::Expr { expr, alias } = self {
             expr.walk(w);
             if let Some(alias) = alias {
                 w.alias(&alias.name)
@@ -98,26 +100,26 @@ impl Walk for SelectItem {
     }
 }
 
-impl Walk for FromClause {
+impl Walk for FromClauseCore {
     fn walk(&self, w: &mut Walker) {
         self.tables.walk(w)
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for TableReferenceList<B> {
+impl<B: tygr::Grammar + Default> Walk for TableReferenceListCore<B> {
     fn walk(&self, w: &mut Walker) {
         self.first.walk(w)
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for TableReference<B> {
+impl<B: tygr::Grammar + Default> Walk for TableReferenceCore<B> {
     fn walk(&self, w: &mut Walker) {
-        let TableReference::Join(table) = self;
+        let TableReferenceCore::Join(table) = self;
         table.walk(w)
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for JoinedTable<B> {
+impl<B: tygr::Grammar + Default> Walk for JoinedTableCore<B> {
     fn walk(&self, w: &mut Walker) {
         self.primary.walk(w);
         for (_, join) in &self.joins {
@@ -126,13 +128,13 @@ impl<B: tygr::Grammar + Default> Walk for JoinedTable<B> {
     }
 }
 
-impl Walk for Join {
+impl Walk for JoinCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            Join::Cross { table, .. } | Join::Natural { table, .. } => table.walk(w),
-            Join::Qualified { table, spec, .. } => {
+            JoinCore::Cross { table, .. } | JoinCore::Natural { table, .. } => table.walk(w),
+            JoinCore::Qualified { table, spec, .. } => {
                 table.walk(w);
-                if let (_, JoinSpecification::On { condition, .. }) = spec {
+                if let (_, JoinSpecificationCore::On { condition, .. }) = spec {
                     condition.walk(w)
                 }
             }
@@ -140,19 +142,19 @@ impl Walk for Join {
     }
 }
 
-impl<B: tygr::Grammar + Default> Walk for TablePrimary<B> {
+impl<B: tygr::Grammar + Default> Walk for TablePrimaryCore<B> {
     fn walk(&self, w: &mut Walker) {
         match self {
-            TablePrimary::Plain(_, table) => table.walk(w),
-            TablePrimary::Paren(_, table) => table.walk(w),
+            TablePrimaryCore::Plain(_, table) => table.walk(w),
+            TablePrimaryCore::Paren(_, table) => table.walk(w),
         }
     }
 }
 
-impl Walk for NamedTable {
+impl Walk for NamedTableCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            NamedTable::TableValuedFunction(function, alias) => {
+            NamedTableCore::TableValuedFunction(function, alias) => {
                 let args = (function.args.wrapped.as_ref()).map_or(0, |(args, _)| args.items.len());
                 w.call(&function.table.0, args, SqlProcedureUse::Table);
                 w.table(None, alias.as_ref());
@@ -160,52 +162,52 @@ impl Walk for NamedTable {
                     args.walk(w)
                 }
             }
-            NamedTable::Lateral(_, _, query, alias) => {
+            NamedTableCore::Lateral(_, _, query, alias) => {
                 w.table(None, alias.as_ref());
                 query.walk(w)
             }
-            NamedTable::JSONTable(_, alias) => w.table(None, alias.as_ref()),
-            NamedTable::Table(name, alias) => w.table(Some(name_of(&name.0)), alias.as_ref()),
+            NamedTableCore::JSONTable(_, alias) => w.table(None, alias.as_ref()),
+            NamedTableCore::Table(name, alias) => w.table(Some(name_of(&name.0)), alias.as_ref()),
         }
     }
 }
 
-impl Walk for ParenthesizedTable {
+impl Walk for ParenthesizedTableCore {
     fn walk(&self, w: &mut Walker) {
         match self {
             // The query first: a derived table is not in its own scope.
-            ParenthesizedTable::Query(query, alias) => {
+            ParenthesizedTableCore::Query(query, alias) => {
                 query.walk(w);
                 w.table(None, alias.as_ref())
             }
-            ParenthesizedTable::JoinedTable(joined) => joined.walk(w),
+            ParenthesizedTableCore::JoinedTable(joined) => joined.walk(w),
         }
     }
 }
 
-impl Walk for TopOrder {
+impl Walk for TopOrderCore {
     fn walk(&self, w: &mut Walker) {
-        let TopOrder::By(_, order) = self;
+        let TopOrderCore::By(_, order) = self;
         order.walk(w)
     }
 }
 
-impl Walk for RowLimit {
+impl Walk for RowLimitCore {
     fn walk(&self, w: &mut Walker) {
-        let RowLimit::OffsetFetch { offset, fetch } = self;
+        let RowLimitCore::OffsetFetch { offset, fetch } = self;
         offset.walk(w);
         fetch.walk(w)
     }
 }
 
-impl Walk for FetchFirstClause {
+impl Walk for FetchFirstClauseCore {
     fn walk(&self, w: &mut Walker) {
         self.count.walk(w)
     }
 }
 
 // The query a statement reads, whose `ORDER BY` sees the first branch's names.
-impl Walk for SourceQuery {
+impl Walk for SourceQueryCore {
     fn walk(&self, w: &mut Walker) {
         w.push_frame();
         w.current().branches = true;
@@ -215,16 +217,16 @@ impl Walk for SourceQuery {
     }
 }
 
-impl Walk for Count {
+impl Walk for CountCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            Count::HostVariable(host_var) => host_var.walk(w),
-            Count::Literal(_) | Count::Marker(_) => {}
+            CountCore::HostVariable(host_var) => host_var.walk(w),
+            CountCore::Literal(_) | CountCore::Marker(_) => {}
         }
     }
 }
 
-impl Walk for ResultOffsetClause {
+impl Walk for ResultOffsetClauseCore {
     fn walk(&self, w: &mut Walker) {
         self.count.walk(w)
     }

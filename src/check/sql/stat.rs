@@ -1,41 +1,41 @@
 use either::Either;
 use tygr::{Grammar, Print};
-use tygr_objectscript::sql::core::*;
+use tygr_objectscript::sql::*;
 
 use super::{SqlProcedureUse, Walk, Walker, name_of};
 
-impl Walk for Statement {
+impl Walk for StatementCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            Statement::SelectStatement(statement) => statement.walk(w),
-            Statement::Insert(statement) => statement.walk(w),
-            Statement::Update(statement) => statement.walk(w),
-            Statement::Delete(statement) => statement.walk(w),
-            Statement::ThroughStatement(thr) => w.unchecked(&thr.remote_statement.1),
-            Statement::DDL(ddl) => w.unchecked(ddl),
-            Statement::Declare(decl) => decl.walk(w),
-            Statement::CursorStatement(ofc) => ofc.walk(w),
-            Statement::TransactionStatement(tp) => tp.walk(w),
-            Statement::Call(call) => call.walk(w),
-            Statement::ExplainStatement(explain) => explain.walk(w),
-            Statement::Truncate(truncate) => {
+            StatementCore::SelectStatement(statement) => statement.walk(w),
+            StatementCore::Insert(statement) => statement.walk(w),
+            StatementCore::Update(statement) => statement.walk(w),
+            StatementCore::Delete(statement) => statement.walk(w),
+            StatementCore::ThroughStatement(thr) => w.unchecked(&thr.remote_statement.1),
+            StatementCore::DDL(ddl) => w.unchecked(ddl),
+            StatementCore::Declare(decl) => decl.walk(w),
+            StatementCore::CursorStatement(ofc) => ofc.walk(w),
+            StatementCore::TransactionStatement(tp) => tp.walk(w),
+            StatementCore::Call(call) => call.walk(w),
+            StatementCore::ExplainStatement(explain) => explain.walk(w),
+            StatementCore::Truncate(truncate) => {
                 w.each_once(truncate.options.iter().map(|(_, option)| option))
             }
-            Statement::SetOption(_)
-            | Statement::GrantStatement(_)
-            | Statement::RevokeStatement(_)
-            | Statement::SetMlConfigurationStatement(_)
-            | Statement::CheckPrivilegeStatement(_)
-            | Statement::Savepoint(_)
-            | Statement::Lock(_)
-            | Statement::Unlock(_) => {}
+            StatementCore::SetOption(_)
+            | StatementCore::GrantStatement(_)
+            | StatementCore::RevokeStatement(_)
+            | StatementCore::SetMlConfigurationStatement(_)
+            | StatementCore::CheckPrivilegeStatement(_)
+            | StatementCore::Savepoint(_)
+            | StatementCore::Lock(_)
+            | StatementCore::Unlock(_) => {}
         }
     }
 }
 
 // The target table is the frame of the column list, the values, the `SET` and the `WHERE`: IRIS
 // resolves a name in a VALUES list against it as in a SET (measured on 2026.2).
-impl Walk for InsertStatement {
+impl Walk for InsertStatementCore {
     fn walk(&self, w: &mut Walker) {
         w.push_frame();
         self.target.1.walk(w);
@@ -44,11 +44,11 @@ impl Walk for InsertStatement {
     }
 }
 
-impl Walk for UpdateStatement {
+impl Walk for UpdateStatementCore {
     fn walk(&self, w: &mut Walker) {
         w.push_frame();
         match &self.body {
-            UpdateStatementBody::Update {
+            UpdateStatementBodyCore::Update {
                 target,
                 assignment,
                 from,
@@ -60,7 +60,7 @@ impl Walk for UpdateStatement {
                 where_clause.walk(w);
                 assignment.1.walk(w)
             }
-            UpdateStatementBody::UpdateStats { table, .. } => {
+            UpdateStatementBodyCore::UpdateStats { table, .. } => {
                 w.table(Some(name_of(&table.0)), None)
             }
         }
@@ -68,7 +68,7 @@ impl Walk for UpdateStatement {
     }
 }
 
-impl Walk for DeleteStatement {
+impl Walk for DeleteStatementCore {
     fn walk(&self, w: &mut Walker) {
         w.push_frame();
         self.target.1.walk(w);
@@ -78,12 +78,12 @@ impl Walk for DeleteStatement {
     }
 }
 
-impl Walk for TargetTable {
+impl Walk for TargetTableCore {
     fn walk(&self, w: &mut Walker) {
         let alias = self.alias.as_ref();
         match &self.target {
-            TableOrSubquery::Table(name) => w.table(Some(name_of(&name.0)), alias),
-            TableOrSubquery::Subquery(query) => {
+            TableOrSubqueryCore::Table(name) => w.table(Some(name_of(&name.0)), alias),
+            TableOrSubqueryCore::Subquery(query) => {
                 w.table(None, alias);
                 query.walk(w)
             }
@@ -91,69 +91,69 @@ impl Walk for TargetTable {
     }
 }
 
-impl Walk for InsertColumnsAndSource {
+impl Walk for InsertColumnsAndSourceCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            InsertColumnsAndSource::ColumnList(list) => list.walk(w),
-            InsertColumnsAndSource::Query { columns, query } => {
+            InsertColumnsAndSourceCore::ColumnList(list) => list.walk(w),
+            InsertColumnsAndSourceCore::Query { columns, query } => {
                 w.columns(columns);
                 w.outside(&query.1)
             }
-            InsertColumnsAndSource::DefaultValues { columns, .. } => w.columns(columns),
+            InsertColumnsAndSourceCore::DefaultValues { columns, .. } => w.columns(columns),
         }
     }
 }
 
-impl Walk for ColumnList {
+impl Walk for ColumnListCore {
     fn walk(&self, w: &mut Walker) {
-        let ColumnList::Columns { columns, values } = self;
+        let ColumnListCore::Columns { columns, values } = self;
         w.columns(columns);
         values.1.walk(w)
     }
 }
 
-impl Walk for SetClause {
+impl Walk for SetClauseCore {
     fn walk(&self, w: &mut Walker) {
         w.column(&self.column);
         self.value.walk(w)
     }
 }
 
-impl Walk for ValuesClause {
+impl Walk for ValuesClauseCore {
     fn walk(&self, w: &mut Walker) {
         self.spec.walk(w)
     }
 }
 
-impl Walk for WhereCondition {
+impl Walk for WhereConditionCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            WhereCondition::BooleanValueExpression(condition) => condition.walk(w),
-            WhereCondition::CurrentOf { condition, .. } => condition.walk(w),
+            WhereConditionCore::BooleanValueExpression(condition) => condition.walk(w),
+            WhereConditionCore::CurrentOf { condition, .. } => condition.walk(w),
         }
     }
 }
 
-impl Walk for DeclareCursor {
+impl Walk for DeclareCursorCore {
     fn walk(&self, w: &mut Walker) {
         w.hosts.declares = Some(self.cursor_name.1.print());
         match &self.statement {
-            DeclaredStatement::ExplainStatement(statement) => statement.walk(w),
-            DeclaredStatement::SelectStatement(statement) => statement.walk(w),
+            DeclaredStatementCore::ExplainStatement(statement) => statement.walk(w),
+            DeclaredStatementCore::SelectStatement(statement) => statement.walk(w),
         }
     }
 }
 
-impl Walk for CursorStatement {
+impl Walk for CursorStatementCore {
     fn walk(&self, w: &mut Walker) {
-        if let CursorStatement::Fetch { cursor, into, .. } = self {
+        if let CursorStatementCore::Fetch { cursor, into, .. } = self {
             w.hosts.fetches = Some(cursor.print());
             into.walk(w)
         }
     }
 }
 
-impl Walk for CallStatement {
+impl Walk for CallStatementCore {
     fn walk(&self, w: &mut Walker) {
         let args = self
             .args
@@ -178,10 +178,10 @@ impl Walk for CallStatement {
     }
 }
 
-impl Walk for ExplainStatement {
+impl Walk for ExplainStatementCore {
     fn walk(&self, w: &mut Walker) {
         for (_, option) in &self.options {
-            if let ExplainOption::Into(_, _, params) = option {
+            if let ExplainOptionCore::Into(_, _, params) = option {
                 for param in &params.items {
                     w.written(param)
                 }
@@ -191,48 +191,54 @@ impl Walk for ExplainStatement {
     }
 }
 
-impl Walk for TransactionStatement {
+impl Walk for TransactionStatementCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            TransactionStatement::StartTransaction(StartTransactionStatement { modes, .. })
-            | TransactionStatement::SetTransaction(SetTransactionStatement { modes, .. }) => {
+            TransactionStatementCore::StartTransaction(StartTransactionStatementCore {
+                modes,
+                ..
+            })
+            | TransactionStatementCore::SetTransaction(SetTransactionStatementCore {
+                modes, ..
+            }) => {
                 if let Some((_, modes)) = modes {
                     modes.walk(w)
                 }
             }
-            TransactionStatement::Rollback(_) | TransactionStatement::TransactionOption(_) => {}
+            TransactionStatementCore::Rollback(_)
+            | TransactionStatementCore::TransactionOption(_) => {}
         }
     }
 }
 
-impl Walk for TransactionMode {
+impl Walk for TransactionModeCore {
     fn walk(&self, w: &mut Walker) {
-        if let TransactionMode::DiagnosticsSize { size, .. } = self {
+        if let TransactionModeCore::DiagnosticsSize { size, .. } = self {
             size.walk(w)
         }
     }
 }
 
-impl Walk for DDL {
+impl Walk for DDLCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            DDL::Create { what, .. } => what.walk(w),
-            DDL::Collect {
+            DDLCore::Create { what, .. } => what.walk(w),
+            DDLCore::Collect {
                 sample: Some((_, share)),
                 ..
             } => w.sample_percent(share),
-            DDL::TuneTable { options, .. } => {
+            DDLCore::TuneTable { options, .. } => {
                 for (_, option) in options {
-                    if let TuneOption::SamplePercent(_, (_, share)) = option {
+                    if let TuneOptionCore::SamplePercent(_, (_, share)) = option {
                         w.sample_percent(share)
                     }
                 }
             }
-            DDL::Alter {
-                what: Altered::View(definition),
+            DDLCore::Alter {
+                what: AlteredCore::View(definition),
                 ..
             } => definition.walk(w),
-            DDL::CancelQuery {
+            DDLCore::CancelQuery {
                 id,
                 cancel_scope,
                 timeout,
@@ -246,12 +252,12 @@ impl Walk for DDL {
                     timeout.walk(w)
                 }
             }
-            DDL::TrainModel {
+            DDLCore::TrainModel {
                 with_clause,
                 source,
                 ..
             }
-            | DDL::ValidateModel {
+            | DDLCore::ValidateModel {
                 with_clause,
                 source,
                 ..
@@ -263,10 +269,10 @@ impl Walk for DDL {
                     source.walk(w)
                 }
             }
-            DDL::Load {
+            DDLCore::Load {
                 spec:
-                    LoadSpecification::Data {
-                        hints: Some(LoadHints::Set(hints)),
+                    LoadSpecificationCore::Data {
+                        hints: Some(LoadHintsCore::Set(hints)),
                         ..
                     },
                 ..
@@ -276,15 +282,15 @@ impl Walk for DDL {
     }
 }
 
-impl Walk for Created {
+impl Walk for CreatedCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            Created::View { definition, .. } => definition.walk(w),
-            Created::Index {
+            CreatedCore::View { definition, .. } => definition.walk(w),
+            CreatedCore::Index {
                 with_clause: Some((_, with)),
                 ..
             } => w.index_options(with),
-            Created::TableAs {
+            CreatedCore::TableAs {
                 with_clause, query, ..
             } => {
                 if let Some((with, _)) = with_clause {
@@ -292,25 +298,25 @@ impl Walk for Created {
                 }
                 query.walk(w)
             }
-            Created::Trigger { when, body, .. } => {
+            CreatedCore::Trigger { when, body, .. } => {
                 if let Some((.., when)) = when {
                     when.walk(w)
                 }
                 body.1.walk(w)
             }
-            Created::Model {
+            CreatedCore::Model {
                 source: Some((_, source)),
                 ..
             } => source.walk(w),
-            Created::Method(routine) => routine.spec.1.walk(w),
-            Created::Query(routine) => routine.spec.1.walk(w),
-            Created::Routine(routine) => routine.spec.1.walk(w),
+            CreatedCore::Method(routine) => routine.spec.1.walk(w),
+            CreatedCore::Query(routine) => routine.spec.1.walk(w),
+            CreatedCore::Routine(routine) => routine.spec.1.walk(w),
             _ => {}
         }
     }
 }
 
-impl Walk for ViewDefinition {
+impl Walk for ViewDefinitionCore {
     fn walk(&self, w: &mut Walker) {
         if let Some((with, _)) = &self.with_clause {
             with.walk(w)
@@ -319,40 +325,40 @@ impl Walk for ViewDefinition {
     }
 }
 
-impl Walk for TriggerBody {
+impl Walk for TriggerBodyCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            TriggerBody::Code(body) => body.walk(w),
-            TriggerBody::Statement { statement, .. } => statement.walk(w),
+            TriggerBodyCore::Code(body) => body.walk(w),
+            TriggerBodyCore::Statement { statement, .. } => statement.walk(w),
         }
     }
 }
 
-impl Walk for CodeBody {
+impl Walk for CodeBodyCore {
     fn walk(&self, w: &mut Walker) {
-        if let CodeBody::Sql(body) = self {
+        if let CodeBodyCore::Sql(body) = self {
             body.walk(w)
         }
     }
 }
 
-impl Walk for MethodBody {
+impl Walk for MethodBodyCore {
     fn walk(&self, w: &mut Walker) {
-        if let MethodBody::Sql(body) = self {
+        if let MethodBodyCore::Sql(body) = self {
             body.walk(w)
         }
     }
 }
 
-impl Walk for QueryBody {
+impl Walk for QueryBodyCore {
     fn walk(&self, w: &mut Walker) {
-        if let QueryBody::Sql(body) = self {
+        if let QueryBodyCore::Sql(body) = self {
             body.walk(w)
         }
     }
 }
 
-impl Walk for SqlBody {
+impl Walk for SqlBodyCore {
     fn walk(&self, w: &mut Walker) {
         for (_, statement, _, _) in self.body.wrapped.iter() {
             match statement {
@@ -363,32 +369,32 @@ impl Walk for SqlBody {
     }
 }
 
-impl Walk for ReturnValue {
+impl Walk for ReturnValueCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            ReturnValue::Paren(value) => value.walk(w),
-            ReturnValue::HostVariable(host_var) => host_var.walk(w),
-            ReturnValue::Literal(..) | ReturnValue::Marker(_) => {}
+            ReturnValueCore::Paren(value) => value.walk(w),
+            ReturnValueCore::HostVariable(host_var) => host_var.walk(w),
+            ReturnValueCore::Literal(..) | ReturnValueCore::Marker(_) => {}
         }
     }
 }
 
-impl<Body: Walk + Grammar> Walk for CodeSpecification<Body> {
+impl<Body: Walk + Grammar> Walk for CodeSpecificationCore<Body> {
     fn walk(&self, w: &mut Walker) {
         self.params.walk(w);
         self.body.1.walk(w)
     }
 }
 
-impl Walk for ParameterDeclaration {
+impl Walk for ParameterDeclarationCore {
     fn walk(&self, _: &mut Walker) {}
 }
 
-impl Walk for ModelSource {
+impl Walk for ModelSourceCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            ModelSource::Subquery { query, .. } => query.walk(w),
-            ModelSource::Inline {
+            ModelSourceCore::Subquery { query, .. } => query.walk(w),
+            ModelSourceCore::Inline {
                 from,
                 where_clause,
                 group,
@@ -413,9 +419,9 @@ impl Walk for ModelSource {
     }
 }
 
-impl Walk for TrainWith {
+impl Walk for TrainWithCore {
     fn walk(&self, w: &mut Walker) {
-        if let TrainWith::Assignment(assignment) = self {
+        if let TrainWithCore::Assignment(assignment) = self {
             for (_, _, value) in &assignment.items {
                 value.walk(w)
             }
@@ -423,9 +429,9 @@ impl Walk for TrainWith {
     }
 }
 
-impl Walk for WithExpression {
+impl Walk for WithExpressionCore {
     fn walk(&self, w: &mut Walker) {
-        if let WithExpression::ValueExpression(expression) = self {
+        if let WithExpressionCore::ValueExpression(expression) = self {
             expression.walk(w)
         }
     }

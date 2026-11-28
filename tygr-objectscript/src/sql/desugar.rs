@@ -7,7 +7,7 @@ use std::cell::Cell;
 use either::Either;
 use tygr::{Grammar, Hidden, IntoInner, NotFollowedBy, Prefix, Ranged, Raw, Suffix, Vec1, Wrap};
 
-use super::{core, full, sugar, *};
+use super::{full, sugar, *};
 use crate::convert::VecSep;
 use crate::cos::{MacroArgUnit, OSText};
 
@@ -246,26 +246,26 @@ pub(super) fn parenthesized<T>(wrapped: T) -> Parenthesized<T> {
     Wrap::new(Default::default(), wrapped, Default::default())
 }
 
-pub(super) fn list(args: Vec<core::ValueExpression>) -> core::ArgsN {
+pub(super) fn list(args: Vec<ValueExpressionCore>) -> ArgsNCore {
     let items = (!args.is_empty()).then(|| commas(args));
     (Default::default(), parenthesized(items))
 }
 
 /// A term as the expression standing for the node being rewritten.
 pub(super) fn term<B: Grammar + Default>(
-    term: core::ValueExpressionPrimary,
-) -> core::ValueExpression<B> {
-    core::ValueExpression::one(synthesized(term))
+    term: ValueExpressionPrimaryCore,
+) -> ValueExpressionCore<B> {
+    ValueExpressionCore::one(synthesized(term))
 }
 
-pub(super) fn string<B: Grammar + Default>(text: &str) -> core::ValueExpression<B> {
+pub(super) fn string<B: Grammar + Default>(text: &str) -> ValueExpressionCore<B> {
     let literal = StringLiteral(Raw::new(format!("'{text}'")));
-    term(core::ValueExpressionPrimary::Literal(Literal::String(
+    term(ValueExpressionPrimaryCore::Literal(Literal::String(
         literal,
     )))
 }
 
-pub(super) fn call(name: &str, args: Vec<core::ValueExpression>) -> core::ValueExpressionPrimary {
+pub(super) fn call(name: &str, args: Vec<ValueExpressionCore>) -> ValueExpressionPrimaryCore {
     let (dollar, name) = match name.strip_prefix('$') {
         Some(name) => (Some(Default::default()), name),
         None => (None, name),
@@ -274,8 +274,8 @@ pub(super) fn call(name: &str, args: Vec<core::ValueExpression>) -> core::ValueE
         head: Ident::simple(name),
         rest: Vec::new(),
     };
-    core::ValueExpressionPrimary::Call(core::Call {
-        name: core::FunctionName {
+    ValueExpressionPrimaryCore::Call(CallCore {
+        name: FunctionNameCore {
             dollar,
             name: synthesized(name),
         },
@@ -285,24 +285,24 @@ pub(super) fn call(name: &str, args: Vec<core::ValueExpression>) -> core::ValueE
 
 /// The arguments a function's argument list gives the call, in order.
 pub(super) trait Arg {
-    fn args(self, out: &mut Vec<core::ValueExpression>);
+    fn args(self, out: &mut Vec<ValueExpressionCore>);
 }
 
-pub(super) fn args(shape: impl Arg) -> Vec<core::ValueExpression> {
+pub(super) fn args(shape: impl Arg) -> Vec<ValueExpressionCore> {
     let mut out = Vec::new();
     shape.args(&mut out);
     out
 }
 
 impl Arg for full::ValueExpression {
-    fn args(self, out: &mut Vec<core::ValueExpression>) {
+    fn args(self, out: &mut Vec<ValueExpressionCore>) {
         out.push(self.desugar())
     }
 }
 
 impl Arg for full::Operand {
-    fn args(self, out: &mut Vec<core::ValueExpression>) {
-        out.push(core::ValueExpression {
+    fn args(self, out: &mut Vec<ValueExpressionCore>) {
+        out.push(ValueExpressionCore {
             first: self.desugar(),
             rest: Vec::new(),
         })
@@ -310,17 +310,17 @@ impl Arg for full::Operand {
 }
 
 impl Arg for VecSep<full::ValueExpression, ArgSep> {
-    fn args(self, out: &mut Vec<core::ValueExpression>) {
+    fn args(self, out: &mut Vec<ValueExpressionCore>) {
         out.extend(self.items.into_iter().map(Desugar::desugar))
     }
 }
 
 impl Arg for () {
-    fn args(self, _: &mut Vec<core::ValueExpression>) {}
+    fn args(self, _: &mut Vec<ValueExpressionCore>) {}
 }
 
 impl<T: Arg> Arg for Option<T> {
-    fn args(self, out: &mut Vec<core::ValueExpression>) {
+    fn args(self, out: &mut Vec<ValueExpressionCore>) {
         if let Some(arg) = self {
             arg.args(out)
         }
@@ -328,26 +328,26 @@ impl<T: Arg> Arg for Option<T> {
 }
 
 impl<K, T: Arg> Arg for (K, T) {
-    fn args(self, out: &mut Vec<core::ValueExpression>) {
+    fn args(self, out: &mut Vec<ValueExpressionCore>) {
         self.1.args(out)
     }
 }
 
 impl<K, T: Arg, U: Arg> Arg for (K, T, U) {
-    fn args(self, out: &mut Vec<core::ValueExpression>) {
+    fn args(self, out: &mut Vec<ValueExpressionCore>) {
         self.1.args(out);
         self.2.args(out)
     }
 }
 
 impl<T: Arg> Arg for Box<T> {
-    fn args(self, out: &mut Vec<core::ValueExpression>) {
+    fn args(self, out: &mut Vec<ValueExpressionCore>) {
         (*self).args(out)
     }
 }
 
 impl<T: Arg> Arg for Parenthesized<T> {
-    fn args(self, out: &mut Vec<core::ValueExpression>) {
+    fn args(self, out: &mut Vec<ValueExpressionCore>) {
         self.wrapped.args(out)
     }
 }
@@ -356,7 +356,7 @@ impl<T: Arg> Arg for Parenthesized<T> {
 macro_rules! shapes {
     ($($Shape:ident<$($T:ident),*> { $($field:ident)* })*) => {$(
         impl<$($T: Arg + Grammar),*> Arg for full::$Shape<$($T),*> {
-            fn args(self, out: &mut Vec<core::ValueExpression>) {
+            fn args(self, out: &mut Vec<ValueExpressionCore>) {
                 $(self.$field.args(out);)*
             }
         }
@@ -373,14 +373,14 @@ shapes! {
 
 /// `POSITION(a IN b)` has the arguments of `CHARINDEX(a, b)`.
 impl Arg for sugar::PositionArgs {
-    fn args(self, out: &mut Vec<core::ValueExpression>) {
+    fn args(self, out: &mut Vec<ValueExpressionCore>) {
         self.needle.args(out);
         self.haystack.args(out)
     }
 }
 
 impl Arg for sugar::SubstringFrom {
-    fn args(self, out: &mut Vec<core::ValueExpression>) {
+    fn args(self, out: &mut Vec<ValueExpressionCore>) {
         self.expr.args(out);
         self.from.args(out);
         self.length.args(out)
@@ -388,7 +388,7 @@ impl Arg for sugar::SubstringFrom {
 }
 
 impl<L: Arg, R: Arg> Arg for Either<L, R> {
-    fn args(self, out: &mut Vec<core::ValueExpression>) {
+    fn args(self, out: &mut Vec<ValueExpressionCore>) {
         match self {
             Either::Left(left) => left.args(out),
             Either::Right(right) => right.args(out),

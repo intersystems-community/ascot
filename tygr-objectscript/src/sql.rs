@@ -782,7 +782,7 @@ pub mod leveled {
         };
     }
 
-    fn odbc_function(function: ODBCFunction) -> core::ValueExpressionPrimary {
+    fn odbc_function(function: ODBCFunction) -> ValueExpressionPrimaryCore {
         calls!(ODBCFunction: function;
             Abs Acos Asin Atan2 Atan Ceiling Cos Cot Exp Floor Log Log10 Mod Power Sin Sqrt Tan Ascii Char
             Concat DayName DayOfMonth DayOfWeek DayOfYear Degrees Hour LCase Left Length LTrim Minute Month
@@ -790,65 +790,60 @@ pub mod leveled {
             Year;
             Pi CurDate CurTime Database Now;
             ODBCFunction::TimestampAdd(kw, a) => {
-                core::ValueExpressionPrimary::Builtin(Box::new(core::Builtin::TimestampAdd(kw.desugar(), a.desugar())))
+                ValueExpressionPrimaryCore::Builtin(Box::new(BuiltinCore::TimestampAdd(kw.desugar(), a.desugar())))
             }
             ODBCFunction::TimestampDiff(kw, a) => {
-                core::ValueExpressionPrimary::Builtin(Box::new(core::Builtin::TimestampDiff(kw.desugar(), a.desugar())))
+                ValueExpressionPrimaryCore::Builtin(Box::new(BuiltinCore::TimestampDiff(kw.desugar(), a.desugar())))
             }
         )
     }
 
-    fn cast(value: ODBCDateTimeLiteral) -> core::ValueExpressionPrimary {
+    fn cast(value: ODBCDateTimeLiteral) -> ValueExpressionPrimaryCore {
         let cast_type = match value.dts_type {
-            ODBCDateTimeType::Date(_) => core::CastTarget::Date(Default::default()),
-            ODBCDateTimeType::Time(_) => core::CastTarget::Time(Default::default()),
-            ODBCDateTimeType::Timestamp(_) => core::CastTarget::Timestamp(Default::default()),
+            ODBCDateTimeType::Date(_) => CastTargetCore::Date(Default::default()),
+            ODBCDateTimeType::Time(_) => CastTargetCore::Time(Default::default()),
+            ODBCDateTimeType::Timestamp(_) => CastTargetCore::Timestamp(Default::default()),
         };
-        let expr = core::ValueExpression::one(match value.val_spec {
-            ODBCDateTimeValue::Literal(literal) => {
-                literal.map(core::ValueExpressionPrimary::Literal)
-            }
+        let expr = ValueExpressionCore::one(match value.val_spec {
+            ODBCDateTimeValue::Literal(literal) => literal.map(ValueExpressionPrimaryCore::Literal),
             ODBCDateTimeValue::HostVariable(host_var) => {
-                host_var.map(core::ValueExpressionPrimary::HostVariable)
+                host_var.map(ValueExpressionPrimaryCore::HostVariable)
             }
         });
-        let cast = core::CastArgs {
+        let cast = CastArgsCore {
             expr,
             as_kw: Default::default(),
             cast_type,
         };
-        core::ValueExpressionPrimary::Builtin(Box::new(core::Builtin::Cast(
+        ValueExpressionPrimaryCore::Builtin(Box::new(BuiltinCore::Cast(
             Default::default(),
             (Default::default(), parenthesized(Box::new(cast))),
         )))
     }
 
-    fn odbc_escape(escape: Box<ODBCEscape>) -> core::ValueExpressionPrimary {
+    fn odbc_escape(escape: Box<ODBCEscape>) -> ValueExpressionPrimaryCore {
         match escape.wrapped {
             ODBCEscapeContent::DateTime(value) => cast(value),
             ODBCEscapeContent::Function(function) => odbc_function(function.prefixed),
         }
     }
 
-    fn percent_call(
-        op: PercentOperator,
-        term: Box<Operand<Space1>>,
-    ) -> core::ValueExpressionPrimary {
+    fn percent_call(op: PercentOperator, term: Box<Operand<Space1>>) -> ValueExpressionPrimaryCore {
         let arg = match *term {
             Operand::Paren(_, parens) => (*parens.wrapped).desugar(),
-            Operand::Plain(_, term) => core::ValueExpression::one(term.desugar()),
+            Operand::Plain(_, term) => ValueExpressionCore::one(term.desugar()),
         };
         call(&op.print(), vec![arg])
     }
 
-    fn position(_: Kw!("POSITION"), args: Args<Box<PositionArgs>>) -> core::ValueExpressionPrimary {
+    fn position(_: Kw!("POSITION"), args: Args<Box<PositionArgs>>) -> ValueExpressionPrimaryCore {
         call("CHARINDEX", desugar::args(args))
     }
 
     fn substring_from(
         kw: Kw!("SUBSTRING"),
         args: Args<Box<SubstringFrom>>,
-    ) -> core::ValueExpressionPrimary {
+    ) -> ValueExpressionPrimaryCore {
         call(&kw.print(), desugar::args(args))
     }
 
@@ -1122,7 +1117,7 @@ pub mod leveled {
         spec: TrimSpecification,
         _: Option<(Space1, Kw!("FROM"))>,
         expr: ValueExpression<Space1>,
-    ) -> core::TrimArgs {
+    ) -> TrimArgsCore {
         trim(spec.desugar(), string(" "), expr.desugar())
     }
 
@@ -1131,22 +1126,22 @@ pub mod leveled {
         _: Space1,
         _: Kw!("FROM"),
         expr: ValueExpression<Space1>,
-    ) -> core::TrimArgs {
-        let both = core::TrimSpecification::Both(Default::default());
+    ) -> TrimArgsCore {
+        let both = TrimSpecificationCore::Both(Default::default());
         trim(both, chars.desugar().after(), expr.desugar())
     }
 
-    fn trim_both_space(expr: ValueExpression) -> core::TrimArgs {
-        let both = core::TrimSpecification::Both(Default::default());
+    fn trim_both_space(expr: ValueExpression) -> TrimArgsCore {
+        let both = TrimSpecificationCore::Both(Default::default());
         trim(both, string(" "), expr.desugar().after())
     }
 
     fn trim(
-        spec: core::TrimSpecification,
-        chars: core::ValueExpression<Space1>,
-        expr: core::ValueExpression<Space1>,
-    ) -> core::TrimArgs {
-        core::TrimArgs::Full(spec, chars, Default::default(), Default::default(), expr)
+        spec: TrimSpecificationCore,
+        chars: ValueExpressionCore<Space1>,
+        expr: ValueExpressionCore<Space1>,
+    ) -> TrimArgsCore {
+        TrimArgsCore::Full(spec, chars, Default::default(), Default::default(), expr)
     }
 
     #[derive(Grammar)]
@@ -1315,11 +1310,11 @@ pub mod leveled {
 
     fn unquoted_double<K: Grammar + Desugar>(
         quoted: Wrap<DoubleQuote, K, DoubleQuote>,
-    ) -> core::DoubleQuotable<K::Core>
+    ) -> DoubleQuotableCore<K::Core>
     where
         K::Core: Grammar,
     {
-        core::DoubleQuotable::Bare(quoted.wrapped.desugar())
+        DoubleQuotableCore::Bare(quoted.wrapped.desugar())
     }
 
     /// A keyword bare or in single or double quotes, as a date part (2026.2 takes `'day'` and `"day"`,
@@ -1333,11 +1328,11 @@ pub mod leveled {
         Double(Wrap<DoubleQuote, K, DoubleQuote>),
     }
 
-    fn unquoted<Q: Grammar, K: Grammar + Desugar>(quoted: Wrap<Q, K, Q>) -> core::Quotable<K::Core>
+    fn unquoted<Q: Grammar, K: Grammar + Desugar>(quoted: Wrap<Q, K, Q>) -> QuotableCore<K::Core>
     where
         K::Core: Grammar,
     {
-        core::Quotable::Bare(quoted.wrapped.desugar())
+        QuotableCore::Bare(quoted.wrapped.desugar())
     }
 
     /// `T` in parentheses to any depth: 2026.2 takes `TOP (1)`, `LIMIT ((10))`, `DATEADD((dd), 1, d)` and
@@ -1352,13 +1347,13 @@ pub mod leveled {
     fn unnested<T: Grammar + Desugar, B: Grammar + Default + Desugar>(
         _: Option<B>,
         parens: Parenthesized<Box<Nested<T>>>,
-    ) -> core::Nested<T::Core, B::Core>
+    ) -> NestedCore<T::Core, B::Core>
     where
         T::Core: Grammar,
         B::Core: Grammar + Default,
     {
-        let core::Nested::Bare(_, bare) = (*parens.wrapped).desugar();
-        core::Nested::Bare(Default::default(), bare)
+        let NestedCore::Bare(_, bare) = (*parens.wrapped).desugar();
+        NestedCore::Bare(Default::default(), bare)
     }
 
     #[derive(Grammar)]
@@ -1544,9 +1539,9 @@ pub mod leveled {
     }
 
     /// `ROWS n PRECEDING` is `ROWS BETWEEN n PRECEDING AND CURRENT ROW`, the standard's lone-bound reading.
-    fn single_bound(bound: WindowFrameBound) -> core::WindowFrameExtent {
-        let current_row = core::WindowFrameBound::CurrentRow(Default::default());
-        core::WindowFrameExtent::Between {
+    fn single_bound(bound: WindowFrameBound) -> WindowFrameExtentCore {
+        let current_row = WindowFrameBoundCore::CurrentRow(Default::default());
+        WindowFrameExtentCore::Between {
             between_kw: Default::default(),
             start: (Default::default(), bound.desugar()),
             end: (
@@ -1603,8 +1598,8 @@ pub mod leveled {
         Bang(Space, StringEq!("!"), BooleanTerm<Space>),
     }
 
-    fn bang(_: Space, _: StringEq!("!"), term: BooleanTerm<Space>) -> core::OrBooleanTerm {
-        core::OrBooleanTerm::Or(
+    fn bang(_: Space, _: StringEq!("!"), term: BooleanTerm<Space>) -> OrBooleanTermCore {
+        OrBooleanTermCore::Or(
             Default::default(),
             Default::default(),
             term.desugar().after(),
@@ -1639,8 +1634,8 @@ pub mod leveled {
         _: Space,
         _: StringEq!("&"),
         factor: BooleanFactor<Space>,
-    ) -> core::AndBooleanFactor {
-        core::AndBooleanFactor::And(
+    ) -> AndBooleanFactorCore {
+        AndBooleanFactorCore::And(
             Default::default(),
             Default::default(),
             factor.desugar().after(),
@@ -1824,24 +1819,24 @@ pub mod leveled {
         FollowedBy<Either<StringEq!("["), StringEq!("]")>>,
     )>;
 
-    fn negated<N>(not: Option<N>, plain: core::Factor) -> core::Factor {
+    fn negated<N>(not: Option<N>, plain: FactorCore) -> FactorCore {
         match not {
             Some(_) => negation(plain),
             None => plain,
         }
     }
 
-    fn negated_quantified(not: BracketNot, plain: core::Factor) -> core::Factor {
+    fn negated_quantified(not: BracketNot, plain: FactorCore) -> FactorCore {
         match (not, plain) {
             (
                 Some(_),
-                core::Factor::Quantified(noindex, lhs, sp, op, sp2, quantifier, sp3, query),
+                FactorCore::Quantified(noindex, lhs, sp, op, sp2, quantifier, sp3, query),
             ) => {
                 let quantifier = match quantifier {
-                    core::Quantifier::All(_) => core::Quantifier::Any(Default::default()),
-                    core::Quantifier::Any(_) => core::Quantifier::All(Default::default()),
+                    QuantifierCore::All(_) => QuantifierCore::Any(Default::default()),
+                    QuantifierCore::Any(_) => QuantifierCore::All(Default::default()),
                 };
-                negation(core::Factor::Quantified(
+                negation(FactorCore::Quantified(
                     noindex, lhs, sp, op, sp2, quantifier, sp3, query,
                 ))
             }
@@ -1858,12 +1853,12 @@ pub mod leveled {
         _: Kw!("IN"),
         sp: Space,
         query: Subquery,
-    ) -> core::Factor {
+    ) -> FactorCore {
         let (eq, any) = (
-            core::CompOp::Eq(Default::default()),
-            core::Quantifier::Any(Default::default()),
+            CompOpCore::Eq(Default::default()),
+            QuantifierCore::Any(Default::default()),
         );
-        let plain = core::Factor::Quantified(
+        let plain = FactorCore::Quantified(
             noindex.desugar(),
             lhs.desugar(),
             Default::default(),
@@ -1877,12 +1872,12 @@ pub mod leveled {
     }
 
     /// `NOT(…)` around a factor, standing at the negated predicate's range.
-    fn negation(factor: core::Factor) -> core::Factor {
-        let factor = core::BooleanFactor::Plain((), desugar::synthesized(factor));
-        let condition = parenthesized(Box::new(core::BooleanValueExpression::one(factor)));
-        core::Factor::Not(
+    fn negation(factor: FactorCore) -> FactorCore {
+        let factor = BooleanFactorCore::Plain((), desugar::synthesized(factor));
+        let condition = parenthesized(Box::new(BooleanValueExpressionCore::one(factor)));
+        FactorCore::Not(
             Default::default(),
-            Box::new(core::BooleanFactor::Paren(None, condition)),
+            Box::new(BooleanFactorCore::Paren(None, condition)),
         )
     }
 
@@ -1974,7 +1969,7 @@ pub mod leveled {
     }
 
     impl Desugar for QuerySpecification {
-        type Core = core::QuerySpecification;
+        type Core = QuerySpecificationCore;
         fn desugar(self) -> Self::Core {
             let QuerySpecification {
                 kw,
@@ -1983,7 +1978,7 @@ pub mod leveled {
                 quantifier,
                 top_or_limit,
             } = self;
-            let select = |top_or_limit| core::QuerySpecification {
+            let select = |top_or_limit| QuerySpecificationCore {
                 kw: kw.desugar(),
                 options: options.desugar(),
                 space: space.desugar(),
@@ -1991,7 +1986,7 @@ pub mod leveled {
                 top_or_limit,
             };
             match top_or_limit {
-                TopOrLimit::Limit { clauses, limit } => select(core::TopOrLimit::Limit {
+                TopOrLimit::Limit { clauses, limit } => select(TopOrLimitCore::Limit {
                     clauses: clauses.desugar(),
                     limit: limit.desugar(),
                 }),
@@ -2001,9 +1996,9 @@ pub mod leveled {
                     clauses,
                     order: TopOrder::Unordered,
                     ..
-                } => select(core::TopOrLimit::Limit {
+                } => select(TopOrLimitCore::Limit {
                     clauses: clauses.desugar(),
-                    limit: core::RowLimit::OffsetFetch {
+                    limit: RowLimitCore::OffsetFetch {
                         offset: None,
                         fetch: top_fetch(&top, count),
                     },
@@ -2018,43 +2013,43 @@ pub mod leveled {
                     let fetch = top_fetch(&top, count);
                     let into = fetch.as_ref().and_then(|_| clauses.into.take());
                     let (start, end) = (order.start, order.end);
-                    let order = select(core::TopOrLimit::Top {
+                    let order = select(TopOrLimitCore::Top {
                         top: top.desugar(),
-                        count: core::TopCount::All(Default::default(), Default::default()),
+                        count: TopCountCore::All(Default::default(), Default::default()),
                         space: space.desugar(),
                         clauses: clauses.desugar(),
-                        order: core::TopOrder::By(Default::default(), order.desugar()),
+                        order: TopOrderCore::By(Default::default(), order.desugar()),
                     });
                     if fetch.is_none() {
                         return order;
                     }
                     // `SELECT * [INTO …] FROM (ordered) FETCH n`
-                    core::QuerySpecification {
+                    QuerySpecificationCore {
                         kw: Default::default(),
                         options: Vec::new(),
                         space: Default::default(),
-                        quantifier: core::SetQuantifier::All(),
-                        top_or_limit: core::TopOrLimit::Limit {
-                            clauses: core::SelectClauses {
+                        quantifier: SetQuantifierCore::All(),
+                        top_or_limit: TopOrLimitCore::Limit {
+                            clauses: SelectClausesCore {
                                 select_list: VecSep::one(Ranged::new(
                                     0,
-                                    core::SelectItem::Star(Default::default()),
+                                    SelectItemCore::Star(Default::default()),
                                     0,
                                 )),
                                 into: into.desugar(),
                                 from: Some((
                                     Default::default(),
-                                    core::FromClause {
+                                    FromClauseCore {
                                         keyword: Default::default(),
                                         options: Vec::new(),
-                                        tables: core::TableReferenceList {
-                                            first: core::TableReference::Join(core::JoinedTable {
-                                                primary: core::Gapped::Paren(
+                                        tables: TableReferenceListCore {
+                                            first: TableReferenceCore::Join(JoinedTableCore {
+                                                primary: GappedCore::Paren(
                                                     Some(Default::default()),
-                                                    core::ParenthesizedTable::Query(
+                                                    ParenthesizedTableCore::Query(
                                                         parenthesized(Box::new(
-                                                            core::QueryExpressionBody(VecSep::one(
-                                                                core::QueryTerm::QuerySpecification(
+                                                            QueryExpressionBodyCore(VecSep::one(
+                                                                QueryTermCore::QuerySpecification(
                                                                     Ranged::new(start, order, end),
                                                                 ),
                                                             )),
@@ -2071,7 +2066,7 @@ pub mod leveled {
                                 group: None,
                                 having: None,
                             },
-                            limit: core::RowLimit::OffsetFetch {
+                            limit: RowLimitCore::OffsetFetch {
                                 offset: None,
                                 fetch,
                             },
@@ -2086,7 +2081,7 @@ pub mod leveled {
     fn top_fetch(
         top: &Ranged<Kw!("TOP")>,
         count: TopCount,
-    ) -> Option<(Space1, core::FetchFirstClause)> {
+    ) -> Option<(Space1, FetchFirstClauseCore)> {
         match count {
             TopCount::All(..) => None,
             TopCount::Num(count) => Some((Default::default(), fetch(top, count.desugar()))),
@@ -2224,17 +2219,17 @@ pub mod leveled {
     where
         B::Core: Grammar + Default,
     {
-        type Core = core::TableReferenceList<B::Core>;
+        type Core = TableReferenceListCore<B::Core>;
         fn desugar(self) -> Self::Core {
-            let core::TableReference::Join(mut first) = self.first.desugar();
+            let TableReferenceCore::Join(mut first) = self.first.desugar();
             for (_, entry) in self.rest {
-                let core::TableReference::Join(core::JoinedTable { primary, joins }) =
+                let TableReferenceCore::Join(JoinedTableCore { primary, joins }) =
                     entry.ranged.desugar();
-                let table = Box::new(core::JoinedTable {
+                let table = Box::new(JoinedTableCore {
                     primary: primary.after(),
                     joins: Vec::new(),
                 });
-                let cross = core::Join::Cross {
+                let cross = JoinCore::Cross {
                     cross_kw: Default::default(),
                     table,
                 };
@@ -2244,8 +2239,8 @@ pub mod leveled {
                 ));
                 first.joins.extend(joins);
             }
-            core::TableReferenceList {
-                first: core::TableReference::Join(first),
+            TableReferenceListCore {
+                first: TableReferenceCore::Join(first),
             }
         }
     }
@@ -2272,11 +2267,11 @@ pub mod leveled {
         _: OuterJoinEscapeOpen,
         table: JoinedTable<Space1>,
         _: OuterJoinEscapeClose,
-    ) -> core::TableReference<B::Core>
+    ) -> TableReferenceCore<B::Core>
     where
         B::Core: Grammar + Default,
     {
-        core::TableReference::Join(table.desugar().after())
+        TableReferenceCore::Join(table.desugar().after())
     }
 
     #[derive(Grammar)]
@@ -2465,23 +2460,20 @@ pub mod leveled {
         kw: Ranged<Kw!("LIMIT")>,
         count: LimitCount,
         offset: Option<(Space1, ResultOffsetClause)>,
-    ) -> core::RowLimit {
+    ) -> RowLimitCore {
         let fetch = match count {
             LimitCount::All(..) => None,
             LimitCount::Num(count) => Some((Default::default(), fetch(&kw, count.desugar()))),
         };
-        core::RowLimit::OffsetFetch {
+        RowLimitCore::OffsetFetch {
             offset: offset.desugar(),
             fetch,
         }
     }
 
     /// `FETCH n`, the FETCH standing at the keyword it replaces.
-    fn fetch<K>(
-        kw: &Ranged<K>,
-        count: core::Nested<core::Count, Space1>,
-    ) -> core::FetchFirstClause {
-        core::FetchFirstClause {
+    fn fetch<K>(kw: &Ranged<K>, count: NestedCore<CountCore, Space1>) -> FetchFirstClauseCore {
+        FetchFirstClauseCore {
             keyword: Ranged::new(kw.start, Default::default(), kw.end),
             count,
         }
@@ -2625,16 +2617,16 @@ pub mod leveled {
     fn set_clause_list(
         _: Kw!("SET"),
         (_, list): (Space1, VecSep<Ranged<SetClause>, ArgSep>),
-    ) -> core::ColumnList {
+    ) -> ColumnListCore {
         let (columns, values) = (list.items.into_iter())
             .map(|a| (a.ranged.column.desugar(), a.ranged.value.desugar()))
             .unzip();
-        let values = core::ValuesClause {
+        let values = ValuesClauseCore {
             values_kw: Default::default(),
             space: Default::default(),
-            spec: core::ValuesSpecification::ValueExpression(parenthesized(commas(values))),
+            spec: ValuesSpecificationCore::ValueExpression(parenthesized(commas(values))),
         };
-        core::ColumnList::Columns {
+        ColumnListCore::Columns {
             columns: Some((Default::default(), parenthesized(commas(columns)))),
             values: (Default::default(), values),
         }

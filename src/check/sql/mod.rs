@@ -11,7 +11,7 @@ use crate::bindings::{ClassInfo, MemberKind, SqlProjection};
 use crate::check::errors::{Arity, SqlProcedureUse, TypeErrorKind};
 use resolve::{Columns, Lookup, ProcInfo};
 use tygr_objectscript::cos::VecSep;
-use tygr_objectscript::sql::core::*;
+use tygr_objectscript::sql::*;
 use tygr_objectscript::sql::{
     DottedIdent, Host, HostVariable, Ident, Integer, SQLIdentNonKeyword, Space, Space1, Subscript,
     SubscriptedHost, TargetSpecification, VariableReference,
@@ -76,16 +76,16 @@ pub(crate) trait Resolver {
 }
 
 // A literal, host variable, parameter marker or macro, in parentheses or not.
-fn literal_or_host(expr: &ValueExpression) -> bool {
+fn literal_or_host(expr: &ValueExpressionCore) -> bool {
     expr.rest.is_empty()
         && match &expr.first {
-            Operand::Paren(_, inner) => literal_or_host(&inner.wrapped),
-            Operand::Plain(_, term) => matches!(
+            OperandCore::Paren(_, inner) => literal_or_host(&inner.wrapped),
+            OperandCore::Plain(_, term) => matches!(
                 term.ranged,
-                ValueExpressionPrimary::Literal(_)
-                    | ValueExpressionPrimary::HostVariable(_)
-                    | ValueExpressionPrimary::ParameterMarker(_)
-                    | ValueExpressionPrimary::Macro(..)
+                ValueExpressionPrimaryCore::Literal(_)
+                    | ValueExpressionPrimaryCore::HostVariable(_)
+                    | ValueExpressionPrimaryCore::ParameterMarker(_)
+                    | ValueExpressionPrimaryCore::Macro(..)
             ),
         }
 }
@@ -126,7 +126,7 @@ pub(crate) fn views(info: &ClassInfo) -> impl Iterator<Item = &str> {
     })
 }
 
-pub(super) fn analyze(sql: &SQL, check: Option<&dyn Resolver>) -> Hosts {
+pub(super) fn analyze(sql: &SQLCore, check: Option<&dyn Resolver>) -> Hosts {
     let mut w = Walker {
         hosts: Hosts::default(),
         frames: vec![Frame::default()],
@@ -208,7 +208,7 @@ impl Walker<'_> {
         self.frames.push(frame);
     }
 
-    fn table(&mut self, name: Option<Name>, alias: Option<&Alias>) {
+    fn table(&mut self, name: Option<Name>, alias: Option<&AliasCore>) {
         if self.unchecked {
             return;
         }
@@ -227,23 +227,23 @@ impl Walker<'_> {
         self.current().aliases.push(alias);
     }
 
-    fn columns(&mut self, columns: &Option<ColumnReferenceList>) {
+    fn columns(&mut self, columns: &Option<ColumnReferenceListCore>) {
         for column in columns.iter().flat_map(|list| list.1.wrapped.items.iter()) {
             self.column(column)
         }
     }
 
-    fn column(&mut self, column: &ColumnReference) {
+    fn column(&mut self, column: &ColumnReferenceCore) {
         let Some(check) = self.check.filter(|_| !self.unchecked) else {
             return;
         };
         let column = match column {
-            ColumnReference::Str(label, ..) => ColumnRef {
+            ColumnReferenceCore::Str(label, ..) => ColumnRef {
                 qualifier: vec![text(label)],
                 name: None,
                 range: label.range(),
             },
-            ColumnReference::Arr(dotted, _) => {
+            ColumnReferenceCore::Arr(dotted, _) => {
                 let mut qualifier: Vec<String> = dotted.parts().map(text).collect();
                 let name = qualifier.pop();
                 ColumnRef {
@@ -270,15 +270,15 @@ impl Walker<'_> {
     }
 
     // CREATE INDEX's options go in one order, each once (measured on 2026.2).
-    fn index_options(&self, with: &CreateIndexWithClause) {
+    fn index_options(&self, with: &CreateIndexWithClauseCore) {
         let mut last = None;
         for option in with.options.iter().flat_map(|(_, options)| &options.items) {
             let (rank, name) = match option.ranged {
-                IndexOption::PadIndex(_) => (0, "PAD_INDEX"),
-                IndexOption::FillFactor(..) => (1, "FILLFACTOR"),
-                IndexOption::IgnoreDupKey(_) => (2, "IGNORE_DUP_KEY"),
-                IndexOption::DropExisting(_) => (3, "DROP_EXISTING"),
-                IndexOption::StatisticsNoRecompute(_) => (4, "STATISTICS_NORECOMPUTE"),
+                IndexOptionCore::PadIndex(_) => (0, "PAD_INDEX"),
+                IndexOptionCore::FillFactor(..) => (1, "FILLFACTOR"),
+                IndexOptionCore::IgnoreDupKey(_) => (2, "IGNORE_DUP_KEY"),
+                IndexOptionCore::DropExisting(_) => (3, "DROP_EXISTING"),
+                IndexOptionCore::StatisticsNoRecompute(_) => (4, "STATISTICS_NORECOMPUTE"),
             };
             if last.is_some_and(|last| rank <= last)
                 && let Some(check) = self.check
@@ -313,7 +313,7 @@ impl Walker<'_> {
 
     // A call by name: a function IRIS provides is held to what it takes, a `$` name must be one of
     // those, a qualified name is a stored procedure's, and any other is a user-defined function's.
-    fn function(&mut self, call: &Call) {
+    fn function(&mut self, call: &CallCore) {
         let name = &call.name.name;
         let args = call.args.1.wrapped.as_ref();
         let count = args.map_or(0, |args| args.items.len());
@@ -397,10 +397,10 @@ macro_rules! leaf {
 }
 leaf!(
     Integer,
-    VectorDataType,
-    DoubleQuotable<TimestampAddInterval>,
-    DoubleQuotable<TimestampDiffInterval>,
-    ODBCConvertType
+    VectorDataTypeCore,
+    DoubleQuotableCore<TimestampAddIntervalCore>,
+    DoubleQuotableCore<TimestampDiffIntervalCore>,
+    ODBCConvertTypeCore
 );
 
 impl<T: Walk> Walk for Option<T> {
@@ -427,9 +427,9 @@ impl<T: Walk> Walk for Vec1<T> {
     }
 }
 
-impl<T: Walk + tygr::Grammar, B: tygr::Grammar + Default> Walk for Nested<T, B> {
+impl<T: Walk + tygr::Grammar, B: tygr::Grammar + Default> Walk for NestedCore<T, B> {
     fn walk(&self, w: &mut Walker) {
-        let Nested::Bare(_, t) = self;
+        let NestedCore::Bare(_, t) = self;
         t.walk(w)
     }
 }
@@ -539,11 +539,11 @@ impl Walk for TargetSpecification {
     }
 }
 
-impl Walk for ValuesSpecification {
+impl Walk for ValuesSpecificationCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            ValuesSpecification::ValueExpression(exprs) => exprs.walk(w),
-            ValuesSpecification::VariableReference { var, subs } => {
+            ValuesSpecificationCore::ValueExpression(exprs) => exprs.walk(w),
+            ValuesSpecificationCore::VariableReference { var, subs } => {
                 var.walk(w);
                 subs.walk(w)
             }
@@ -551,20 +551,20 @@ impl Walk for ValuesSpecification {
     }
 }
 
-impl Walk for ODBCDateTimeValue {
+impl Walk for ODBCDateTimeValueCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            ODBCDateTimeValue::Literal(_) => {}
-            ODBCDateTimeValue::HostVariable(host_var) => host_var.walk(w),
+            ODBCDateTimeValueCore::Literal(_) => {}
+            ODBCDateTimeValueCore::HostVariable(host_var) => host_var.walk(w),
         }
     }
 }
 
-impl Walk for IntoClause {
+impl Walk for IntoClauseCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            IntoClause::Into(into) => w.written(into),
-            IntoClause::IntoList(into) => w.written(&into.prefixed.1),
+            IntoClauseCore::Into(into) => w.written(into),
+            IntoClauseCore::IntoList(into) => w.written(&into.prefixed.1),
         }
     }
 }
@@ -575,7 +575,7 @@ mod tests {
     use tygr::Parse;
     use tygr_objectscript::sql::desugar::Desugar;
 
-    fn parse(text: &str) -> SQL {
+    fn parse(text: &str) -> SQLCore {
         let full = tygr_objectscript::sql::SQL::parse(text);
         full.unwrap_or_else(|e| panic!("{text}: {e}")).desugar()
     }
