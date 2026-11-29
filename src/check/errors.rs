@@ -1116,9 +1116,10 @@ type_error_kinds! {
     /// An embedded SQL statement's `FROM`, `INSERT INTO`, `UPDATE` or `DELETE FROM` names a table
     /// no class projects. A persistent class projects a table under its own name, or its
     /// `SqlTableName` instead. The schema is the package with `_` for `.`, and `SQLUser` for
-    /// `User`. An unqualified table is in the class's own schema, or in `SQLUser` from a routine.
-    /// IRIS compiles the class or routine, and the statement gets SQLCODE -30 when it runs. Spell
-    /// the table as its class projects it, or add the class to the workspace.
+    /// `User`. An unqualified table is in the class's own schema or an imported package's, in
+    /// `SQLUser` from a routine, or in a schema the method or routine names with `#import` or
+    /// `#sqlcompile path`. IRIS compiles the class or routine, and the statement gets SQLCODE -30
+    /// when it runs. Spell the table as its class projects it, or add the class to the workspace.
     ///
     /// ```objectscript env=none compiles
     /// Class Demo.SqlTableNotFound

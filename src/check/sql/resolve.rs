@@ -554,13 +554,25 @@ impl<'a> WorkspaceEnv<'a> {
     }
 }
 
-// `schema.name` as written; an unqualified name is in the resolver's default schema.
-fn qualified(check: &dyn Resolver, parts: &[String]) -> Option<(String, String)> {
+// `schema.name` as written; an unqualified name is in one of the resolver's schemas.
+fn qualified(check: &dyn Resolver, parts: &[String]) -> Option<(Vec<String>, String)> {
     match parts {
-        [name] => Some((check.default_schema(), name.clone())),
-        [schema, name] => Some((schema.clone(), name.clone())),
+        [name] => Some((check.schemas(), name.clone())),
+        [schema, name] => Some((vec![schema.clone()], name.clone())),
         _ => None,
     }
+}
+
+fn search<T>(schemas: &[String], lookup: impl Fn(&str) -> Lookup<T>) -> Lookup<T> {
+    let mut answer = Lookup::Missing;
+    for schema in schemas {
+        match lookup(schema) {
+            Lookup::Missing => {}
+            Lookup::Unconfirmed => answer = Lookup::Unconfirmed,
+            found => return found,
+        }
+    }
+    answer
 }
 
 // Whether the label names the table: its alias when it has one, else its name's last parts.
@@ -589,19 +601,43 @@ fn pseudo_column(name: &str) -> bool {
     name.starts_with('%') || name.eq_ignore_ascii_case("x__classname")
 }
 
+// `#import` takes a package or its schema; on a path, `DEFAULT_SCHEMA` is `SQLUser` (IRIS 2026.2).
+pub(crate) fn directive_schemas(text: &str) -> Vec<String> {
+    let is = |word: Option<&str>, name| word.is_some_and(|w| w.eq_ignore_ascii_case(name));
+    let mut schemas = vec![];
+    for line in text.lines() {
+        let mut words = line.split([' ', '\t', '=', ',']).filter(|w| !w.is_empty());
+        let first = words.next();
+        if is(first, "#import") || is(first, "#sqlcompile") && is(words.next(), "path") {
+            schemas.extend(words.map(|word| {
+                let default = is(Some(word), "DEFAULT_SCHEMA");
+                sql_schema(if default { "User" } else { word })
+            }));
+        }
+    }
+    schemas
+}
+
 struct Checker<'c, 'a> {
     code: &'c CodeEnv<'a>,
     flow: &'c Flow<'a>,
 }
 
 impl Resolver for Checker<'_, '_> {
-    // The class's package's schema, which IRIS 2026.2 searches alone: not `SQLUser` after it, nor a
-    // parent package's schema, whatever `SqlSchemaName` the class has. A routine's is `SQLUser`.
-    fn default_schema(&self) -> String {
-        match self.code.this() {
+    // IRIS 2026.2 searches a `#sqlcompile path`'s schemas, then the class's package's with those
+    // of its `Import`s and `#import`s: not `SQLUser` after them, nor a parent package's schema,
+    // whatever `SqlSchemaName` the class has. A routine's is `SQLUser`.
+    fn schemas(&self) -> Vec<String> {
+        let own = match self.code.this() {
             Ok(this) => sql_schema(this.name().rsplit_once('.').map_or("User", |(p, _)| p)),
             Err(_) => "SQLUser".to_string(),
+        };
+        let mut schemas = self.code.sql_path().to_vec();
+        schemas.push(own);
+        if let Ok(this) = self.code.this() {
+            schemas.extend(self.code.imports(this.name()).iter().map(|p| sql_schema(p)));
         }
+        schemas
     }
 
     fn table(&self, schema: &str, table: &str) -> Lookup<Option<Columns>> {
@@ -630,9 +666,9 @@ pub(super) fn table(check: &dyn Resolver, frames: &[Frame], name: &Name) -> Opti
     {
         return None;
     }
-    let (schema, table) = qualified(check, &name.parts)?;
+    let (schemas, table) = qualified(check, &name.parts)?;
     let written = name.parts.join(".");
-    match check.table(&schema, &table) {
+    match search(&schemas, |schema| check.table(schema, &table)) {
         Lookup::Found(columns) => columns,
         Lookup::Missing => {
             check.report(
@@ -650,7 +686,7 @@ pub(super) fn table(check: &dyn Resolver, frames: &[Frame], name: &Name) -> Opti
 }
 
 pub(super) fn call(check: &dyn Resolver, name: &Name, args: usize, used: SqlProcedureUse) {
-    let Some((schema, procedure)) = qualified(check, &name.parts) else {
+    let Some((schemas, procedure)) = qualified(check, &name.parts) else {
         return;
     };
     // A function without a schema may be a built-in the grammar doesn't list.
@@ -658,7 +694,9 @@ pub(super) fn call(check: &dyn Resolver, name: &Name, args: usize, used: SqlProc
         return;
     }
     let written = name.parts.join(".");
-    let kind = match check.procedure(&schema, &procedure) {
+    // IRIS 2026.2 is stricter with an unqualified name: past a `#sqlcompile path` it tries one
+    // schema for a `CALL`, and it finds a table-valued function only where it searches one.
+    let kind = match search(&schemas, |schema| check.procedure(schema, &procedure)) {
         Lookup::Missing => TypeErrorKind::SqlProcedureNotFound {
             name: written,
             used,

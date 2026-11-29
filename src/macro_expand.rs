@@ -212,6 +212,8 @@ pub struct SourceMap {
     source_lines: usize,
     pub(crate) expanded_olc: OLC,
     pub(crate) expanded_text: String,
+    // The schemas the expanded text's `#sqlcompile path=` and `#import` lines name.
+    pub(crate) sql_path: Vec<String>,
     // OLC for each uri that ever appears as an `Origin::uri`.
     included: HashMap<String, OLC>,
     // Every top-level macro invocation's own source span, sorted by start — lets `hover` answer
@@ -1371,6 +1373,7 @@ impl DoneList {
             source_olc: OLC::new(src),
             source_lines: src.matches('\n').count() + 1,
             expanded_olc: OLC::new(&self.text),
+            sql_path: crate::check::sql::resolve::directive_schemas(&self.text),
             expanded_text: self.text,
             included: self.included,
             invocations,
