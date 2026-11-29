@@ -413,7 +413,9 @@ impl CheckExprInner for cos::FunctionCall {
                         CaseArm::Default(value) => default = Some(value.deref()),
                     }
                 }
-                let target = target.to_power_ty(env, flow)?;
+                let ty = target.to_ranged_power_ty(env, flow)?;
+                ranged_quasi_ty_to_ty(env, flow, &ty, Some(&|| target.print()))?;
+                let target = ty.into_inner();
                 if branches.is_empty() && default.is_none() {
                     flow.add_soft_diagnostic(TypeErrorKind::CaseWithoutArms.into());
                     return Ok(Ty::Any.into());
@@ -1576,7 +1578,9 @@ fn check_branches<'a, 'e>(
                 ty.into_inner()
             }
             Taken::Equal(target, this) => {
-                let this = this.to_power_ty(env, flow)?;
+                let ty = this.to_ranged_power_ty(env, flow)?;
+                ranged_quasi_ty_to_ty(env, flow, &ty, Some(&|| this.print()))?;
+                let this = ty.into_inner();
                 values.get_or_insert_with(|| values_of(env, target));
                 covered.extend(consts(&this).into_iter().flatten().cloned());
                 related(target, TermOp::Eq, &this).unwrap_or_else(|| PowerTy::from("%Boolean"))
