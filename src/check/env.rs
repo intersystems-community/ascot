@@ -1757,6 +1757,10 @@ impl<'a> WorkspaceEnv<'a> {
         // Nearest first. Not IRIS's exact MRO, but any shared ancestor is a sound upper bound.
         let y_ancestors: HashSet<String> = self.ancestry(&y.name).map(|(cls, _)| cls).collect();
         let x_ancestors: Vec<String> = self.ancestry(&x.name).map(|(cls, _)| cls).collect();
+        // Depth-first, a later superclass comes after the ancestors it shares with an earlier one.
+        if x_ancestors.contains(&y.name) {
+            return ClassTy::from(y.name.clone());
+        }
         let shared = x_ancestors.into_iter().find(|a| y_ancestors.contains(a));
         ClassTy::from(shared.unwrap_or_else(|| "%Any".to_string()))
     }
