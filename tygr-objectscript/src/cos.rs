@@ -2887,7 +2887,7 @@ pub struct IncludeGeneratorCode {
 
 #[derive(Grammar)]
 pub struct Extends {
-    keyword: Raw<(Space1, StringEqCI!("Extends"), Space1)>,
+    keyword: Raw<(Space1, StringEqCI!("Extends"), AfterAs)>,
     pub class_list: ClassList,
 }
 
@@ -2946,7 +2946,7 @@ impl Index {
 #[derive(Grammar)]
 #[tygr(inline)]
 pub struct IndexOn {
-    keyword: Raw<(Space1, StringEqCI!("On"), Space1)>,
+    keyword: Raw<(Space1, StringEqCI!("On"), AfterAs)>,
     properties: IndexPropertyList,
     // A functional index's class, with its parameters: `As %iFind.Index.Basic(LANGUAGE = "en")`.
     index_class: Option<As<Type>>,
@@ -3202,7 +3202,7 @@ pub enum MethodKind {
 
 #[derive(Grammar)]
 pub struct FormalSpec {
-    open: Raw<(StringEq!("("), Space)>,
+    open: Raw<(Space, StringEq!("("), Space)>,
     formals: Option<FormalList>,
     close: Raw<(Space, StringEq!(")"))>,
 }
@@ -3291,7 +3291,7 @@ pub struct As<Type: Grammar> {
     pub ann: Type,
 }
 
-// `As%String`, without the space: IRIS takes it at class level and in a bare `#dim`.
+// `As%String`, `Extends(A)`, `On(X)`: IRIS takes each without the space, `As` in a bare `#dim` too.
 type AfterAs = Either<Space1, NotFollowedBy<IsLetterOrNumberIncludingUnicode>>;
 
 impl<T: Grammar> Deref for As<T> {
