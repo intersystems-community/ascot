@@ -425,7 +425,8 @@ type_error_kinds! {
     /// another class. IRIS accepts the declared class or a subclass of it, and refuses any other
     /// class or a dropped return type (`ERROR #5478`). An object class's subclass is reported too:
     /// a caller that knows only the superclass may pass the declared class, and the override then
-    /// fails when it runs. Use the classes the superclass declares.
+    /// fails when it runs. An `Output` formal argument may name a subclass, since the method only
+    /// produces its value. Use the classes the superclass declares.
     ///
     /// ```objectscript rejected
     /// Class Demo.OverrideRefused Extends %Persistent
