@@ -5000,11 +5000,12 @@ fun_args!("$LISTNEXT" ListNextArgs {
     value: More<ArgOf<Variable>>,
 });
 
+// An empty value keeps its element. IRIS refuses a blank there (`"a", ,"c"`); the grammar doesn't.
 fun_args!("$LISTUPDATE" ListUpdateArgs {
     list: ArgOf<Expr>,
     position: More<ArgOf<Expr>>,
-    value: More<ArgOf<CondValue>>,
-    rest: Vec<More<ArgOf<CondValue>>>,
+    value: More<ArgOf<Option<CondValue>>>,
+    rest: Vec<More<ArgOf<Option<CondValue>>>>,
 });
 
 // An optional argument may be left out of the middle: `$LOCATE(s, re,, start)`.
