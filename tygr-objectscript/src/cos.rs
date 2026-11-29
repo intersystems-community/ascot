@@ -3283,7 +3283,7 @@ pub struct As<Type: Grammar> {
 }
 
 // `As%String`, without the space: IRIS takes it at class level and in a bare `#dim`.
-type AfterAs = Either<Space1, NotFollowedBy<IsLetterOrNumber>>;
+type AfterAs = Either<Space1, NotFollowedBy<IsLetterOrNumberIncludingUnicode>>;
 
 impl<T: Grammar> Deref for As<T> {
     type Target = T;
