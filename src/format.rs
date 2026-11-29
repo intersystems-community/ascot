@@ -187,6 +187,8 @@ struct Ctx {
     block: bool,
     // A loop or a `Try`/`Catch` block, which `Quit` leaves instead of the body.
     in_loop: bool,
+    // Governed by a brace-less `If`, `Else` or `For`: IRIS wants a block there whole on one line.
+    line: bool,
     // Where the command owning the current block starts: its line's indentation is the block's.
     anchor: usize,
     // How many levels in the body's commands sit: one for a method body's or a label's.
@@ -198,6 +200,7 @@ impl Ctx {
         Ctx {
             block,
             in_loop: false,
+            line: false,
             anchor: 0,
             depth: 1,
         }
@@ -527,7 +530,7 @@ impl<'a> Pass<'a> {
             Block::Curry(curry) => self.curry(curry, ctx),
             Block::Command(commands) => {
                 for command in &commands.items {
-                    self.command(command, ctx);
+                    self.command(command, Ctx { line: true, ..ctx });
                 }
             }
         }
@@ -623,7 +626,7 @@ impl<'a> Pass<'a> {
         ctx: Ctx,
     ) {
         let between = self.slice(span.clone());
-        if between.contains('\n') == wanted {
+        if ctx.line || between.contains('\n') == wanted {
             return;
         }
         let edit = fix
