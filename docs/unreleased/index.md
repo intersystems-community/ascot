@@ -30,7 +30,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A4304](A4304.md) | {what} is not allowed in {context} (IRIS: {iris}) |
 | [A4439](A4439.md) | Cannot find routine '{routine}' in the workspace or on the IRIS instance |
 | [A4652](A4652.md) | $ZCONVERT's fourth argument must be an unsubscripted local variable |
-| [A4912](A4912.md) | %SAMPLE_PERCENT takes a number greater than 0 and at most 1, not {value} |
+| [A4912](A4912.md) | %SAMPLE_PERCENT takes a number greater than 0 and at most 1, or a percentage such as '50%', not {value} |
 | [A4963](A4963.md) | Quit inside a loop or Try block takes no value; this one carries {actual} |
 | [A4983](A4983.md) | Variable '{name}' is already declared |
 | [A5086](A5086.md) | Label '{label}' is not listed among the applicable tables; the statement gets SQLCODE -23 when it runs |

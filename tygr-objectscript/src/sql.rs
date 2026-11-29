@@ -3319,7 +3319,7 @@ pub enum DDL {
         kw: (Kw!("COLLECT"), Space1),
         clause: StatisticsKeyword,
         target: (Space1, Kw!("FOR"), Space1, StatisticsScope),
-        sample: Option<((Space1, Kw!("%SAMPLE_PERCENT"), Space1), Ranged<Number>)>,
+        sample: Option<((Space1, Kw!("%SAMPLE_PERCENT"), Space1), Ranged<Literal>)>,
     },
     FreezePlans {
         kw: Kw!("FREEZE PLANS"),
@@ -3938,7 +3938,7 @@ pub enum TuneOption {
     ClearValues(Kw!("%CLEAR_VALUES")),
     KeepUpToDate(Kw!("%KEEP_UP_TO_DATE")),
     RecompileCQ(Kw!("%RECOMPILE_CQ")),
-    SamplePercent(Kw!("%SAMPLE_PERCENT"), (Space, Ranged<Number>)),
+    SamplePercent(Kw!("%SAMPLE_PERCENT"), (Space, Ranged<Literal>)),
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]

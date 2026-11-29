@@ -1438,8 +1438,8 @@ type_error_kinds! {
     #[message = "Index option '{option}' is out of order: they go PAD_INDEX, FILLFACTOR, IGNORE_DUP_KEY, DROP_EXISTING, STATISTICS_NORECOMPUTE, each once"]
     SqlIndexOptionOrder { option: String },
     /// The share of rows `%SAMPLE_PERCENT` samples, given outside its range. It is a fraction,
-    /// greater than 0 and at most 1: `0.5` samples half the rows, and `50` is not accepted. IRIS
-    /// refuses to compile the class (SQLCODE -1).
+    /// greater than 0 and at most 1, or a percentage in quotes: `0.5` and `'50%'` sample half the
+    /// rows, and `50` is not accepted. IRIS refuses to compile the class (SQLCODE -1).
     ///
     /// ```objectscript
     /// Class Demo.SqlPercentRange
@@ -1454,7 +1454,7 @@ type_error_kinds! {
     /// ```
     #[code = "A4912"]
     #[severity = Error]
-    #[message = "%SAMPLE_PERCENT takes a number greater than 0 and at most 1, not {value}"]
+    #[message = "%SAMPLE_PERCENT takes a number greater than 0 and at most 1, or a percentage such as '50%', not {value}"]
     SqlPercentRange { value: String },
     /// Embedded SQL names a table, column or stored procedure that no class in the workspace
     /// provides. The IRIS classes come from an `ascot declare` file without SQL names. A class of
