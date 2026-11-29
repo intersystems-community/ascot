@@ -167,8 +167,8 @@ impl Walk for NamedTableCore {
                 }
             }
             NamedTableCore::Lateral(_, _, query, alias) => {
-                w.table(None, alias.as_ref());
-                query.walk(w)
+                query.walk(w);
+                w.table(None, alias.as_ref())
             }
             NamedTableCore::JSONTable(_, alias) => w.table(None, alias.as_ref()),
             NamedTableCore::Table(name, alias) => w.table(Some(name_of(&name.0)), alias.as_ref()),

@@ -1321,31 +1321,33 @@ impl<'a> WorkspaceEnv<'a> {
             if let Some((package, _)) = context.rsplit_once('.') {
                 candidates.push(format!("{package}.{name}"));
             }
-            // The `Import`s of the context, then of the ancestors it inherits them from. Finding
-            // the ancestors resolves the context's `Extends`, so while that is under way only its
-            // own apply.
-            let classes: Vec<Option<Class>> =
-                if self.qualifying.borrow_mut().insert(context.to_string()) {
-                    let classes = self.ancestry(context).map(|(_, class)| class).collect();
-                    self.qualifying.borrow_mut().remove(context);
-                    classes
-                } else {
-                    vec![self.resolve(context)]
-                };
-            for class in classes.into_iter().flatten() {
-                let imports = match &class {
-                    Class::Workspace(_, details) => details.imports.clone(),
-                    Class::Iris(info) => info.import.clone().unwrap_or_default(),
-                    Class::Unknown(_) => vec![],
-                };
-                candidates.extend(imports.iter().map(|p| format!("{p}.{name}")));
-            }
+            candidates.extend(self.imports(context).iter().map(|p| format!("{p}.{name}")));
         }
         candidates.push(format!("User.{name}"));
         candidates
             .into_iter()
             .find(|candidate| self.class_exists(candidate))
             .unwrap_or(name)
+    }
+
+    // The `Import`s of the context, then of the ancestors it inherits them from. Finding the
+    // ancestors resolves the context's `Extends`, so while that is under way only its own apply.
+    pub(crate) fn imports(&self, context: &str) -> Vec<String> {
+        let classes: Vec<Option<Class>> =
+            if self.qualifying.borrow_mut().insert(context.to_string()) {
+                let classes = self.ancestry(context).map(|(_, class)| class).collect();
+                self.qualifying.borrow_mut().remove(context);
+                classes
+            } else {
+                vec![self.resolve(context)]
+            };
+        (classes.into_iter().flatten())
+            .flat_map(|class| match &class {
+                Class::Workspace(_, details) => details.imports.clone(),
+                Class::Iris(info) => info.import.clone().unwrap_or_default(),
+                Class::Unknown(_) => vec![],
+            })
+            .collect()
     }
 
     pub(crate) fn class_exists(&self, cls: &str) -> bool {
@@ -2296,6 +2298,10 @@ impl<'a> CodeEnv<'a> {
         };
         let (_, fidelity) = map.map_range(node.start + self.offset..node.end + self.offset)?;
         Some(fidelity)
+    }
+
+    pub(crate) fn expanded_before(&self, offset: usize) -> &str {
+        (self.base.source_map).map_or("", |map| &map.expanded_text[..offset + self.offset])
     }
 }
 
