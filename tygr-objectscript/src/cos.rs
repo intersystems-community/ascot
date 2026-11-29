@@ -2393,12 +2393,7 @@ type WithSpace<X> = (X, Space);
 
 #[derive(Grammar)]
 pub enum KeywordValueEnum<Bare> {
-    // `Data = (Tags(ELEMENTS))` names a collection's subvalues as an index key does, but IRIS
-    // reads this form case-sensitively, unlike the `On` clause's.
-    Atom(
-        Bare,
-        Option<Either<StringEq!("(KEYS)"), StringEq!("(ELEMENTS)")>>,
-    ),
+    Atom(Bare),
     String(OSString),
     OS(StringEq!("{"), OSText, StringEq!("}")),
     Paren(
@@ -2409,11 +2404,16 @@ pub enum KeywordValueEnum<Bare> {
 }
 
 #[derive(Grammar)]
-pub struct KeywordValue<Bare = StringOf1<IsKeywordValue>>(Raw<KeywordValueEnum<Bare>>);
+pub struct KeywordValue<Bare = KeywordName>(Raw<KeywordValueEnum<Bare>>);
 
+// `Data = (Tags(ELEMENTS))` names a collection's subvalues as an index key does, but IRIS
+// reads this form case-sensitively, unlike the `On` clause's.
+pub type KeywordName = (
+    StringOf1<IsKeywordValue>,
+    Option<Either<StringEq!("(KEYS)"), StringEq!("(ELEMENTS)")>>,
+);
 pub type KeywordText = KeywordValue<StringOf1<IsKeywordText>>;
-pub type KeywordSqlName =
-    KeywordValue<Either<(sql::Identifier, KeywordEnd), StringOf1<IsKeywordValue>>>;
+pub type KeywordSqlName = KeywordValue<Either<(sql::Identifier, KeywordEnd), KeywordName>>;
 
 // The class may be `..#NAME`, a class parameter's value, in ascot's declarations (see
 // `SignatureType`).
