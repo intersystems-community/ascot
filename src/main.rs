@@ -107,13 +107,13 @@ enum Command {
         file: Option<PathBuf>,
     },
     #[cfg(feature = "format")]
-    /// Rewrite .cls/.mac/.int files to a style, inside procedure blocks and method bodies
+    /// Rewrite .cls/.mac/.int files to a style
     ///
     /// Spells command keywords as the style's `command` rules say and puts a block's braces, its
     /// first command and an `Else`, `ElseIf` or `Catch` after it on a line of their own or not,
-    /// as `open_brace` and `close_brace` say. Only procedure blocks and method bodies change,
+    /// as `openBrace` and `closeBrace` say, inside procedure blocks and method bodies only,
     /// where no `Label+offset` reaches a line; a routine with such an offset keeps every line
-    /// count. Files are rewritten in place.
+    /// count. Indents lines anywhere as the `indent` rule says. Files are rewritten in place.
     Format {
         /// The JSON file of style rules to bring the files to
         #[arg(long, value_name = "FILE")]
