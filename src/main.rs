@@ -614,7 +614,9 @@ fn collect_docs<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> Vec<PathB
 }
 
 fn collect_doc(path: &Path, out: &mut Vec<PathBuf>) {
-    if path.is_dir() {
+    if path.is_dir()
+        || fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    {
         let entries = fs::read_dir(path)
             .unwrap_or_else(|e| die(format!("Error reading {}: {e}", path.display())));
         for entry in entries.flatten() {

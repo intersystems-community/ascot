@@ -197,6 +197,8 @@ impl Server {
                     affected.extend(workspace.close(stale));
                 }
             }
+        } else if opened.is_empty() && path.to_str().and_then(crate::DocKind::from_uri).is_some() {
+            return Err(format!("{uri}: can't be read as UTF-8 text"));
         }
         Ok(affected)
     }
