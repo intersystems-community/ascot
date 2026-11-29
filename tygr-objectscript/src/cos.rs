@@ -1936,7 +1936,8 @@ char_class!(pub IsSymbolFirst, "ObjectScript symbols (i.e., letters or %)", |ch|
 char_class!(pub IsSymbolRest, "letter/digit/%", |ch| {
     is_letter(ch) || ch.is_ascii_digit() || ch == '%'
 });
-char_class!(pub IsKeywordValue, "keyword name (i.e., letters, digits, or one of \"_%./-\")", |ch| is_letter(ch) || ch.is_ascii_digit() || matches!(ch, '_' | '/' | '-' | '%' | '.'));
+// Not `is_whitespace`: IRIS 2026.2 reads U+00A0 or U+3000 as a character of the value, not a space.
+char_class!(pub IsKeywordValue, "keyword value (i.e., anything but a space or one of `\"(),:;=[]{}`)", |ch| !matches!(ch, ' ' | '\t' | '\n' | '\r' | '"' | '(' | ')' | ',' | ':' | ';' | '=' | '[' | ']' | '{' | '}'));
 char_class!(pub IsWhitespace, "whitespace", |ch| ch.is_whitespace());
 char_class!(pub IsNotNL, "not_newline", |ch| ch != '\n');
 
@@ -6812,31 +6813,29 @@ pub enum RoutineType {
 
 pub type RoutineTypeSpec = Wrap<StringEq!("["), RoutineAttributes, StringEq!("]")>;
 
-/// `[Type=INT]`, or with `Generated`, how IRIS exports a routine it generated: `[Type=INT,Generated]`
-/// from a namespace, `[Generated]` alone when the type is the file's. Undocumented, and parsed for
-/// what it is.
+/// `[Type=INT]`, with `LanguageMode=6` on a routine whose mode is not 0 and `Generated` on one IRIS
+/// generated: `[Type=INT,LanguageMode=6,Generated]` from a namespace, without the type when it is
+/// the file's. IRIS reads them in any order. `Generated` is undocumented and parsed for what it is.
 #[derive(Grammar)]
-pub enum RoutineAttributes {
-    Typed {
-        routine_type: Prefix<Raw<(StringEqCI!("Type"), StringEq!("="))>, RoutineType>,
-        generated: Option<Raw<(StringEq!(","), StringEqCI!("Generated"))>>,
-    },
+pub struct RoutineAttributes(VecSep<RoutineAttribute, StringEq!(",")>);
+
+#[derive(Grammar)]
+pub enum RoutineAttribute {
+    Type(Prefix<Raw<(StringEqCI!("Type"), StringEq!("="))>, RoutineType>),
+    LanguageMode(Raw<(StringEqCI!("LanguageMode"), StringEq!("="), Digits)>),
     Generated(StringEqCI!("Generated")),
 }
 
 impl RoutineAttributes {
     pub fn routine_type(&self) -> Option<&RoutineType> {
-        match self {
-            RoutineAttributes::Typed { routine_type, .. } => Some(routine_type),
-            RoutineAttributes::Generated(_) => None,
-        }
+        self.0.items.iter().find_map(|attribute| match attribute {
+            RoutineAttribute::Type(routine_type) => Some(&**routine_type),
+            _ => None,
+        })
     }
 
     pub fn generated(&self) -> bool {
-        match self {
-            RoutineAttributes::Typed { generated, .. } => generated.is_some(),
-            RoutineAttributes::Generated(_) => true,
-        }
+        (self.0.items.iter()).any(|attribute| matches!(attribute, RoutineAttribute::Generated(_)))
     }
 }
 
