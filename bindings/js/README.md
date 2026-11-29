@@ -131,6 +131,12 @@ from the package.
 Calls are serialized: one runs at a time, and the rest queue behind it, across every
 `Workspace` created by this package, since they share one wasm instance.
 
+Documents are also checked in the background: once no call has been made for a moment, the
+package checks those that have no current check, one at a time, so that a later `references`
+or `diagnostics` finds the work done. A call never waits for more than the one document in
+progress. The host calls nothing; `processDocs(0)` tells how far the checking is, as
+`processed` of `total` documents.
+
 ## License
 
 MIT or Apache-2.0, at your option.

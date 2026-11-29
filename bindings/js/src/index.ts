@@ -59,6 +59,48 @@ wasm.catch(() => {});
 // wasm instance, so this queue is module-wide, not per-Workspace.
 let tail: Promise<void> = Promise.resolve();
 
+async function queued<T>(call: () => T): Promise<Awaited<T>> {
+	const prev = tail;
+	let release!: () => void;
+	tail = new Promise<void>((resolve) => (release = resolve));
+	await prev;
+	try {
+		return await call();
+	} finally {
+		release();
+	}
+}
+
+// The workspaces that may hold a document without a current check. `IDLE_MS` after the last call
+// one such document is checked, then the next, `IDLE_MS` apart: a later request finds the work
+// done, and waits for one document at most.
+const unchecked = new Set<RawWorkspace>();
+const IDLE_MS = 30;
+const BUSY = Symbol();
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+function arm() {
+	clearTimeout(timer);
+	timer = setTimeout(checkOne, IDLE_MS);
+	// A document left to check never keeps a Node process alive; a browser's timer is a number.
+	timer.unref?.();
+}
+
+async function checkOne() {
+	// `tail` still pending is a call queued or running, which arms the timer as it completes.
+	if ((await Promise.race([tail, BUSY])) === BUSY) return;
+	const [workspace] = unchecked;
+	if (!workspace) return;
+	unchecked.delete(workspace);
+	try {
+		const { processed, total } = await queued(() => workspace.processDocs(1));
+		if (processed < total) unchecked.add(workspace);
+	} catch {
+		// Disposed, or the check failed: the workspace stays out.
+	}
+	if (unchecked.size) arm();
+}
+
 function serialize(instance: RawWorkspace): Workspace {
 	return new Proxy(instance, {
 		get(target, prop, receiver) {
@@ -66,21 +108,19 @@ function serialize(instance: RawWorkspace): Workspace {
 			if (typeof value !== "function") return value;
 			return async (...args: unknown[]) => {
 				if (prop === "setEnv") args = [envsOf((args[0] as Env | Env[] | undefined) ?? "latest")];
-				const prev = tail;
-				let release!: () => void;
-				tail = new Promise<void>((resolve) => (release = resolve));
-				await prev;
 				try {
-					return await value.apply(target, args);
+					return await queued(() => value.apply(target, args));
 				} finally {
-					release();
+					unchecked.add(target);
+					arm();
 				}
 			};
 		},
 	}) as unknown as Workspace;
 }
 
-/** A workspace whose calls run one at a time, resolving what it doesn't contain through `iris`. */
+/** A workspace whose calls run one at a time, resolving what it doesn't contain through `iris`.
+ * While no call is made, its documents that have no current check are checked one at a time. */
 export async function createWorkspace(
 	iris: Env | Env[] = "latest",
 	style?: Style,
