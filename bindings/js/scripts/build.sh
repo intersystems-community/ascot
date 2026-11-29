@@ -28,10 +28,12 @@ echo "transpiling to $GEN ..."
 rm -rf "$GEN"
 mkdir -p "$GEN"
 # --async-mode jspi is what lets the sync get-cls/get-inc/get-int-or-mac imports suspend on an async
-# host (JS Promise Integration) instead of needing a worker. Every query export is listed as
-# async: any of them may need a routine's macro expansion, which fetches `#include`s through
-# get-inc, and a suspend inside an export not listed here throws `SuspendError`. open/close
-# never reach an import (they only parse the header and cache), so they stay sync.
+# host (JS Promise Integration) instead of needing a worker. Every query export but format is
+# listed as async: any of them may need a routine's macro expansion, which fetches `#include`s
+# through get-inc, and a suspend inside an export not listed here traps with
+# `cannot block a synchronous task before returning`, after which the instance takes no call.
+# open/close never reach an import (they only parse the header and cache), nor does format (it
+# reads the text as written, its macros unexpanded), so they stay sync.
 npx jco transpile "$COMPONENT" \
 	--name ascot \
 	--map "iris:ascot/imported=../dist/imports.js" \
@@ -53,6 +55,7 @@ npx jco transpile "$COMPONENT" \
 		"iris:ascot/exported#[method]workspace.query-mem" \
 		"iris:ascot/exported#[method]workspace.document-symbol" \
 		"iris:ascot/exported#[method]workspace.workspace-symbol" \
+		"iris:ascot/exported#[method]workspace.code-actions" \
 	-o "$GEN"
 
 # The pre-built declarations of the IRIS release this ascot defaults to, the copy under
