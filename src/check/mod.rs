@@ -4049,14 +4049,15 @@ fn check_label_call<'a>(
     let offset = offset.map(|offset| offset.to_ty(env, flow)).transpose()?;
     let routine = routine
         .map(|routine| plain_name(env, flow, &routine.name))
-        .transpose()?
-        .flatten();
+        .transpose()?;
+    // `label^@routine`: IRIS looks `label` up in the routine named when the line runs.
+    let label = label.filter(|_| routine != Some(None));
     call_label(
         env,
         flow,
         label,
         offset.is_some(),
-        routine,
+        routine.flatten(),
         args,
         range,
         extrinsic,
