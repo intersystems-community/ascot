@@ -112,6 +112,7 @@ as in the Language Server Protocol.
 | `setStyle(style)`                               | every uri: a new style, or `undefined` for none, stales every check                         |
 | `setInlayHints(options)`                        | every uri: a new spelling of the hints stales every check                                   |
 | `setDiagnostics(filter)`                        | every uri: a new filter may change every report                                             |
+| `processDocs(n)`                                | `Progress`: checks up to `n` documents that have no current check; `0` only reports         |
 | `diagnostics(uri)`                              | `Diagnostic[]`                                                                              |
 | `inlayHint(uri, range)`                         | `InlayHint[]`                                                                               |
 | `definition(uri, position)`                     | `LocationLink \| undefined`: the whole declaration to reveal, the name to select            |

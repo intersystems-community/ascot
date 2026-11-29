@@ -45,6 +45,7 @@ npx jco transpile "$COMPONENT" \
 		"iris:ascot/imported#[method]atelier.doc-uri" \
 	--async-exports \
 		"iris:ascot/exported#[method]workspace.diagnostics" \
+		"iris:ascot/exported#[method]workspace.process-docs" \
 		"iris:ascot/exported#[method]workspace.inlay-hint" \
 		"iris:ascot/exported#[method]workspace.definition" \
 		"iris:ascot/exported#[method]workspace.references" \

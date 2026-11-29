@@ -203,6 +203,15 @@ impl DocCache {
         }
         name
     }
+
+    // Whether `ensure_checked` still has something to compute: an include file has no check of
+    // its own, and details that are an `Err` have no slot to keep one in.
+    fn pending(&self) -> bool {
+        matches!(
+            self.details,
+            None | Some(Ok(DocDetails::Cls(_, None) | DocDetails::Rtn(_, None)))
+        )
+    }
 }
 
 // The output of actually running the checker: diagnostics, inlay hints, and go-to-definition
@@ -1098,6 +1107,22 @@ impl bindings::GuestWorkspace for Workspace {
         Ok(self.uris())
     }
 
+    fn process_docs(&self, n: u32) -> bindings::Progress {
+        let this = self.borrow();
+        let pending = || {
+            (this.doc_cache.iter())
+                .filter(|(_, doc)| doc.as_ref().is_ok_and(|cell| cell.borrow().pending()))
+        };
+        for (uri, _) in pending().take(n as usize) {
+            this.ensure_checked(uri);
+        }
+        let total = this.doc_cache.len();
+        bindings::Progress {
+            processed: (total - pending().count()) as u32,
+            total: total as u32,
+        }
+    }
+
     fn diagnostics(&self, uri: String) -> Vec<bindings::Diagnostic> {
         let this = self.borrow();
         if this.generated(&uri) {
@@ -1707,6 +1732,59 @@ mod tests {
             .collect();
         assert!(affected.contains(&sub_uri), "{affected:?}");
         assert_clean(&workspace, &sub_uri);
+    }
+
+    #[test]
+    fn process_docs_checks_the_documents_that_have_no_current_check() {
+        let workspace = Workspace::new();
+        for (uri, text) in [
+            ("A.cls", "Class Test.A {\n}\n"),
+            ("R.mac", "ROUTINE R\n\tQuit\n"),
+            ("I.inc", "ROUTINE I [Type=INC]\n#define X 1\n"),
+            // Neither parses: the first from its header on, the second past it.
+            ("Header.cls", "Clas Test.Header {\n}\n"),
+            ("Body.cls", "Class Test.Body {\nProperty\n}\n"),
+        ] {
+            workspace.open(uri.to_string(), text.to_string());
+        }
+        let progress = |n| {
+            let bindings::Progress { processed, total } = workspace.process_docs(n);
+            (processed, total)
+        };
+        // A header that doesn't parse leaves nothing to compute, and `n = 0` computes nothing.
+        assert_eq!(progress(0), (1, 5));
+        assert_eq!(progress(0), (1, 5));
+        assert_eq!(progress(1), (2, 5));
+        assert_eq!(progress(10), (5, 5));
+        assert_eq!(progress(1), (5, 5));
+    }
+
+    #[test]
+    fn what_stales_a_check_makes_its_document_pending_again() {
+        let (workspace, base_uri, _) = base_and_sub();
+        // How many documents need no check, before and after checking them all.
+        let rechecked = || {
+            let before = workspace.process_docs(0).processed;
+            (before, workspace.process_docs(10).processed)
+        };
+        assert_eq!(rechecked(), (0, 2));
+        // `Sub` calls into the class edited.
+        workspace.open(
+            base_uri.clone(),
+            "Class Test.Base {\nClassMethod Foo() {\n Quit\n}\n}\n".to_string(),
+        );
+        assert_eq!(rechecked(), (0, 2));
+        workspace.set_env(vec![]).unwrap();
+        assert_eq!(rechecked(), (0, 2));
+        workspace.set_style(None);
+        assert_eq!(rechecked(), (0, 2));
+        workspace.set_inlay_hints(Default::default());
+        assert_eq!(rechecked(), (0, 2));
+        // The filter applies as `diagnostics` reports, so every check stays.
+        workspace.set_diagnostics(vec!["off:all".into()]).unwrap();
+        assert_eq!(rechecked(), (2, 2));
+        workspace.close(base_uri);
+        assert_eq!(rechecked(), (0, 1));
     }
 
     #[test]
