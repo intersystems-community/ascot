@@ -1,0 +1,40 @@
+name: PR text
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize]
+  merge_group:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: pr-text-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-text-limits:
+    runs-on: ubuntu-latest
+    steps:
+      # The merge queue has no title or description to read: the pull request passed with them.
+      - name: The title is at most 60 characters and the description at most 600
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          LC_ALL: C.UTF-8
+        run: |
+          BODY=${BODY//$'\r'/}
+          BODY=${BODY%"${BODY##*[![:space:]]}"}
+          status=0
+          # GitHub's Revert button writes `Revert "<title>"`.
+          if [ "${#TITLE}" -gt 60 ] && [[ $TITLE != 'Revert "'* ]]; then
+            echo "::error::The title is ${#TITLE} characters; the limit is 60."
+            status=1
+          fi
+          if [ "${#BODY}" -gt 600 ]; then
+            echo "::error::The description is ${#BODY} characters; the limit is 600."
+            status=1
+          fi
+          exit $status
