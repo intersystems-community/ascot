@@ -268,6 +268,7 @@ impl Server {
                 None => self.open_from_disk(&workspace, &uri)?,
             });
         }
+        affected.retain(|uri| workspace.borrow().doc_cache.contains_key(uri));
         Ok(Json(InsertResult {
             affected: affected.into_iter().collect(),
         }))
@@ -282,9 +283,9 @@ impl Server {
         Parameters(UriRequest { workspace, uri }): Parameters<UriRequest>,
     ) -> Result<Json<InsertResult>, String> {
         let workspace = self.get_workspace(&workspace).await?;
-        Ok(Json(InsertResult {
-            affected: workspace.close(uri),
-        }))
+        let mut affected = workspace.close(uri);
+        affected.retain(|uri| workspace.borrow().doc_cache.contains_key(uri));
+        Ok(Json(InsertResult { affected }))
     }
 
     /// Run the real ObjectScript parser/type-checker on previously-inserted documents: syntax
@@ -300,10 +301,13 @@ impl Server {
         let files = uris
             .into_iter()
             .map(|uri| {
+                if !workspace.borrow().doc_cache.contains_key(&uri) {
+                    return Err(format!("no such document: {uri:?}"));
+                }
                 let diagnostics = workspace.diagnostics(uri.clone());
-                FileDiagnostics { uri, diagnostics }
+                Ok(FileDiagnostics { uri, diagnostics })
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         Ok(Json(DiagnosticsResult { files }))
     }
 
