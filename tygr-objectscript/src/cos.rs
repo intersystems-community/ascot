@@ -1275,7 +1275,7 @@ pub enum MethodOrFuncCallExpr {
     /// version of the enclosing method instead of a named member.
     Super(Prefix<StringEqCI!("##super"), Ranged<MthArgList>>),
     /// A bare `$`-prefixed function call atom.
-    Function(FunctionCall),
+    Function(Prefix<StringEq!("$"), FunctionCall>),
 }
 
 impl Print for MethodOrFuncCallExpr {
@@ -1315,7 +1315,7 @@ impl TryFrom<ExprOps<()>> for MethodOrFuncCallExpr {
             }
             ExprOps::Base(base) => match *base {
                 ParenedExpr::Normal(prefix) => match prefix.into_inner().into_inner() {
-                    AtomicExpr::FunctionCall(call) => Ok(Self::Function(call.into_inner())),
+                    AtomicExpr::FunctionCall(call) => Ok(Self::Function(call)),
                     AtomicExpr::Member { member, args } => Ok(Self::SelfMethod {
                         member,
                         args: args.ok_or(err)?,
@@ -7460,5 +7460,11 @@ mod regression_tests {
                 .contains("return n")
         );
         assert_eq!(methods[1].body.prefixed.wrapped.print(), "\n quit 1\n");
+    }
+
+    #[test]
+    fn function_as_a_do_argument_prints_its_dollar() {
+        let text = " do $classmethod(\"A\",\"B\"),$case(x,1:$method(o,\"M\"))\n";
+        assert_eq!(ProcedureBody::parse(text).expect("Ok").print(), text);
     }
 }
