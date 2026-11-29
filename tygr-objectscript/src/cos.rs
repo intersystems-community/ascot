@@ -958,13 +958,13 @@ pub trait Keyword: Grammar {
 }
 
 macro_rules! keywords {
-    ($kind:ident, $names:ident [$($extra:literal),*]; $($name:ident: $full:literal $(/ $abbr:literal)?;)*) => {
+    ($kind:ident, $names:ident [$($extra:literal),*]; $($name:ident: $full:literal $(/ $abbr:literal $(not before $next:ty)?)?;)*) => {
         $(
             #[derive(Grammar)]
             #[tygr(inline)]
             pub enum $name {
                 Full(StringEqCI!($full)),
-                $(Abbr(StringEqCI!($abbr)),)?
+                $(Abbr(StringEqCI!($abbr) $(, NotFollowedBy<$next>)?),)?
             }
 
             impl Keyword for $name {
@@ -992,7 +992,8 @@ keywords! {
     KwDo: "Do" / "D";
     KwIf: "If" / "I";
     KwElseIf: "ElseIf";
-    KwElse: "Else" / "E";
+    // IRIS refuses `E {`, but compiles a bare `E` on the line before `Label(a) {`.
+    KwElse: "Else" / "E" not before (MGap, StringEq!("{"));
     KwWhile: "While";
     KwFor: "For" / "F";
     KwGoto: "GoTo" / "G";
@@ -3934,7 +3935,11 @@ impl CommandLike for ElseIfBranch {
 
 impl CommandLike for ElseBranch {
     fn keywords(&self, _start: usize) -> Vec<KeywordUse> {
-        vec![self.kw.spelled()]
+        let mut kw = self.kw.spelled();
+        if let (KwElse::Full(_), Some(Block::Curry(_))) = (&*self.kw, self.body.as_deref()) {
+            kw.abbr = None;
+        }
+        vec![kw]
     }
 }
 
@@ -7297,7 +7302,7 @@ mod regression_tests {
     #[test]
     fn command_keywords_carry_their_offsets_and_documented_spellings() {
         let command =
-            Ranged::<Command>::parse("if x { Quit } elseif y { Quit } E { Quit }").expect("Ok");
+            Ranged::<Command>::parse("if x { Quit } elseif y { Quit } else { Quit }").expect("Ok");
         let keywords = command.keywords(command.start);
         let keywords: Vec<_> = keywords
             .iter()
@@ -7308,7 +7313,7 @@ mod regression_tests {
             [
                 (0, "if", "If", Some("I")),
                 (14, "elseif", "ElseIf", None),
-                (32, "E", "Else", Some("E")),
+                (32, "else", "Else", None),
             ]
         );
         let halt = Command::parse("h").expect("Ok");

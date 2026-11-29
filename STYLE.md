@@ -44,7 +44,7 @@ With `form` alone, any casing passes; with `case` alone, the form written is kep
 | `maxNewPerBlock` | a count | Each `New` past the count in one block or routine body. A nested `{ }` block counts its own. |
 | `maxCommandsPerLine` | a count | Each command past the count on one line. A brace-less `If`, `Else` or `For` and the commands it governs count as one. |
 | `requireDescription.minBodyLines` | a count | A method, or a routine label with a parameter list, whose body has at least that many lines and no description: `///` lines right above the method, comment lines right above the label. `0` asks it of every one; private methods are exempt. |
-| `openBrace.newlineBefore` | `true`, `false` | A line break missing or present between a command and its block's `{`: `true` wants the `{` on its own line, `false` wants `If x {`. |
+| `openBrace.newlineBefore` | `true`, `false` | A line break missing or present between a command and its block's `{`: `true` wants the `{` on its own line, `false` wants `If x {`. The four brace rules leave alone a block that a brace-less `If`, `Else` or `For` governs, as in `For i=1:1:3 If i=2 { Set x=i }`: IRIS compiles it only whole on that line. |
 | `openBrace.newlineAfter` | `true`, `false` | Likewise between a block's `{` and its first command: `true` wants the body to start on the next line. |
 | `closeBrace.newlineBefore` | `true`, `false` | Likewise between a block's last command and its `}`: `true` wants the `}` on its own line. |
 | `closeBrace.newlineAfter` | `true`, `false` | Likewise between a block's `}` and an `Else`, `ElseIf` or `Catch` that follows: `false` wants `} Else {`, `true` wants the keyword on the next line. |
