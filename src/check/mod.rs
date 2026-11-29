@@ -3877,8 +3877,8 @@ fn check_macro_arg_as_expr<'a>(
             reason: "expected an expression".into(),
         })
     })?;
-    let expr = expr.into_inner().into_inner();
-    expr.to_ty(&env.shifted(arg.start), flow).map(drop)
+    let expr = expr.into_inner();
+    Ok(expr.to_ty(&env.shifted(arg.start), flow).map(drop)?)
 }
 
 impl CheckExprInner for Variable {

@@ -834,15 +834,16 @@ impl WorkspaceStruct {
                                     } else {
                                         let mut arg_texts = Vec::with_capacity(args.items.len());
                                         for arg in args.items.iter() {
-                                            arg_texts.push(
-                                                self.expand_arg(
-                                                    definitions,
-                                                    &arg.print(),
-                                                    compile_time,
-                                                    None,
-                                                )?
-                                                .text,
-                                            );
+                                            let expanded = self.expand_arg(
+                                                definitions,
+                                                &arg.print(),
+                                                compile_time,
+                                                None,
+                                            )?;
+                                            arg_texts.push(expanded.text);
+                                            for (kind, _) in expanded.unresolved {
+                                                dones.note_unresolved(kind, &origin);
+                                            }
                                         }
                                         dones.push(
                                             &format!(
@@ -1332,6 +1333,7 @@ impl DoneList {
             .extend(expanded.map.into_iter().map(|(range, origin, precise)| {
                 (start + range.start..start + range.end, origin, precise)
             }));
+        self.unresolved.extend(expanded.unresolved);
     }
 
     // Like `push`, but a `#dim` at column 0 (legal in a routine, where the plain grammar keeps
