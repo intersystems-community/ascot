@@ -127,8 +127,8 @@ pub(crate) type Name = (DocKind, String);
 // refuse it.
 fn uri_path(uri: &str) -> &str {
     let rest = match uri.split_once(':') {
-        Some((scheme, rest)) if !scheme.is_empty() && !scheme.contains(['/', '?', '#']) => rest,
-        _ => uri,
+        Some((scheme, rest)) if scheme.len() > 1 && !scheme.contains(['/', '\\', '?', '#']) => rest,
+        _ => return uri,
     };
     let rest = match rest.strip_prefix("//") {
         Some(authority) => authority
@@ -1637,6 +1637,11 @@ mod tests {
             ("C:\\dir\\Z.inc", Some(DocKind::Inc)),
             ("/Users/a:b/W.cls", Some(DocKind::Cls)),
             ("Base.cls", Some(DocKind::Cls)),
+            ("/x/hash#dir/T.cls", Some(DocKind::Cls)),
+            ("what?/T.mac", Some(DocKind::Rtn)),
+            ("C:\\proj#1\\Z.inc", Some(DocKind::Inc)),
+            ("\\\\?\\C:\\proj\\T.cls", Some(DocKind::Cls)),
+            ("\\\\.\\C:\\proj#1\\T.cls", Some(DocKind::Cls)),
         ] {
             assert_eq!(DocKind::from_uri(uri), kind, "{uri}");
         }
