@@ -1706,11 +1706,20 @@ impl<'a> WorkspaceEnv<'a> {
         })
     }
 
-    // A parameter the merge dropped restricts nothing: `Cls(XMLNAME = "x")` takes every `Cls`.
+    // A generic class's own value binds no instance: %ListOfObjects has "%RegisteredObject".
     fn is_subclass(&self, source: &ClassTy, target: &ClassTy) -> bool {
         let merged = self.merge_class(Cow::Borrowed(source), Cow::Borrowed(target));
         merged.name == target.name
-            && (merged.params.iter()).all(|(param, arg)| target.params.get(param) == Some(arg))
+            && (target.params.iter()).all(|(param, arg)| {
+                let generic = |cls: &str| crate::mask::generic_default(cls, param).is_some();
+                let own = (source.param(param)).or_else(|| {
+                    let (raw, _) = self.ancestry(&source.name).find(|(cls, _)| generic(cls))?;
+                    let own = self.parameter_value(&source.name, param);
+                    own.filter(|own| Some(own) != self.parameter_value(&raw, param).as_ref())
+                });
+                !generic(&target.name)
+                    || own.is_none_or(|own| self.can_assign_to(&own.into(), &unquoted(arg).into()))
+            })
     }
 
     // Whether `has` names `declares`'s class or a subclass of it, type parameters aside: the test
