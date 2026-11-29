@@ -929,7 +929,7 @@ fn drop_derived(cell: &RefCell<DocCache>, expansion: bool) {
 
 /// Sources asked in order. A document is the first source's that has it; a source that fails is
 /// passed over, and its failure is the answer only when no later source has the document.
-pub(crate) struct Chain(pub(crate) Vec<Box<dyn IrisContext>>);
+pub struct Chain(pub Vec<Box<dyn IrisContext>>);
 
 impl Chain {
     fn first<T>(
