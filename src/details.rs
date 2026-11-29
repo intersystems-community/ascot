@@ -1117,7 +1117,7 @@ fn method_kind(
 }
 
 // A SQL name as a keyword value: bare, or in quotes.
-fn sql_name(value: &cos::KeywordValue) -> String {
+fn sql_name(value: &cos::KeywordSqlName) -> String {
     value.print().trim_matches('"').to_string()
 }
 

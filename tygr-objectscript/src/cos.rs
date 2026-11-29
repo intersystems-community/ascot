@@ -1936,8 +1936,9 @@ char_class!(pub IsSymbolFirst, "ObjectScript symbols (i.e., letters or %)", |ch|
 char_class!(pub IsSymbolRest, "letter/digit/%", |ch| {
     is_letter(ch) || ch.is_ascii_digit() || ch == '%'
 });
+char_class!(pub IsKeywordValue, "keyword name (i.e., letters, digits, or one of \"_%./-\")", |ch| is_letter(ch) || ch.is_ascii_digit() || matches!(ch, '_' | '/' | '-' | '%' | '.'));
 // Not `is_whitespace`: IRIS 2026.2 reads U+00A0 or U+3000 as a character of the value, not a space.
-char_class!(pub IsKeywordValue, "keyword value (i.e., anything but a space or one of `\"(),:;=[]{}`)", |ch| !matches!(ch, ' ' | '\t' | '\n' | '\r' | '"' | '(' | ')' | ',' | ':' | ';' | '=' | '[' | ']' | '{' | '}'));
+char_class!(pub IsKeywordText, "keyword text (i.e., anything but a space or one of `\"(),:;=[]{}`)", |ch| !matches!(ch, ' ' | '\t' | '\n' | '\r' | '"' | '(' | ')' | ',' | ':' | ';' | '=' | '[' | ']' | '{' | '}'));
 char_class!(pub IsWhitespace, "whitespace", |ch| ch.is_whitespace());
 char_class!(pub IsNotNL, "not_newline", |ch| ch != '\n');
 
@@ -2391,11 +2392,11 @@ pub struct TypeParam {
 type WithSpace<X> = (X, Space);
 
 #[derive(Grammar)]
-pub enum KeywordValueEnum {
+pub enum KeywordValueEnum<Bare> {
     // `Data = (Tags(ELEMENTS))` names a collection's subvalues as an index key does, but IRIS
     // reads this form case-sensitively, unlike the `On` clause's.
     Atom(
-        StringOf1<IsKeywordValue>,
+        Bare,
         Option<Either<StringEq!("(KEYS)"), StringEq!("(ELEMENTS)")>>,
     ),
     String(OSString),
@@ -2408,7 +2409,11 @@ pub enum KeywordValueEnum {
 }
 
 #[derive(Grammar)]
-pub struct KeywordValue(Raw<KeywordValueEnum>);
+pub struct KeywordValue<Bare = StringOf1<IsKeywordValue>>(Raw<KeywordValueEnum<Bare>>);
+
+pub type KeywordText = KeywordValue<StringOf1<IsKeywordText>>;
+pub type KeywordSqlName =
+    KeywordValue<Either<(sql::Identifier, KeywordEnd), StringOf1<IsKeywordValue>>>;
 
 // The class may be `..#NAME`, a class parameter's value, in ascot's declarations (see
 // `SignatureType`).
@@ -2556,13 +2561,13 @@ pub enum ClassKeyword {
     // `""` is how IRIS writes "no class type", on every non-persistent class it exports.
     ClassType(Valued<StringEqCI!("ClassType"), Either<ClassType, StringEq!("\"\"")>>),
     ClientDataType(Valued<StringEqCI!("ClientDataType"), KeywordValue>),
-    ClientName(Valued<StringEqCI!("ClientName"), KeywordValue>),
+    ClientName(Valued<StringEqCI!("ClientName"), KeywordText>),
     CompileAfter(Valued<StringEqCI!("CompileAfter"), KeywordValue>),
     DdlAllowed(Flag<StringEqCI!("DdlAllowed")>),
     DependsOn(Valued<StringEqCI!("DependsOn"), KeywordValue>),
     Deprecated(Flag<StringEqCI!("Deprecated")>),
     Final(Flag<StringEqCI!("Final")>),
-    GeneratedBy(Valued<StringEqCI!("GeneratedBy"), KeywordValue>),
+    GeneratedBy(Valued<StringEqCI!("GeneratedBy"), KeywordText>),
     Hidden(Flag<StringEqCI!("Hidden")>),
     Inheritance(Valued<StringEqCI!("Inheritance"), Inheritance>),
     Language(Valued<StringEqCI!("Language"), MethodLanguage>),
@@ -2577,10 +2582,10 @@ pub enum ClassKeyword {
     SoapBindingStyle(Valued<StringEqCI!("SoapBindingStyle"), KeywordValue>),
     SoapBodyUse(Valued<StringEqCI!("SoapBodyUse"), KeywordValue>),
     SqlCategory(Valued<StringEqCI!("SqlCategory"), KeywordValue>),
-    SqlRowIdName(Valued<StringEqCI!("SqlRowIdName"), KeywordValue>),
+    SqlRowIdName(Valued<StringEqCI!("SqlRowIdName"), KeywordSqlName>),
     SqlRowIdPrivate(Flag<StringEqCI!("SqlRowIdPrivate")>),
-    SqlTableName(Valued<StringEqCI!("SqlTableName"), KeywordValue>),
-    StorageStrategy(Valued<StringEqCI!("StorageStrategy"), KeywordValue>),
+    SqlTableName(Valued<StringEqCI!("SqlTableName"), KeywordSqlName>),
+    StorageStrategy(Valued<StringEqCI!("StorageStrategy"), KeywordText>),
     System(Valued<StringEqCI!("System"), KeywordValue>),
     ViewQuery(Valued<StringEqCI!("ViewQuery"), KeywordValue>),
 }
@@ -2634,9 +2639,9 @@ impl HasMemberKeyword for ProjectionKeyword {
 pub enum MethodKeyword {
     Member(MemberKeyword),
     Abstract(Flag<StringEqCI!("Abstract")>),
-    ClientName(Valued<StringEqCI!("ClientName"), KeywordValue>),
+    ClientName(Valued<StringEqCI!("ClientName"), KeywordText>),
     CodeMode(Valued<StringEqCI!("CodeMode"), CodeMode>),
-    ExternalProcName(Valued<StringEqCI!("ExternalProcName"), KeywordValue>),
+    ExternalProcName(Valued<StringEqCI!("ExternalProcName"), KeywordText>),
     Final(Flag<StringEqCI!("Final")>),
     ForceGenerate(Flag<StringEqCI!("ForceGenerate")>),
     GenerateAfter(Valued<StringEqCI!("GenerateAfter"), KeywordValue>),
@@ -2649,14 +2654,14 @@ pub enum MethodKeyword {
     Requires(Valued<StringEqCI!("Requires"), KeywordValue>),
     ReturnResultsets(Flag<StringEqCI!("ReturnResultsets")>),
     ServerOnly(Valued<StringEqCI!("ServerOnly"), Bit>),
-    SoapAction(Valued<StringEqCI!("SoapAction"), KeywordValue>),
+    SoapAction(Valued<StringEqCI!("SoapAction"), KeywordText>),
     SoapBindingStyle(Valued<StringEqCI!("SoapBindingStyle"), KeywordValue>),
     SoapBodyUse(Valued<StringEqCI!("SoapBodyUse"), KeywordValue>),
-    SoapMessageName(Valued<StringEqCI!("SoapMessageName"), KeywordValue>),
-    SoapNameSpace(Valued<StringEqCI!("SoapNameSpace"), KeywordValue>),
-    SoapRequestMessage(Valued<StringEqCI!("SoapRequestMessage"), KeywordValue>),
-    SoapTypeNameSpace(Valued<StringEqCI!("SoapTypeNameSpace"), KeywordValue>),
-    SqlName(Valued<StringEqCI!("SqlName"), KeywordValue>),
+    SoapMessageName(Valued<StringEqCI!("SoapMessageName"), KeywordText>),
+    SoapNameSpace(Valued<StringEqCI!("SoapNameSpace"), KeywordText>),
+    SoapRequestMessage(Valued<StringEqCI!("SoapRequestMessage"), KeywordText>),
+    SoapTypeNameSpace(Valued<StringEqCI!("SoapTypeNameSpace"), KeywordText>),
+    SqlName(Valued<StringEqCI!("SqlName"), KeywordSqlName>),
     SqlProc(Flag<StringEqCI!("SqlProc")>),
     SqlRoutine(Valued<StringEqCI!("SqlRoutine"), KeywordValue>),
     WebMethod(Flag<StringEqCI!("WebMethod")>),
@@ -2679,7 +2684,7 @@ pub enum PropertyKeyword {
     Aliases(Valued<StringEqCI!("Aliases"), KeywordValue>),
     Calculated(Flag<StringEqCI!("Calculated")>),
     Cardinality(Valued<StringEqCI!("Cardinality"), Cardinality>),
-    ClientName(Valued<StringEqCI!("ClientName"), KeywordValue>),
+    ClientName(Valued<StringEqCI!("ClientName"), KeywordText>),
     Collection(Valued<StringEqCI!("Collection"), KeywordValue>),
     ComputeLocalOnly(Flag<StringEqCI!("ComputeLocalOnly")>),
     Deferred(Flag<StringEqCI!("Deferred")>),
@@ -2697,8 +2702,8 @@ pub enum PropertyKeyword {
     SqlComputeCode(Valued<StringEqCI!("SqlComputeCode"), KeywordValue>),
     SqlComputed(Flag<StringEqCI!("SqlComputed")>),
     SqlComputeOnChange(Valued<StringEqCI!("SqlComputeOnChange"), KeywordValue>),
-    SqlFieldName(Valued<StringEqCI!("SqlFieldName"), KeywordValue>),
-    SqlListDelimiter(Valued<StringEqCI!("SqlListDelimiter"), KeywordValue>),
+    SqlFieldName(Valued<StringEqCI!("SqlFieldName"), KeywordSqlName>),
+    SqlListDelimiter(Valued<StringEqCI!("SqlListDelimiter"), KeywordText>),
     SqlListType(Valued<StringEqCI!("SqlListType"), KeywordValue>),
     Transient(Flag<StringEqCI!("Transient")>),
 }
@@ -2708,10 +2713,10 @@ pub enum PropertyKeyword {
 pub enum ParameterKeyword {
     Member(MemberKeyword),
     Abstract(Flag<StringEqCI!("Abstract")>),
-    Constraint(Valued<StringEqCI!("Constraint"), KeywordValue>),
+    Constraint(Valued<StringEqCI!("Constraint"), KeywordText>),
     Encoded(Flag<StringEqCI!("Encoded")>),
     Final(Flag<StringEqCI!("Final")>),
-    Flags(Valued<StringEqCI!("Flags"), KeywordValue>),
+    Flags(Valued<StringEqCI!("Flags"), KeywordText>),
 }
 
 #[derive(Grammar)]
@@ -2738,7 +2743,7 @@ pub enum IndexKeyword {
     IdKey(Flag<StringEqCI!("IdKey")>),
     PrimaryKey(Flag<StringEqCI!("PrimaryKey")>),
     ShardKey(Flag<StringEqCI!("ShardKey")>),
-    SqlName(Valued<StringEqCI!("SqlName"), KeywordValue>),
+    SqlName(Valued<StringEqCI!("SqlName"), KeywordSqlName>),
     Type(Valued<StringEqCI!("Type"), IndexType>),
     Unique(Flag<StringEqCI!("Unique")>),
 }
@@ -2747,17 +2752,17 @@ pub enum IndexKeyword {
 #[derive(Grammar)]
 pub enum QueryKeyword {
     Member(MemberKeyword),
-    ClientName(Valued<StringEqCI!("ClientName"), KeywordValue>),
+    ClientName(Valued<StringEqCI!("ClientName"), KeywordText>),
     Final(Flag<StringEqCI!("Final")>),
     Private(Flag<StringEqCI!("Private")>),
     Requires(Valued<StringEqCI!("Requires"), KeywordValue>),
     SoapBindingStyle(Valued<StringEqCI!("SoapBindingStyle"), KeywordValue>),
     SoapBodyUse(Valued<StringEqCI!("SoapBodyUse"), KeywordValue>),
-    SoapNameSpace(Valued<StringEqCI!("SoapNameSpace"), KeywordValue>),
-    SqlName(Valued<StringEqCI!("SqlName"), KeywordValue>),
+    SoapNameSpace(Valued<StringEqCI!("SoapNameSpace"), KeywordText>),
+    SqlName(Valued<StringEqCI!("SqlName"), KeywordSqlName>),
     SqlProc(Flag<StringEqCI!("SqlProc")>),
     SqlView(Flag<StringEqCI!("SqlView")>),
-    SqlViewName(Valued<StringEqCI!("SqlViewName"), KeywordValue>),
+    SqlViewName(Valued<StringEqCI!("SqlViewName"), KeywordSqlName>),
     WebMethod(Flag<StringEqCI!("WebMethod")>),
 }
 
@@ -2770,10 +2775,10 @@ pub enum TriggerKeyword {
     Final(Flag<StringEqCI!("Final")>),
     Foreach(Valued<StringEqCI!("Foreach"), KeywordValue>),
     Language(Valued<StringEqCI!("Language"), KeywordValue>),
-    NewTable(Valued<StringEqCI!("NewTable"), KeywordValue>),
-    OldTable(Valued<StringEqCI!("OldTable"), KeywordValue>),
+    NewTable(Valued<StringEqCI!("NewTable"), KeywordSqlName>),
+    OldTable(Valued<StringEqCI!("OldTable"), KeywordSqlName>),
     Order(Valued<StringEqCI!("Order"), KeywordValue>),
-    SqlName(Valued<StringEqCI!("SqlName"), KeywordValue>),
+    SqlName(Valued<StringEqCI!("SqlName"), KeywordSqlName>),
     Time(Valued<StringEqCI!("Time"), KeywordValue>),
     UpdateColumnList(Valued<StringEqCI!("UpdateColumnList"), KeywordValue>),
 }
@@ -2785,16 +2790,16 @@ pub enum ForeignKeyKeyword {
     NoCheck(Flag<StringEqCI!("NoCheck")>),
     OnDelete(Valued<StringEqCI!("OnDelete"), KeywordValue>),
     OnUpdate(Valued<StringEqCI!("OnUpdate"), KeywordValue>),
-    SqlName(Valued<StringEqCI!("SqlName"), KeywordValue>),
+    SqlName(Valued<StringEqCI!("SqlName"), KeywordSqlName>),
 }
 
 /// KEY=ROBJ_xdata.
 #[derive(Grammar)]
 pub enum XDataKeyword {
     Member(MemberKeyword),
-    MimeType(Valued<StringEqCI!("MimeType"), KeywordValue>),
-    SchemaSpec(Valued<StringEqCI!("SchemaSpec"), KeywordValue>),
-    XMLNamespace(Valued<StringEqCI!("XMLNamespace"), KeywordValue>),
+    MimeType(Valued<StringEqCI!("MimeType"), KeywordText>),
+    SchemaSpec(Valued<StringEqCI!("SchemaSpec"), KeywordText>),
+    XMLNamespace(Valued<StringEqCI!("XMLNamespace"), KeywordText>),
 }
 
 /// KEY=ROBJ_projection.
