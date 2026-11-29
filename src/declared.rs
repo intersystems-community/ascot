@@ -18,6 +18,11 @@ use crate::details::ClassDetails;
 /// The declaration format's version, semver: a file is readable while its major part matches.
 pub(crate) const DECLARATIONS_VERSION: &str = "1.1.0";
 
+/// The major part of a format's version, a declaration file's or a style's.
+pub(crate) fn major(version: &str) -> &str {
+    version.split('.').next().unwrap_or_default()
+}
+
 /// One namespace as `ascot declare` writes it: each `IrisContext` lookup as a map from its
 /// argument to its answer. A class holds only its own members; ascot walks its superclasses.
 #[derive(Serialize, Deserialize, Default)]
@@ -50,7 +55,6 @@ impl Declarations {
         let text = if text.is_empty() { bytes } else { &text[..] };
         let declarations: Self = serde_json::from_slice(text)
             .map_err(|e| format!("not an ascot declaration file: {e}"))?;
-        let major = |v: &str| v.split('.').next().unwrap_or_default().to_string();
         if major(&declarations.version) != major(DECLARATIONS_VERSION) {
             return Err(format!(
                 "written by an incompatible ascot (format {}, this one reads {}); regenerate it \

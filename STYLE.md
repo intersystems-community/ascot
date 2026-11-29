@@ -4,6 +4,7 @@ A style is a JSON file passed with `--style <file>` to `analyze`, `format` and `
 
 ```json
 {
+  "version": "1.0",
   "command": { "form": "long", "case": "pascal", "allowPostconditionOnArgument": false },
   "commandDo": { "form": "short", "allowPostconditionOnArgument": true },
   "function": { "form": "long", "case": "pascal" },
@@ -21,6 +22,8 @@ A style is a JSON file passed with `--style <file>` to `analyze`, `format` and `
   "indent": { "unit": "    " }
 }
 ```
+
+`version` says which version of this format the style is written for, so that ascot can tell a style it reads from one it doesn't. A style is read while the part of its version before the dot is ascot's own, `1` today: `"1.0"` and `"1.7"` are read, and `"2.0"` is refused with a message naming both versions. A style without `version` is read as the current format.
 
 ## Keywords
 

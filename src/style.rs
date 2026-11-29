@@ -5,10 +5,15 @@
 use crate::bindings::{
     CommandStyle, FunctionStyle, KeywordCase, KeywordForm, Style, VariableStyle,
 };
+use crate::declared::major;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use tygr_objectscript::cos::{KeywordKind, KeywordUse};
+
+/// The style format's version: a style is readable while its major part matches, and one without
+/// a version is read as this one.
+pub const STYLE_VERSION: &str = "1.0";
 
 // A `Style`, resolved once per workspace: `rules` as given, keyword styles merged.
 pub struct Styles {
@@ -144,6 +149,8 @@ pub fn parse(json: &str) -> Result<Style, String> {
 }
 
 pub fn from_value(input: Value) -> Result<Style, String> {
+    // Before the keys are read: a style of another format may hold some this ascot doesn't know.
+    check_version(input.get("version").unwrap_or(&Value::Null))?;
     let style: Style = serde_json::from_value(input.clone()).map_err(|err| err.to_string())?;
     // The generated types ignore keys they don't know; a misspelled one must not silently do
     // nothing, so compare against what was actually understood.
@@ -151,10 +158,29 @@ pub fn from_value(input: Value) -> Result<Style, String> {
     if let Some(key) = unknown_key(&input, &known, "") {
         return Err(format!("unknown field `{key}`"));
     }
+    validate(&style)?;
+    Ok(style)
+}
+
+/// Why `style` can't be applied, if it can't: its format version isn't one this ascot reads, or
+/// one of its values doesn't hold.
+pub fn validate(style: &Style) -> Result<(), String> {
+    check_version(&serde_json::json!(style.version))?;
     if style.indent.as_ref().is_some_and(|i| !is_indent(&i.unit)) {
         return Err("`indent.unit` must be spaces or a tab".to_string());
     }
-    Ok(style)
+    Ok(())
+}
+
+// `version` as the JSON holds it: null is a style without one, and a number is no version.
+fn check_version(version: &Value) -> Result<(), String> {
+    match version {
+        Value::Null => Ok(()),
+        Value::String(v) if major(v) == major(STYLE_VERSION) => Ok(()),
+        _ => Err(format!(
+            "this style is format {version}; this ascot reads \"{STYLE_VERSION}\""
+        )),
+    }
 }
 
 /// Whether `unit` can indent a line: spaces or a tab, not nothing, which would make commands labels.
@@ -378,5 +404,22 @@ mod tests {
             "{err}"
         );
         assert!(parse("{}").is_ok());
+    }
+
+    #[test]
+    fn parse_reads_its_own_major_version_or_none_and_refuses_another() {
+        assert!(parse("{}").is_ok());
+        for version in ["null", r#""1.0""#, r#""1.7""#, r#""1""#] {
+            let json = format!(r#"{{"version": {version}}}"#);
+            assert!(parse(&json).is_ok(), "{json}");
+        }
+        // Whatever else the style holds: `rule` may be a key of the format it was written in.
+        for version in [r#""2.0""#, r#""""#, "1"] {
+            let err = parse(&format!(r#"{{"version": {version}, "rule": true}}"#)).unwrap_err();
+            assert_eq!(
+                err,
+                format!(r#"this style is format {version}; this ascot reads "{STYLE_VERSION}""#)
+            );
+        }
     }
 }

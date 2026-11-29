@@ -327,6 +327,8 @@ interface common {
     // overrides it field by field for one; `function` and `function-<name>` do the same for
     // intrinsic functions, `variable` and `variable-<name>` for system variables.
     record style {
+        // The format version it is written for, such as `1.0`; none is the current one.
+        version: option<string>,
         // `Return` leaves a method or procedure; `Quit` is for loops and `Try` blocks.
         allow-quit-for-return: option<bool>,
         // A formal argument without a default after one with a default.
