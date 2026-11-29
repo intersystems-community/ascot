@@ -2067,7 +2067,7 @@ impl Validate for PackageAndClassName {
         self.items
             .iter()
             .skip(1)
-            .all(|name| name.print().chars().next().unwrap().is_ascii_alphabetic())
+            .all(|name| is_letter(name.print().chars().next().unwrap()))
     }
 }
 
@@ -2094,8 +2094,7 @@ pub struct ShortPackageAndClassName {
 }
 
 type IsShortPackageAndClassNameFirst = IsLetterOrPercent;
-char_class!(pub IsLetterOrPercent, "letter or percent sign", |c| c
-    .is_ascii_alphabetic()
+char_class!(pub IsLetterOrPercent, "letter or percent sign", |c| is_letter(c)
     || c == '%');
 
 type IsPackageAndClassNameRemaining = IsLetterOrNumberIncludingUnicode;
