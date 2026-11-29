@@ -6,6 +6,8 @@ open it. Submit PRs from a fork.
 Maintainers may open a PR from a branch without an issue for internal changes
 (CI, tests, tooling); label it `internal` to leave it out of the release notes.
 
+A PR's title is at most 60 characters and its description at most 600; CI checks both.
+
 ## Development
 
 ```sh
