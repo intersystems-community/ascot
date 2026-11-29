@@ -61,20 +61,30 @@ const connected = await createWorkspace(new MyIris());
 ```
 
 Or extend `Atelier` with the two Atelier REST API requests, `query` (the rows of
-`/action/query` as a JSON array) and `getDoc` (the text of `/doc/{name}`), and let ascot make
+`/action/query` as a JSON array) and `getDoc` (the document `/doc/{name}`), and let ascot make
 the lookups itself:
 
 ```ts
-import { Atelier } from "@intersystems-community/ascot";
+import { Atelier, type Doc } from "@intersystems-community/ascot";
 
 class MyAtelier extends Atelier {
-  override async getDoc(name: string): Promise<string | undefined> {
-    return undefined; // GET /doc/{name}, e.g. with your own credentials and session
+  override async getDoc(name: string, version: string | undefined): Promise<Doc> {
+    return { tag: "absent" }; // GET /doc/{name}, e.g. with your own credentials and session
   }
 }
 
 const connected = await createWorkspace(new MyAtelier());
 ```
+
+`getDoc` gives one of three answers. `{ tag: "content", val: { text, version } }` is the
+document: its lines joined with `\n`, and Atelier's `ts` as its version. `{ tag: "unchanged" }`
+says the document still is the `version` passed in, the one `content` last answered for it:
+send it as `If-None-Match`, and IRIS answers 304 when it is. `{ tag: "absent" }` says there is
+no such document, or no longer.
+
+Send every request to the server. ascot keeps what it learned, decides how often to ask again,
+and checks a document again when something it used has changed there, so a host needs no cache
+or timer of its own.
 
 A list of these is asked in order, the first source that holds a document answering for it, so
 `createWorkspace([fs.readFileSync(".ascot/iris-community-2026.2.ascot.decls"), new MyAtelier()])`

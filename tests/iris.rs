@@ -4,8 +4,8 @@
 
 #![cfg(feature = "network")]
 
-use ascot::IrisContext;
-use ascot::bindings::MemberKind;
+use ascot::bindings::{Doc, MemberKind};
+use ascot::{Atelier, IrisContext};
 
 fn iris() -> Option<Box<dyn IrisContext>> {
     let Ok(url) = std::env::var("ASCOT_TEST_IRIS") else {
@@ -65,6 +65,24 @@ fn system_include_has_its_source() {
     let inc = iris.get_inc("%occStatus").unwrap().expect("%occStatus.inc");
     assert!(inc.text.contains("#define"), "{}", inc.text);
     assert!(iris.get_inc("NoSuchInclude").unwrap().is_none());
+}
+
+#[test]
+fn a_document_is_unchanged_at_the_version_it_came_with() {
+    let Ok(url) = std::env::var("ASCOT_TEST_IRIS") else {
+        return;
+    };
+    let raw = ascot::RawAtelier::connect(&url, "%SYS").unwrap();
+    let Ok(Doc::Content(inc)) = raw.get_doc("%occStatus.inc", None) else {
+        panic!("%occStatus.inc");
+    };
+    let same = raw.get_doc("%occStatus.inc", Some(&inc.version));
+    assert_eq!(same, Ok(Doc::Unchanged));
+    assert_eq!(
+        raw.get_doc("%occStatus.inc", Some("another")),
+        Ok(Doc::Content(inc))
+    );
+    assert_eq!(raw.get_doc("NoSuchInclude.inc", None), Ok(Doc::Absent));
 }
 
 #[test]

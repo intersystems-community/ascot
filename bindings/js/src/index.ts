@@ -7,10 +7,12 @@ import type {
 } from "../generated/interfaces/iris-ascot-common.js";
 // Written by scripts/build.sh: the bundled declarations, as a `new URL("./file", import.meta.url)`,
 // the one form of asset reference a bundler resolves at build time and carries into its output.
+import type { Doc } from "../generated/interfaces/iris-ascot-imported.js";
 import { file as declarations, release } from "../lib/declarations.js";
 import { Atelier, IrisContext } from "./imports.js";
 
 export type * from "../generated/interfaces/iris-ascot-common.js";
+export type { Doc, DocText } from "../generated/interfaces/iris-ascot-imported.js";
 export { Atelier, IrisContext };
 
 type Root = typeof import("../generated/ascot.js");
@@ -132,8 +134,8 @@ class FailingAtelier extends Atelier {
 	override query(sql: string, params: string[]): Promise<string> {
 		return payload(() => this.inner.query(sql, params));
 	}
-	override getDoc(name: string): Promise<string | undefined> {
-		return payload(() => this.inner.getDoc(name));
+	override getDoc(name: string, version: string | undefined): Promise<Doc> {
+		return payload(() => this.inner.getDoc(name, version));
 	}
 	override docUri(name: string): Promise<string | undefined> {
 		return this.inner.docUri(name);

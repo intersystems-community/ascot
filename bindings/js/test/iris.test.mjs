@@ -30,14 +30,17 @@ class FetchAtelier extends Atelier {
     return JSON.stringify(body.result?.content ?? []);
   }
 
-  async getDoc(name) {
+  // IRIS answers 304 to the `ts` the document still has, sent as `If-None-Match`.
+  async getDoc(name, version) {
     const response = await fetch(`${this.base}/doc/${encodeURIComponent(name)}`, {
-      headers: this.headers,
+      headers: version === undefined ? this.headers : { ...this.headers, "If-None-Match": version },
     });
-    if (response.status === 404) return undefined;
+    if (response.status === 304) return { tag: "unchanged" };
+    if (response.status === 404) return { tag: "absent" };
     if (!response.ok) throw new Error(`doc: HTTP ${response.status}`);
-    const lines = (await response.json()).result?.content ?? [];
-    return lines.length ? lines.join("\n") : undefined;
+    const { content: lines = [], ts = "" } = (await response.json()).result ?? {};
+    if (!lines.length) return { tag: "absent" };
+    return { tag: "content", val: { text: lines.join("\n"), version: ts } };
   }
 }
 
@@ -89,9 +92,15 @@ test(
     skip: !process.env.ASCOT_TEST_IRIS && "ASCOT_TEST_IRIS is unset",
   },
   async () => {
-    assert.deepEqual(await check(new FetchAtelier(process.env.ASCOT_TEST_IRIS)), [
+    const atelier = new FetchAtelier(process.env.ASCOT_TEST_IRIS);
+    assert.deepEqual(await check(atelier), [
       ["error", "A6851", "Cannot find label 'NoSuchLabel' in routine '%SYS.API'"],
     ]);
+    const { tag, val } = await atelier.getDoc("%occStatus.inc");
+    assert.equal(tag, "content");
+    assert.deepEqual(await atelier.getDoc("%occStatus.inc", val.version), { tag: "unchanged" });
+    assert.equal((await atelier.getDoc("%occStatus.inc", "another")).tag, "content");
+    assert.deepEqual(await atelier.getDoc("NoSuch.inc"), { tag: "absent" });
   },
 );
 

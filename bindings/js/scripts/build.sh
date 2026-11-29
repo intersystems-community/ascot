@@ -30,8 +30,9 @@ mkdir -p "$GEN"
 # --async-mode jspi is what lets the sync get-cls/get-inc/get-int-or-mac imports suspend on an async
 # host (JS Promise Integration) instead of needing a worker. Every query export is listed as
 # async: any of them may need a routine's macro expansion, which fetches `#include`s through
-# get-inc, and a suspend inside an export not listed here throws `SuspendError`. open/close
-# never reach an import (they only parse the header and cache), so they stay sync.
+# get-inc, or validate what a check took from the server, and a suspend inside an export not
+# listed here throws `SuspendError`. open/close never reach an import (they only parse the
+# header and cache), so they stay sync; now-ms, the clock, answers at once and is not listed.
 npx jco transpile "$COMPONENT" \
 	--name ascot \
 	--map "iris:ascot/imported=../dist/imports.js" \
