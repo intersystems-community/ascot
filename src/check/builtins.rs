@@ -839,9 +839,9 @@ impl CheckExprInner for cos::FunctionCall {
     }
 }
 
-// `Set $PIECE(x, ..) = v` (likewise `$EXTRACT`, `$LIST`, `$BIT`, ...) on an undefined `x` is fine:
-// it starts from the empty string, so the target is defined from here on rather than read; then
-// the call is checked as a read.
+// `Set $PIECE(x, ..) = v` (likewise `$EXTRACT`, `$LIST`, `$BIT`, ...) changes part of `x`: it reads
+// a defined `x` and takes an undefined one as the empty string, so the target is defined from here
+// on, with a value no longer known; then the call is checked as a read.
 fn check_set_fun<'a, C>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
@@ -852,13 +852,13 @@ fn check_set_fun<'a, C>(
 ) -> Result<(), QuasiTypeError> {
     if let Some(variable) = base
         && let Left(local) = variable.as_local(env, flow)?
-        && flow
-            .handle_get(local.clone())?
-            .to_maybe_ty(env)
-            .maybe_defined()
-            .is_none()
     {
-        flow.handle_set(local, Ty::from("%String").into(), range)?;
+        let ty = flow.handle_get(local.clone())?.to_maybe_ty(env);
+        if !ty.maybe_undefined() {
+            flow.handle_ref(local.clone())?;
+        }
+        let ty = ty.maybe_defined().cloned().unwrap_or(Ty::from("%String"));
+        flow.handle_set(local, ty.into(), range)?;
     }
     check(env, flow, c).map(drop)
 }
