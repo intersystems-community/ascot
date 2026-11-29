@@ -1443,10 +1443,11 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Index option '{option}' is out of order: they go PAD_INDEX, FILLFACTOR, IGNORE_DUP_KEY, DROP_EXISTING, STATISTICS_NORECOMPUTE, each once"]
     SqlIndexOptionOrder { option: String },
-    /// The number after `%SAMPLE_PERCENT`, in `TUNE TABLE` or `COLLECT STATISTICS`, is outside its
-    /// range. IRIS reads it as the share of rows to sample, greater than 0 and at most 1, so `0.5`
-    /// samples half the rows. Otherwise IRIS refuses to compile the class (SQLCODE -1,
-    /// `Percentage range (0 to 1] expected`). Write the share as a fraction, `0.5` for 50 percent.
+    /// The share after `%SAMPLE_PERCENT`, in `TUNE TABLE` or `COLLECT STATISTICS`, is outside its
+    /// range. IRIS reads a number as the share of rows to sample, greater than 0 and at most 1, so
+    /// `0.5` samples half the rows. In quotes it also takes a percentage, `'50%'`. Otherwise IRIS
+    /// refuses to compile the class (SQLCODE -1, `Percentage range (0 to 1] expected`). Write the
+    /// share as a fraction, `0.5`, or as a quoted percentage, `'50%'`.
     ///
     /// ```objectscript
     /// Class Demo.SqlPercentRange
@@ -1461,7 +1462,7 @@ type_error_kinds! {
     /// ```
     #[code = "A4912"]
     #[severity = Error]
-    #[message = "%SAMPLE_PERCENT takes a number greater than 0 and at most 1, not {value}"]
+    #[message = "%SAMPLE_PERCENT takes a number greater than 0 and at most 1, or a percentage such as '50%', not {value}"]
     SqlPercentRange { value: String },
     /// Embedded SQL names a table, column or stored procedure that no class in the workspace
     /// provides. The IRIS classes come from an `ascot declare` file without SQL names. A class of

@@ -296,10 +296,26 @@ impl Walker<'_> {
         }
     }
 
-    // `%SAMPLE_PERCENT` is a share of the rows, in (0, 1] (measured on 2026.2).
-    fn sample_percent(&self, share: &Ranged<tygr_objectscript::sql::Number>) {
+    // `%SAMPLE_PERCENT` is a share of the rows, in (0, 1]; a string is read as ObjectScript reads a
+    // number, and up to its `%` as a percentage: '50 %' and '5e1%' are a half, ' 50%' is 0
+    // (measured on 2026.2).
+    fn sample_percent(&self, share: &Ranged<Literal>) {
         let value = share.ranged.print();
-        if !value.parse::<f64>().is_ok_and(|v| v > 0.0 && v <= 1.0)
+        let fraction = match &share.ranged {
+            Literal::Numeric(_) => value.parse::<f64>().ok(),
+            Literal::String(_) => {
+                let text = &value[1..value.len() - 1];
+                let (number, scale) = match text.split_once('%') {
+                    Some((number, _)) => (number, 100.0),
+                    None => (text, 1.0),
+                };
+                (crate::check::types::numeric_prefix(number)
+                    .parse::<f64>()
+                    .ok())
+                .map(|v| v / scale)
+            }
+        };
+        if !fraction.is_some_and(|v| v > 0.0 && v <= 1.0)
             && let Some(check) = self.check
         {
             check.report(TypeErrorKind::SqlPercentRange { value }, &share.range());
