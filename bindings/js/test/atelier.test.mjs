@@ -192,3 +192,18 @@ test("a class a declaration file ahead answers is never asked of the server", as
   const asked = server.asked();
   assert.ok(!asked.some((request) => request.includes("Lib.A")), asked.join());
 });
+
+// A code action reads the check, which asks the server when it is made and when it is validated.
+test("a code action is answered when its check asks the server", async (t) => {
+  const wait = clock(t);
+  const server = new FakeAtelier();
+  server.classes.set("Lib.A", { version: "v1", methods: ["Foo"] });
+  const workspace = await createWorkspace(server, { command: { form: "long" } });
+  await workspace.open("Use.cls", caller);
+  const range = { start: { line: 4, character: 0 }, end: { line: 4, character: 30 } };
+  assert.deepEqual(await workspace.codeActions("Use.cls", range), []);
+  assert.ok(server.asked().includes("class Lib.A"));
+  wait(5000);
+  assert.deepEqual(await workspace.codeActions("Use.cls", range), []);
+  assert.ok(server.asked().includes("version Lib.A"));
+});
