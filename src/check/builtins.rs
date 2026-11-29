@@ -581,7 +581,9 @@ impl CheckExprInner for cos::FunctionCall {
             FunctionCall::ListGet(c) => {
                 check_read_args(env, flow, [Some(c.list.deref())], "%String")?;
                 check_read_args(env, flow, [opt_arg(&c.position)], "%String")?;
-                check_read_args(env, flow, [arg(&c.default)], "%String")
+                let default = arg(&c.default)
+                    .map_or(Ok(Ty::from("%String")), |default| default.to_ty(env, flow))?;
+                Ok(env.merge_ty(Ty::from("%String"), default).into())
             }
             FunctionCall::ListNext {
                 args: ListNextArgs {
@@ -806,7 +808,7 @@ impl CheckExprInner for cos::FunctionCall {
                         }
                     }
                 }
-                Ok(Ty::from("%String").into())
+                Ok(Ty::Any.into())
             }
             FunctionCall::Compile { args, .. } => check_compile(env, flow, args),
             FunctionCall::ZOrder {
@@ -1666,7 +1668,11 @@ fn check_get<'a>(
                 }
                 .into())
             }
-            Right(_) => Ok(PowerTy::from("%DataType")),
+            Right(ty) => match &target.base {
+                // A global stores an oref as a string; a property's oref is in `r%P`, not `i%P`.
+                AllowMacro::Plain(VariableBase::Public(_) | VariableBase::RowInstance(_)) => Ok(ty),
+                _ => Ok(env.merge_ty(Ty::from("%DataType"), default).into()),
+            },
         },
         // `Member`/`Indirection`/`Sub` are never flow-tracked locals -- read the plain type.
         target => target.to_power_ty(env, flow),
