@@ -65,7 +65,6 @@ identity!(
     DataTypeName,
     IdentifierStart,
     IdentifierPart,
-    WordEnd,
     Identifier,
     DelimitedIdentifierPart,
     DelimitedIdentifier,

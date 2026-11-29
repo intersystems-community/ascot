@@ -36,12 +36,12 @@ pub fn Kw(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// `(StringEqCI!("READ"), NotFollowedBy<WordEnd>)`, a phrase's words a `Space1` apart in a `Phrase`.
+/// `StringEqCI!("READ")`, a phrase's words a `Space1` apart in a `Phrase`.
 fn keyword(spelling: &LitStr) -> TokenStream2 {
     let words: Vec<TokenStream2> = (spelling.value().split(' '))
         .map(|word| {
             let word = LitStr::new(word, spelling.span());
-            quote!((StringEqCI!(#word), NotFollowedBy<WordEnd>))
+            quote!(StringEqCI!(#word))
         })
         .collect();
     match words.as_slice() {

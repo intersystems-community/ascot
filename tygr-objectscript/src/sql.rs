@@ -11,8 +11,9 @@
 use either::Either;
 use tygr::bnf::{Expr, Rules};
 use tygr::*;
-/// A keyword, `Kw!("READ ONLY", "READONLY")`: its words a blank apart, none the start of a longer word (IRIS
-/// reads `NOTBETWEEN`, `BETWEEN1`, `TOP1` and `%NOINDEXa` as names), in its canonical spelling or others.
+/// A keyword, `Kw!("READ ONLY", "READONLY")`: its words a blank apart, in its canonical spelling or others.
+/// The word alone, with no lookahead: where one keyword starts another the longer stands first, and the
+/// blank after a keyword is in the rule that uses it.
 pub use tygr_objectscript_macros::Kw;
 
 use crate::convert::VecSep;
@@ -507,11 +508,6 @@ pub enum IdentifierPart {
     U(StringEq!("_")),
     D(StringEq!("$")),
 }
-
-/// What a keyword must not run into; hidden, so a keyword's EBNF is the word alone.
-#[derive(Grammar, Clone)]
-#[tygr(hidden)]
-pub struct WordEnd(IdentifierPart);
 
 #[derive(Grammar, Clone)]
 pub struct Identifier(Raw<(IdentifierStart, Vec<IdentifierPart>)>);
@@ -1458,9 +1454,9 @@ pub enum SetFunctionType {
     List(Kw!("LIST")),
     XmlAgg(Kw!("XMLAGG")),
     DList(Kw!("%DLIST")),
-    StdDev(Kw!("STDDEV")),
     StdDevPop(Kw!("STDDEV_POP")),
     StdDevSamp(Kw!("STDDEV_SAMP")),
+    StdDev(Kw!("STDDEV")),
     Variance(Kw!("VARIANCE")),
     VarPop(Kw!("VAR_POP")),
     VarSamp(Kw!("VAR_SAMP")),
@@ -1569,7 +1565,7 @@ pub enum WindowFrameBound {
         Space1,
         Kw!("FOLLOWING"),
     ),
-    CurrentRow(Kw!("CURRENT ROW", "CURRENT ROWS")),
+    CurrentRow(Kw!("CURRENT ROWS", "CURRENT ROW")),
 }
 
 /// Conditions joined by OR, the first after the blank `B` its place gives it.
@@ -2172,8 +2168,8 @@ pub struct SourceQuery {
 pub enum SelectOption {
     NoFPlan(Kw!("%NOFPLAN")),
     NoLock(Kw!("%NOLOCK")),
-    Profile(Kw!("%PROFILE")),
     ProfileAll(Kw!("%PROFILE_ALL")),
+    Profile(Kw!("%PROFILE")),
     NoRuntime(Kw!("%NORUNTIME")),
     DoRuntime(Kw!("%DORUNTIME")),
     RowLimit(Kw!("%ROWLIMIT"), Nested<Count, Space1>),
@@ -2635,7 +2631,7 @@ pub enum TruncateOption {
 
 /// Every option word, UPDATE's set; IRIS reserves them, so none names a table (`DELETE %ILOCK FROM t` is refused,
 /// not a DELETE from %ILOCK).
-pub type OptionWord = UpdateOption;
+pub type OptionWord = (UpdateOption, NotFollowedBy<IdentifierPart>);
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct TargetTable {
@@ -2956,7 +2952,7 @@ pub struct ExplainStatement {
 pub enum ExplainOption {
     Alt(Kw!("ALT")),
     All(Kw!("ALL")),
-    Stat(Kw!("STAT", "STATS")),
+    Stat(Kw!("STATS", "STAT")),
     Into(
         Kw!("INTO"),
         Space,
@@ -3106,7 +3102,7 @@ pub struct CubeGranted {
     pub select_kw: Kw!("SELECT"),
     pub columns: Option<(Space, ColumnNameList)>,
     pub on_kw: (Space1, Kw!("ON"), Space1),
-    pub cube_kw: Kw!("CUBE", "CUBES"),
+    pub cube_kw: Kw!("CUBES", "CUBE"),
     pub cubes: (Space1, VecSep<Ident, ArgSep>),
 }
 
@@ -3260,7 +3256,7 @@ pub enum ForeignServerPrivilegeList {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct ForeignServerPrivilegeClause {
     pub foreign_kw: Option<(Kw!("FOREIGN"), Space1)>,
-    pub server_kw: Kw!("SERVER", "SERVERS"),
+    pub server_kw: Kw!("SERVERS", "SERVER"),
     // A table named Servers: GRANT SELECT ON Servers TO u1 is a table grant on IRIS.
     pub servers: (
         Space1,
@@ -3315,7 +3311,7 @@ pub enum CastTarget {
         Kw!("VARCHAR", "CHARACTER VARYING", "CHAR VARYING"),
         OptionalLength,
     ),
-    Char(Kw!("CHAR", "CHARACTER"), OptionalLength),
+    Char(Kw!("CHARACTER", "CHAR"), OptionalLength),
     Datetime(Kw!("DATETIME")),
     Date(Kw!("DATE")),
     Decimal(Kw!("DECIMAL", "DEC"), OptionalPrecisionScale),
@@ -4216,8 +4212,8 @@ pub struct ParameterDeclaration {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 #[tygr(inline)]
 pub enum ParameterMode {
-    In(Kw!("IN")),
     InOut(Kw!("INOUT")),
+    In(Kw!("IN")),
     Out(Kw!("OUT")),
 }
 
@@ -4975,11 +4971,11 @@ pub enum PartitionSpecification {
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum PartitionDatetimeInterval {
-    Day(Kw!("DAY", "DAYS")),
-    Hour(Kw!("HOUR", "HOURS")),
-    Minute(Kw!("MINUTE", "MINUTES")),
-    Month(Kw!("MONTH", "MONTHS")),
-    Year(Kw!("YEAR", "YEARS")),
+    Day(Kw!("DAYS", "DAY")),
+    Hour(Kw!("HOURS", "HOUR")),
+    Minute(Kw!("MINUTES", "MINUTE")),
+    Month(Kw!("MONTHS", "MONTH")),
+    Year(Kw!("YEARS", "YEAR")),
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -5582,8 +5578,8 @@ mod sugar {
         Cot(Kw!("COT"), Args<ValueExpression>),
         Exp(Kw!("EXP"), Args<ValueExpression>),
         Floor(Kw!("FLOOR"), Args<ValueExpression>),
-        Log(Kw!("LOG"), Args<ValueExpression>),
         Log10(Kw!("LOG10"), Args<ValueExpression>),
+        Log(Kw!("LOG"), Args<ValueExpression>),
         Mod(Kw!("MOD"), Args<RR>),
         Pi(Kw!("PI"), Option<Args<()>>),
         Power(Kw!("POWER"), Args<RR>),
@@ -5607,8 +5603,8 @@ mod sugar {
         Length(Kw!("LENGTH"), Args<ValueExpression>),
         LTrim(Kw!("LTRIM"), Args<ValueExpression>),
         Minute(Kw!("MINUTE"), Args<ValueExpression>),
-        Month(Kw!("MONTH"), Args<ValueExpression>),
         MonthName(Kw!("MONTHNAME"), Args<ValueExpression>),
+        Month(Kw!("MONTH"), Args<ValueExpression>),
         Now(Kw!("NOW"), Option<Args<()>>),
         Quarter(Kw!("QUARTER"), Args<ValueExpression>),
         Radians(Kw!("RADIANS"), Args<ValueExpression>),
