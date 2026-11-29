@@ -1376,8 +1376,9 @@ type_error_kinds! {
     #[message = "The length of '{name}' must be a literal or a host variable; the statement fails when it runs"]
     SqlLengthNotLiteral { name: String },
     /// A function with a syntax of its own, such as `CAST(value AS type)`, `TRIM(chars FROM value)`
-    /// or `POSITION(a IN b)`, called with a plain argument list instead. IRIS compiles the class, and
-    /// the statement fails when it first runs (SQLCODE -1 for the example).
+    /// or `POSITION(a IN b)`, is called with a plain argument list. IRIS compiles the class, and
+    /// the statement gets SQLCODE -1 when it runs (`AS expected` for the example). Write the call
+    /// in the function's own syntax, as in `CAST('7' AS INTEGER)`.
     ///
     /// ```objectscript compiles
     /// Class Demo.SqlFunctionSyntax
@@ -1395,8 +1396,10 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "'{name}' has a syntax of its own, which this call does not follow; the statement fails when it runs"]
     SqlFunctionSyntax { name: String },
-    /// A column in an argument of `CALL`. A `CALL` reads no table, so an argument is a literal, a
-    /// host variable or an expression of those. IRIS refuses to compile the class (SQLCODE -1).
+    /// An argument of `CALL` names a column. A `CALL` reads no table, so the column has no table to
+    /// come from. An argument is a literal, a host variable or an expression of those. IRIS refuses
+    /// to compile the class (SQLCODE -1, `CALL PROCEDURE ARGUMENT expected`). Pass the value in a
+    /// host variable, such as `:age`.
     ///
     /// ```objectscript
     /// Class Demo.SqlCallColumn
@@ -1418,9 +1421,12 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "A CALL argument cannot name a column: '{column}' has no table to come from"]
     SqlCallColumn { column: String },
-    /// An option after `WITH` in `CREATE INDEX` that comes before, or repeats, one already given.
-    /// IRIS takes the options in one order, each at most once, and refuses to compile the class
-    /// otherwise (SQLCODE -25).
+    /// An option after `WITH` in `CREATE INDEX` comes before one already given, or repeats it. IRIS
+    /// reads the options in one order, `PAD_INDEX`, `FILLFACTOR`, `IGNORE_DUP_KEY`,
+    /// `DROP_EXISTING`, `STATISTICS_NORECOMPUTE`, each at most once. At any other, the statement
+    /// ends early, and IRIS refuses to compile the class (SQLCODE -25,
+    /// `Input (IDENTIFIER) encountered after end of query`). Put the options in that order, each
+    /// once.
     ///
     /// ```objectscript
     /// Class Demo.SqlIndexOptionOrder
@@ -1437,9 +1443,11 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Index option '{option}' is out of order: they go PAD_INDEX, FILLFACTOR, IGNORE_DUP_KEY, DROP_EXISTING, STATISTICS_NORECOMPUTE, each once"]
     SqlIndexOptionOrder { option: String },
-    /// The share of rows `%SAMPLE_PERCENT` samples, given outside its range. It is a fraction,
-    /// greater than 0 and at most 1, or a percentage in quotes: `0.5` and `'50%'` sample half the
-    /// rows, and `50` is not accepted. IRIS refuses to compile the class (SQLCODE -1).
+    /// The share after `%SAMPLE_PERCENT`, in `TUNE TABLE` or `COLLECT STATISTICS`, is outside its
+    /// range. IRIS reads a number as the share of rows to sample, greater than 0 and at most 1, so
+    /// `0.5` samples half the rows. In quotes it also takes a percentage, `'50%'`. Otherwise IRIS
+    /// refuses to compile the class (SQLCODE -1, `Percentage range (0 to 1] expected`). Write the
+    /// share as a fraction, `0.5`, or as a quoted percentage, `'50%'`.
     ///
     /// ```objectscript
     /// Class Demo.SqlPercentRange
