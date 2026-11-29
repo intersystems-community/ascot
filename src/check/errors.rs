@@ -3054,10 +3054,11 @@ type_error_kinds! {
         detail: SyntaxErrorText,
     },
     /// The body of a label, or a routine's main body, ends without a `Quit` or `Return`, and no
-    /// label follows for it to fall into. A label's body is reported when the label is the last one
-    /// or a procedure block comes next. A main body is reported only when a procedure block comes
-    /// next. IRIS compiles the body and quits at its end implicitly, so the code runs. End the body
-    /// with an explicit `Quit` to show that it ends on purpose.
+    /// label follows for it to fall into. Either is reported when nothing follows it or a procedure
+    /// block comes next. IRIS compiles the body and quits at its end implicitly, so the code runs.
+    /// End the body with an explicit `Quit` to show that it ends on purpose. The last label inside
+    /// the braces of an `If` or similar block is reported too. There IRIS goes on after the closing
+    /// brace, so move the label to the top level of the body rather than add a `Quit`.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.MissingQuit
@@ -3070,7 +3071,7 @@ type_error_kinds! {
     /// ```
     #[code = "A7548"]
     #[severity = Warning]
-    #[message = "No QUIT or RETURN; execution falls through to what follows"]
+    #[message = "No QUIT or RETURN at the end of the body"]
     MissingQuit,
     /// The marked form is one IRIS does not allow where it stands. IRIS refuses to compile:
     ///

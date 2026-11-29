@@ -1736,7 +1736,7 @@ impl CheckCommandInner for cos::Command {
                         let entries: Vec<_> = match &arg.lock_entry {
                             cos::AllowMacro::Plain(cos::LockEntry::One(entry)) => vec![entry],
                             cos::AllowMacro::Plain(cos::LockEntry::Many { entries, .. }) => {
-                                entries.items(env).collect()
+                                entries.items.iter().collect()
                             }
                             cos::AllowMacro::Macro(..) => vec![],
                         };
@@ -1956,6 +1956,9 @@ fn kill_target_local<'a>(
     if let cos::SetTarget::Indirection(indir) = target {
         indir.expr.to_ty(env, flow)?;
         return Ok(None);
+    }
+    if matches!(target, cos::SetTarget::Special(_)) {
+        check_target(target, env, flow)?;
     }
     let local = target
         .as_variable()
@@ -2712,6 +2715,9 @@ fn check_target<'a>(
             flow.invalidate_all()?;
         }
         SetTarget::CacheDirectCallback(..) => return Err(TypeErrorKind::CacheDirectCallback.into()),
+        SetTarget::Special(var) if matches!(var.deref(), SpecialVariable::Unknown(_)) => {
+            var.to_ty(env, flow)?;
+        }
         // Every variant is a bare keyword (see `SpecialVariable`) -- nothing to type-check, and
         // setting one has no effect this checker tracks (unlike a local variable's `Flow`
         // binding), except the error traps, which `check_trap_set` has already seen to.

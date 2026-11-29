@@ -37,9 +37,8 @@ impl RawAtelier {
         let inc_names: Vec<String> = routine_names(&ctx, "*.inc")?.into_iter().collect();
         // Every routine, system ones included, so one without source is still declared.
         let all_rtn_names = routine_names(&ctx, "*.mac,*.int,*.obj")?;
-        // Hand-written routines only (a class's `.int`s are generated), read as the `.int`
-        // where there is one (compiled, macro-expanded; what `get_rtn` prefers), else the `.mac`.
-        let rtn_names: Vec<String> = routine_names(&ctx, "*.mac,*.int")?.into_iter().collect();
+        // Each is asked for its source: the listing hides a `Generated` `.int` even with no `.mac`.
+        let rtn_names: Vec<String> = all_rtn_names.iter().cloned().collect();
 
         let totals = [class_names.len(), inc_names.len(), rtn_names.len()];
         for kind in [DocKind::Cls, DocKind::Inc, DocKind::Rtn] {

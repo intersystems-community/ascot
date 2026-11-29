@@ -1075,7 +1075,7 @@ impl WorkspaceStruct {
             if let Ok(Some(include)) = self.resolve_include(name) {
                 let (uri, text, _) = &*include;
                 if let Ok(rtn) = self.expand_rtn(uri, text) {
-                    labels.extend(crate::check::labels_of(&rtn.map, &rtn.routine, Some(uri)));
+                    labels.extend(crate::check::labels_of(&rtn, Some(uri), false));
                 }
             }
         }
