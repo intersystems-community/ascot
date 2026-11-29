@@ -205,6 +205,11 @@ fn valued(keyword: &str, value: Option<impl std::fmt::Display>) -> Option<String
     value.map(|v| format!("{keyword} = {v}"))
 }
 
+// IRIS reports a SQL name such as `My Table` without the quotes it has in the source.
+fn sql_valued(keyword: &str, name: Option<&String>) -> Option<String> {
+    valued(keyword, name.map(|n| member_name(n)))
+}
+
 fn as_type(t: Option<&str>) -> String {
     t.map(|t| format!(" As {}", short(t))).unwrap_or_default()
 }
@@ -276,10 +281,10 @@ fn sql_keywords(sig: &Signature, keywords: &mut Vec<String>) {
     let Some(sql) = &sig.sql else {
         return;
     };
-    keywords.extend(valued("SqlName", sql.name.as_ref()));
+    keywords.extend(sql_valued("SqlName", sql.name.as_ref()));
     keywords.extend(sql.procedure.then(|| "SqlProc".to_string()));
     keywords.extend(sql.view.then(|| "SqlView".to_string()));
-    keywords.extend(valued("SqlViewName", sql.view_name.as_ref()));
+    keywords.extend(sql_valued("SqlViewName", sql.view_name.as_ref()));
 }
 
 // Whether a member of this header has a `{ }` body in the class syntax.
@@ -320,12 +325,12 @@ fn member_header(member: &MemberInfo) -> Option<String> {
                     .map(|t| format!(" As {of}{}", short(t)))
                     .unwrap_or_default();
             keywords.extend(p.multidimensional.then(|| "MultiDimensional".to_string()));
-            keywords.extend(valued("SqlFieldName", p.sql_field_name.as_ref()));
+            keywords.extend(sql_valued("SqlFieldName", p.sql_field_name.as_ref()));
             format!("{prefix}{t}{}", keyword_list(&keywords))
         }
         MemberKind::Relationship(r) => {
             keywords.extend(valued("Cardinality", r.cardinality.map(|c| spelled(&c))));
-            keywords.extend(valued("SqlFieldName", r.sql_field_name.as_ref()));
+            keywords.extend(sql_valued("SqlFieldName", r.sql_field_name.as_ref()));
             format!(
                 "{prefix}{}{}",
                 as_type(r.t.as_deref()),
@@ -380,7 +385,7 @@ fn member_header(member: &MemberInfo) -> Option<String> {
             if !i.data.is_empty() {
                 keywords.push(format!("Data = ({})", i.data.join(", ")));
             }
-            keywords.extend(valued("SqlName", i.sql_name.as_ref()));
+            keywords.extend(sql_valued("SqlName", i.sql_name.as_ref()));
             keywords.extend(valued("Type", i.type_.map(|t| spelled(&t))));
             keywords.sort();
             format!(
@@ -426,8 +431,8 @@ impl From<&ClassInfo> for DeclaredClass {
                     short(&info.property_class.join(", "))
                 )
             }),
-            valued("SqlRowIdName", info.sql_row_id_name.as_ref()),
-            valued("SqlTableName", info.sql_table_name.as_ref()),
+            sql_valued("SqlRowIdName", info.sql_row_id_name.as_ref()),
+            sql_valued("SqlTableName", info.sql_table_name.as_ref()),
         ]
         .into_iter()
         .flatten()
@@ -630,7 +635,7 @@ mod tests {
             procedure_block: Some(vec![]),
             sql: Some(crate::bindings::SqlProjection {
                 procedure: true,
-                name: Some("Thing_Run".to_string()),
+                name: Some("Thing Run".to_string()),
                 view: false,
                 view_name: None,
             }),
@@ -651,8 +656,8 @@ mod tests {
             language: None,
             procedure_block: Some(false),
             property_class: vec!["Demo.PropertyClass".to_string()],
-            sql_table_name: Some("Things".to_string()),
-            sql_row_id_name: Some("Key".to_string()),
+            sql_table_name: Some("My Things".to_string()),
+            sql_row_id_name: Some("The Key".to_string()),
             members: vec![
                 member(
                     "MAX",
@@ -669,7 +674,7 @@ mod tests {
                         t: Some("%String".to_string()),
                         collection: Some(crate::bindings::CollectionKind::List),
                         multidimensional: false,
-                        sql_field_name: Some("NAMES".to_string()),
+                        sql_field_name: Some("ALL NAMES".to_string()),
                     }),
                 ),
                 member(
@@ -678,7 +683,7 @@ mod tests {
                     MemberKind::Relationship(RelationshipInfo {
                         t: Some("Demo.Child".to_string()),
                         cardinality: Some(Cardinality::Children),
-                        sql_field_name: Some("KIDS".to_string()),
+                        sql_field_name: Some("THE \"KIDS\"".to_string()),
                     }),
                 ),
                 member(
@@ -700,7 +705,7 @@ mod tests {
                         internal: false,
                         primary_key: false,
                         shard_key: false,
-                        sql_name: Some("BYNAME".to_string()),
+                        sql_name: Some("BY NAME".to_string()),
                         type_: Some(IndexType::Bitmap),
                         unique: true,
                     }),
