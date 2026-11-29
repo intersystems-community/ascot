@@ -3699,7 +3699,8 @@ pub struct TryCommand {
     pub dims: Option<TryDims>,
     gap: MGap,
     pub kw_catch: Ranged<KwCatch>,
-    pub catch_target: Option<Prefix<SGap, CatchTarget>>,
+    pub g3: SGap,
+    pub catch_target: Option<CatchTarget>,
     pub b2: Ranged<Block>,
 }
 

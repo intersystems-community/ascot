@@ -558,7 +558,8 @@ impl<'a> Pass<'a> {
         if let Some(wanted) = before {
             self.gap(
                 wanted,
-                curry.gap.start..open,
+                // After a bare `Catch` the gap starts behind the line's whitespace, a CR included.
+                self.slice(0..curry.gap.start).trim_end().len()..open,
                 open..open + 1,
                 |wanted| TypeErrorKind::OpenBraceBreak { wanted },
                 Some(&indent),

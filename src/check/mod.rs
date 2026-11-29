@@ -1590,7 +1590,7 @@ impl CheckCommandInner for cos::Command {
                 catch_target,
                 b2,
                 ..
-            }) => check_try(env, flow, b1, dims.as_ref(), catch_target.as_deref(), b2),
+            }) => check_try(env, flow, b1, dims.as_ref(), catch_target.as_ref(), b2),
             cos::Command::Throw(cos::ThrowCommand { pc, e: exp, .. })
             | cos::Command::ZTrap(cos::ZTrapCommand { pc, exp, .. }) => {
                 check_pc(pc, env, flow, |flow| {
