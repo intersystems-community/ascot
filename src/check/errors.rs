@@ -1116,9 +1116,9 @@ type_error_kinds! {
     /// An embedded SQL statement's `FROM`, `INSERT INTO`, `UPDATE` or `DELETE FROM` names a table
     /// no class projects. A persistent class projects a table under its own name, or its
     /// `SqlTableName` instead. The schema is the package with `_` for `.`, and `SQLUser` for
-    /// `User`. An unqualified table is in the class's own schema or an imported package's, in
-    /// `SQLUser` from a routine, or in a schema the method or routine names with `#import` or
-    /// `#sqlcompile path`. IRIS compiles the class or routine, and the statement gets SQLCODE -30
+    /// `User`. An unqualified table is in the class's own schema or an imported package's, or in a
+    /// schema a `#import` or `#sqlcompile path` above it names; a routine's own is `SQLUser` until
+    /// its first `#import`. IRIS compiles the class or routine, and the statement gets SQLCODE -30
     /// when it runs. Spell the table as its class projects it, or add the class to the workspace.
     ///
     /// ```objectscript env=none compiles
@@ -1208,7 +1208,8 @@ type_error_kinds! {
     /// leading `%` is spelled `sys_`. IRIS refuses to compile a `CALL` (SQLCODE -428). For a
     /// function or table-valued function, IRIS compiles the class or routine, and the statement
     /// gets SQLCODE -359 or -30 when it runs. In a cursor's `SELECT`, the class fails to compile
-    /// instead. Fix the name, or mark the member `SqlProc`.
+    /// instead. Fix the name, or mark the member `SqlProc`. Without a schema, IRIS finds a
+    /// table-valued function only where it searches one schema.
     ///
     /// ```objectscript env=none
     /// Class Demo.SqlProcedureNotFound

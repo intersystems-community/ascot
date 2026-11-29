@@ -67,8 +67,8 @@ pub(crate) struct ColumnRef {
 
 // What the walker asks of the checker, when there is one (see `resolve`).
 pub(crate) trait Resolver {
-    // The schemas an unqualified name is searched in, in order.
-    fn schemas(&self) -> Vec<String> {
+    // The schemas an unqualified name at the offset is searched in, in order.
+    fn schemas(&self, _: usize) -> Vec<String> {
         vec!["SQLUser".to_string()]
     }
     fn table(&self, schema: &str, table: &str) -> Lookup<Option<Columns>>;

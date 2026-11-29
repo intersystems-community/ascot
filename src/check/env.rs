@@ -2300,8 +2300,8 @@ impl<'a> CodeEnv<'a> {
         Some(fidelity)
     }
 
-    pub(crate) fn sql_path(&self) -> &[String] {
-        self.base.source_map.map_or(&[], |map| &map.sql_path)
+    pub(crate) fn expanded_before(&self, offset: usize) -> &str {
+        (self.base.source_map).map_or("", |map| &map.expanded_text[..offset + self.offset])
     }
 }
 
