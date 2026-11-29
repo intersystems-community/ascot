@@ -752,10 +752,10 @@ pub enum ValueExpressionPrimary {
     Query(Subquery),
     Niladic(Niladic),
     Call(Call),
+    Null(Kw!("NULL")),
     Column(ColumnReference),
     SpecialSystemVariable(SpecialSystemVariable),
     HostVariable(HostVariable),
-    Null(Kw!("NULL")),
 }
 
 /// The call a function's keyword and argument list spell; a niladic-looking one gets `()`.
