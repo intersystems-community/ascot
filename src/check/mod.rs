@@ -1957,6 +1957,9 @@ fn kill_target_local<'a>(
         indir.expr.to_ty(env, flow)?;
         return Ok(None);
     }
+    if matches!(target, cos::SetTarget::Special(_)) {
+        check_target(target, env, flow)?;
+    }
     let local = target
         .as_variable()
         .map(|x| x.as_local(env, flow))
@@ -2712,6 +2715,9 @@ fn check_target<'a>(
             flow.invalidate_all()?;
         }
         SetTarget::CacheDirectCallback(..) => return Err(TypeErrorKind::CacheDirectCallback.into()),
+        SetTarget::Special(var) if matches!(var.deref(), SpecialVariable::Unknown(_)) => {
+            var.to_ty(env, flow)?;
+        }
         // Every variant is a bare keyword (see `SpecialVariable`) -- nothing to type-check, and
         // setting one has no effect this checker tracks (unlike a local variable's `Flow`
         // binding), except the error traps, which `check_trap_set` has already seen to.
