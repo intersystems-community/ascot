@@ -2757,7 +2757,9 @@ type_error_kinds! {
     /// happens when it is assigned under a condition or killed on one branch. A `$Data`, `$Order`
     /// or `$ListNext` call that found nothing to fetch also leaves its value argument undefined.
     /// IRIS compiles the code and raises `<UNDEFINED>` when a branch without the value runs. Assign
-    /// the variable on every branch, or read it through `$Get`.
+    /// the variable on every branch, or read it through `$Get`. The value of a call to a method
+    /// that declares no return type is reported too: the call gets what the method returns, and
+    /// IRIS raises `<COMMAND>` when it returns nothing. Declare the return type with `As`.
     ///
     /// ```objectscript raises=<UNDEFINED> do ##class(Demo.MaybeUndefined).Label(1)
     /// Class Demo.MaybeUndefined

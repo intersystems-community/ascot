@@ -3476,8 +3476,9 @@ fn check_member<'a>(
     }
 }
 
+// `None`: no return type is declared, and IRIS hands back the `Quit`'s value or raises <COMMAND>.
 fn defined(ty: Option<Ty>) -> Result<PowerTy, QuasiTypeError> {
-    ty.map(PowerTy::from).ok_or_else(QuasiTypeError::undefined)
+    Ok(ty.map_or(MaybeTy::Maybe(Ty::Any).into(), PowerTy::from))
 }
 
 // `..P` where IRIS wants a variable (`$GET`, `MERGE`, `SET $LISTBUILD(...) =`): a MultiDimensional
