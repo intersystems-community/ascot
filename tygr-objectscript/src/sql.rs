@@ -2332,9 +2332,9 @@ pub type TablePrimaryCore<B = ()> = GappedCore<B, NamedTable, ParenthesizedTable
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum NamedTable {
     JSONTable(JSONTable, Option<Alias>),
+    Lateral(Kw!("LATERAL"), Space, Subquery, Option<Alias>),
     TableValuedFunction(TableValuedFunction, Option<Alias>),
     Table(TableName, Option<Alias>),
-    Lateral(Kw!("LATERAL"), Space, Subquery, Option<Alias>),
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -2407,7 +2407,7 @@ pub type OrderByClause =
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct SortSpecification {
-    pub expr: SortKey,
+    pub expr: ValueExpression,
     pub direction: OrderingSpecification,
 }
 
@@ -2416,12 +2416,6 @@ pub struct SortSpecification {
 pub enum OrderingSpecification {
     Desc(Space1, Kw!("DESC")),
     Asc(#[sugar] Option<(Space1, Kw!("ASC"))>),
-}
-
-#[derive(Grammar, Clone, Sugar, Desugar)]
-pub enum SortKey {
-    Literal(Ranged<Literal>),
-    ValueExpression(ValueExpression),
 }
 
 /// The row limit a query may take, in the order it applies: skip OFFSET's rows, then take FETCH's. Both are
