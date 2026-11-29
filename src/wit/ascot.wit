@@ -608,7 +608,7 @@ interface common {
         severity: diagnostic-severity,
         // A fixed id for the kind of finding, e.g. `A1234`.
         code: string,
-        // The kind's documentation: a docs.rs url for the running version.
+        // The kind's documentation: the url of its page in the reference of the running version.
         code-description: string,
     }
 
