@@ -1065,13 +1065,14 @@ pub enum Builtin {
     Predict(Kw!("PREDICT"), Args<PredictArgs>),
     Probability(Kw!("PROBABILITY"), Args<ProbabilityArgs>),
     SearchIndex(Kw!("SEARCH_INDEX"), Args<SearchIndexArgs>),
+    // Without `{fn …}`, 2026.2 takes `'SQL_TSI_DAY'`, not `'sql_tsi_day'`, for the next two; the grammar takes both.
     TimestampAdd(
         Kw!("TIMESTAMPADD"),
-        Args<RRR<DoubleQuotable<TimestampAddInterval>>>,
+        Args<RRR<Quotable<TimestampAddInterval>>>,
     ),
     TimestampDiff(
         Kw!("TIMESTAMPDIFF"),
-        Args<RRR<DoubleQuotable<TimestampDiffInterval>>>,
+        Args<RRR<Quotable<TimestampDiffInterval>>>,
     ),
     ToVector(
         Kw!("TO_VECTOR"),
@@ -1303,20 +1304,6 @@ pub enum ODBCOnlyFunction {
 pub type DoubleQuote = StringEq!("\"");
 
 pub type SingleQuote = StringEq!("'");
-
-/// A keyword bare or in double quotes, as TIMESTAMPADD's interval (2026.2 rejects `'SQL_TSI_DAY'`).
-#[derive(Grammar, Cloned, Sugar, Desugar)]
-pub enum DoubleQuotable<K: Grammar> {
-    Bare(K),
-    #[sugar(unquoted_double)]
-    Quoted(Wrap<DoubleQuote, K, DoubleQuote>),
-}
-
-fn unquoted_double<K: Grammar + Desugar>(
-    quoted: Wrap<DoubleQuote, K, DoubleQuote>,
-) -> DoubleQuotableCore<K> {
-    DoubleQuotableCore::Bare(quoted.wrapped.desugar())
-}
 
 /// A keyword bare or in single or double quotes, as a date part (2026.2 takes `'day'` and `"day"`,
 /// not `' day'` or any other literal).
@@ -1904,9 +1891,9 @@ pub enum Quantifier {
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct SizeHint {
-    pub kw: (Kw!("SIZE"), Space),
-    /// Doubled, as IRIS requires: 2026.2 rejects `SIZE (n)` and `SIZE n`, takes deeper nesting and blanks.
-    pub size: Parenthesized<Parenthesized<Nested<Ranged<Literal>>>>,
+    pub kw: Kw!("SIZE"),
+    /// 2026.2 takes `SIZE 10` and `SIZE (10)` in embedded SQL; only dynamic SQL needs `SIZE ((10))`.
+    pub size: Nested<Ranged<Literal>, Space1>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -5564,11 +5551,11 @@ mod sugar {
         Substring(Kw!("SUBSTRING"), SubstringArgs),
         TimestampAdd(
             Kw!("TIMESTAMPADD"),
-            Args<RRR<DoubleQuotable<TimestampAddInterval>>>,
+            Args<RRR<Quotable<TimestampAddInterval>>>,
         ),
         TimestampDiff(
             Kw!("TIMESTAMPDIFF"),
-            Args<RRR<DoubleQuotable<TimestampDiffInterval>>>,
+            Args<RRR<Quotable<TimestampDiffInterval>>>,
         ),
         Truncate(Kw!("TRUNCATE"), Args<RR>),
         UCase(Kw!("UCASE"), Args<ValueExpression>),

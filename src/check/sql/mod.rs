@@ -415,8 +415,8 @@ macro_rules! leaf {
 leaf!(
     Integer,
     VectorDataTypeCore,
-    DoubleQuotableCore<TimestampAddInterval>,
-    DoubleQuotableCore<TimestampDiffInterval>,
+    QuotableCore<TimestampAddInterval>,
+    QuotableCore<TimestampDiffInterval>,
     ODBCConvertTypeCore
 );
 
