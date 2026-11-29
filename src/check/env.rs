@@ -1706,8 +1706,11 @@ impl<'a> WorkspaceEnv<'a> {
         })
     }
 
+    // A parameter the merge dropped restricts nothing: `Cls(XMLNAME = "x")` takes every `Cls`.
     fn is_subclass(&self, source: &ClassTy, target: &ClassTy) -> bool {
-        self.merge_class(Cow::Borrowed(source), Cow::Borrowed(target)) == *target
+        let merged = self.merge_class(Cow::Borrowed(source), Cow::Borrowed(target));
+        merged.name == target.name
+            && (merged.params.iter()).all(|(param, arg)| target.params.get(param) == Some(arg))
     }
 
     // Whether `has` names `declares`'s class or a subclass of it, type parameters aside: the test
