@@ -1736,7 +1736,7 @@ impl CheckCommandInner for cos::Command {
                         let entries: Vec<_> = match &arg.lock_entry {
                             cos::AllowMacro::Plain(cos::LockEntry::One(entry)) => vec![entry],
                             cos::AllowMacro::Plain(cos::LockEntry::Many { entries, .. }) => {
-                                entries.items(env).collect()
+                                entries.items.iter().collect()
                             }
                             cos::AllowMacro::Macro(..) => vec![],
                         };

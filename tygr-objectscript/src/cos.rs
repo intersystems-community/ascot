@@ -1638,7 +1638,8 @@ pub enum LockEntry {
     One(AllowIndirection<LockNameType>),
     Many {
         open: StringEq!("("),
-        entries: VecSep<AllowIndirection<LockNameType>, CommaSep<SGap, MGap>>,
+        // IRIS takes no gap after this comma, and before it only after a lock type (`a#"S" ,b`).
+        entries: VecSep<AllowIndirection<LockNameType>, Prefix<SGap, StringEq!(",")>>,
         close: StringEq!(")"),
     },
 }
