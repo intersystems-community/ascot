@@ -904,7 +904,7 @@ pub(crate) fn routine_info(text: &str, uri: Option<String>) -> bindings::Routine
     let workspace = WorkspaceStruct::default();
     let expanded = workspace.expand_rtn(uri.as_deref().unwrap_or_default(), text);
     let labels = expanded.ok().map(|rtn| {
-        let mut labels: Vec<_> = check::labels_of(&rtn.map, &rtn.routine, uri.as_deref())
+        let mut labels: Vec<_> = check::labels_of(&rtn, uri.as_deref(), false)
             .iter()
             .filter_map(|(name, label)| Some(label.procedure()?.to_label(name.clone())))
             .collect();
@@ -2720,7 +2720,7 @@ mod tests {
         let callee_uri = "Callee.mac".to_string();
         workspace.open(
             callee_uri.clone(),
-            "ROUTINE Callee\n\n#include Shared\n\tQuit\n\nFoo()\n\tQuit\n".to_string(),
+            "ROUTINE Callee\n\n#include Shared\n\tQuit\n\nFoo(p)\n\tQuit\n".to_string(),
         );
         let uri = "Main.mac".to_string();
         workspace.open(
@@ -2729,12 +2729,14 @@ mod tests {
         );
 
         let link = workspace
-            .definition(uri, (2, 5).into())
+            .definition(uri.clone(), (2, 5).into())
             .expect("expected a definition at that position");
         assert_eq!(link.target_uri, callee_uri);
         // In the callee's own lines, not its expansion's, which the include lengthens.
         assert_eq!(span(link.target_selection_range), ((5, 0), (5, 3)));
         assert_eq!(span(link.target_range), ((5, 0), (6, 5)));
+        let related = &workspace.diagnostics(uri)[0].related_information;
+        assert_eq!(span(related[0].location.range), ((5, 4), (5, 5)));
     }
 
     #[test]
@@ -2770,7 +2772,7 @@ mod tests {
         );
         workspace.open(
             mac_uri.clone(),
-            "ROUTINE Test\n\n#include Shared\n\tQuit\n\nMain()\n do Sub()\n\tQuit\n\nSub()\n\tQuit\n"
+            "ROUTINE Test\n\n#include Shared\n\tQuit\n\nMain()\n do Sub(),Sub^Test()\n\tQuit\n\nSub()\n\tQuit\n"
                 .to_string(),
         );
 
@@ -2783,6 +2785,8 @@ mod tests {
         // In the routine's own lines, not the expansion's, which the include lengthens.
         assert_eq!(span(link.target_selection_range), ((9, 0), (9, 3)));
         assert_eq!(span(link.target_range), ((9, 0), (10, 5)));
+        let qualified = workspace.definition(mac_uri, (6, 11).into());
+        assert_eq!(qualified.as_ref().map(target), Some(target(&link)));
     }
 
     #[test]
