@@ -3936,7 +3936,7 @@ impl CommandLike for ElseIfBranch {
 impl CommandLike for ElseBranch {
     fn keywords(&self, _start: usize) -> Vec<KeywordUse> {
         let mut kw = self.kw.spelled();
-        if matches!(self.body.as_deref(), Some(Block::Curry(_))) {
+        if let (KwElse::Full(_), Some(Block::Curry(_))) = (&*self.kw, self.body.as_deref()) {
             kw.abbr = None;
         }
         vec![kw]
