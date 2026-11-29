@@ -957,14 +957,17 @@ pub trait Keyword: Grammar {
     const ABBR: Option<&'static str>;
 }
 
+// IRIS reads a name to its last letter: `ZPM` is not `ZP`, nor `$ZVERNUM` `$ZV`.
+type Name<T> = (T, NotFollowedBy<IsAlphabetic>);
+
 macro_rules! keywords {
     ($kind:ident, $names:ident [$($extra:literal),*]; $($name:ident: $full:literal $(/ $abbr:literal $(not before $next:ty)?)?;)*) => {
         $(
             #[derive(Grammar)]
             #[tygr(inline)]
             pub enum $name {
-                Full(StringEqCI!($full)),
-                $(Abbr(StringEqCI!($abbr) $(, NotFollowedBy<$next>)?),)?
+                Full(Name<StringEqCI!($full)>),
+                $(Abbr(Name<StringEqCI!($abbr)> $(, NotFollowedBy<$next>)?),)?
             }
 
             impl Keyword for $name {
@@ -1690,73 +1693,71 @@ pub struct ElseBranch {
 
 #[derive(Grammar)]
 pub enum SpecialVariable {
-    DEVICE(Either<StringEqCI!("DEVICE"), StringEqCI!("D")>),
+    DEVICE(Name<Either<StringEqCI!("DEVICE"), StringEqCI!("D")>>),
 
-    ESTACK(Either<StringEqCI!("ESTACK"), StringEqCI!("ES")>),
-    ETRAP(Either<StringEqCI!("ETRAP"), StringEqCI!("ET")>),
-    ECODE(Either<StringEqCI!("ECODE"), StringEqCI!("EC")>),
+    ESTACK(Name<Either<StringEqCI!("ESTACK"), StringEqCI!("ES")>>),
+    ETRAP(Name<Either<StringEqCI!("ETRAP"), StringEqCI!("ET")>>),
+    ECODE(Name<Either<StringEqCI!("ECODE"), StringEqCI!("EC")>>),
 
-    HALT(StringEqCI!("HALT")),
-    HOROLOG(Either<StringEqCI!("HOROLOG"), StringEqCI!("H")>),
+    HALT(Name<StringEqCI!("HALT")>),
+    HOROLOG(Name<Either<StringEqCI!("HOROLOG"), StringEqCI!("H")>>),
 
-    IO(Either<StringEqCI!("IO"), StringEqCI!("I")>),
+    IO(Name<Either<StringEqCI!("IO"), StringEqCI!("I")>>),
 
-    JOB(Either<StringEqCI!("JOB"), StringEqCI!("J")>),
+    JOB(Name<Either<StringEqCI!("JOB"), StringEqCI!("J")>>),
 
-    KEY(Either<StringEqCI!("KEY"), StringEqCI!("K")>),
+    KEY(Name<Either<StringEqCI!("KEY"), StringEqCI!("K")>>),
 
-    MvSysRetCode(StringEqCI!("mvsysretcode")),
-    MVAM(StringEqCI!("MVAM")),
-    MVVM(StringEqCI!("MVVM")),
-    MVSM(StringEqCI!("MVSM")),
+    MvSysRetCode(Name<StringEqCI!("mvsysretcode")>),
+    MVAM(Name<StringEqCI!("MVAM")>),
+    MVVM(Name<StringEqCI!("MVVM")>),
+    MVSM(Name<StringEqCI!("MVSM")>),
 
-    NAMESPACE(StringEqCI!("NAMESPACE")),
+    NAMESPACE(Name<StringEqCI!("NAMESPACE")>),
 
-    PRINCIPAL(Either<StringEqCI!("PRINCIPAL"), StringEqCI!("P")>),
+    PRINCIPAL(Name<Either<StringEqCI!("PRINCIPAL"), StringEqCI!("P")>>),
 
-    QUIT(Either<StringEqCI!("QUIT"), StringEqCI!("Q")>),
+    QUIT(Name<Either<StringEqCI!("QUIT"), StringEqCI!("Q")>>),
 
-    ROLES(StringEqCI!("ROLES")),
+    ROLES(Name<StringEqCI!("ROLES")>),
 
-    // `ST` followed by a letter is `$STORAGE`, below.
-    STACK(Either<StringEqCI!("STACK"), (StringEqCI!("ST"), NotFollowedBy<IsAlphabetic>)>),
-    SYSTEM(Either<StringEqCI!("SYSTEM"), StringEqCI!("SY")>),
-    STORAGE(Either<StringEqCI!("STORAGE"), StringEqCI!("S")>),
+    STACK(Name<Either<StringEqCI!("STACK"), StringEqCI!("ST")>>),
+    SYSTEM(Name<Either<StringEqCI!("SYSTEM"), StringEqCI!("SY")>>),
+    STORAGE(Name<Either<StringEqCI!("STORAGE"), StringEqCI!("S")>>),
 
-    THROWOBJ(StringEqCI!("THROWOBJ")),
-    TLEVEL(Either<StringEqCI!("TLEVEL"), StringEqCI!("TL")>),
-    THIS(StringEqCI!("THIS")),
-    TID(StringEqCI!("TID")),
-    TEST(Either<StringEqCI!("TEST"), (StringEqCI!("T"), NotFollowedBy<IsAlphabetic>)>),
+    THROWOBJ(Name<StringEqCI!("THROWOBJ")>),
+    TLEVEL(Name<Either<StringEqCI!("TLEVEL"), StringEqCI!("TL")>>),
+    THIS(Name<StringEqCI!("THIS")>),
+    TID(Name<StringEqCI!("TID")>),
+    TEST(Name<Either<StringEqCI!("TEST"), StringEqCI!("T")>>),
 
-    USERNAME(StringEqCI!("USERNAME")),
+    USERNAME(Name<StringEqCI!("USERNAME")>),
 
-    X(StringEqCI!("X")),
-    Y(StringEqCI!("Y")),
+    X(Name<StringEqCI!("X")>),
+    Y(Name<StringEqCI!("Y")>),
 
-    ZCHILD(Either<StringEqCI!("ZCHILD"), StringEqCI!("ZC")>),
-    ZEOF(StringEqCI!("ZEOF")),
-    ZEOS(StringEqCI!("ZEOS")),
-    ZERROR(Either<StringEqCI!("ZERROR"), StringEqCI!("ZE")>),
-    ZHOROLOG(Either<StringEqCI!("ZHOROLOG"), StringEqCI!("ZH")>),
-    ZIO(Either<StringEqCI!("ZIO"), (StringEqCI!("ZI"), NotFollowedBy<IsAlphabetic>)>),
-    ZJOB(Either<StringEqCI!("ZJOB"), StringEqCI!("ZJ")>),
-    ZMODE(Either<StringEqCI!("ZMODE"), StringEqCI!("ZM")>),
-    ZNAME(Either<StringEqCI!("ZNAME"), (StringEqCI!("ZN"), NotFollowedBy<IsAlphabetic>)>),
-    ZNSPACE(StringEqCI!("ZNSPACE")),
-    ZORDER(Either<StringEqCI!("ZORDER"), StringEqCI!("ZO")>),
-    // `ZP` followed by a letter is `$ZPI` or `$ZPOS`, below.
-    ZPARENT(Either<StringEqCI!("ZPARENT"), (StringEqCI!("ZP"), NotFollowedBy<IsAlphabetic>)>),
-    ZPI(StringEqCI!("ZPI")),
-    ZPOS(Either<StringEqCI!("ZPOSITION"), StringEqCI!("ZPOS")>),
-    ZREFERENCE(Either<StringEqCI!("ZREFERENCE"), StringEqCI!("ZR")>),
-    ZSTORAGE(Either<StringEqCI!("ZSTORAGE"), StringEqCI!("ZS")>),
-    ZTIMESTAMP(Either<StringEqCI!("ZTIMESTAMP"), StringEqCI!("ZTS")>),
-    ZTIMEZONE(Either<StringEqCI!("ZTIMEZONE"), StringEqCI!("ZTZ")>),
-    ZTRAP(Either<StringEqCI!("ZTRAP"), StringEqCI!("ZT")>),
-    ZVERSION(Either<StringEqCI!("ZVERSION"), StringEqCI!("ZV")>),
-    ZA(StringEqCI!("ZA")),
-    ZB(StringEqCI!("ZB")),
+    ZCHILD(Name<Either<StringEqCI!("ZCHILD"), StringEqCI!("ZC")>>),
+    ZEOF(Name<StringEqCI!("ZEOF")>),
+    ZEOS(Name<StringEqCI!("ZEOS")>),
+    ZERROR(Name<Either<StringEqCI!("ZERROR"), StringEqCI!("ZE")>>),
+    ZHOROLOG(Name<Either<StringEqCI!("ZHOROLOG"), StringEqCI!("ZH")>>),
+    ZIO(Name<Either<StringEqCI!("ZIO"), StringEqCI!("ZI")>>),
+    ZJOB(Name<Either<StringEqCI!("ZJOB"), StringEqCI!("ZJ")>>),
+    ZMODE(Name<Either<StringEqCI!("ZMODE"), StringEqCI!("ZM")>>),
+    ZNAME(Name<Either<StringEqCI!("ZNAME"), StringEqCI!("ZN")>>),
+    ZNSPACE(Name<StringEqCI!("ZNSPACE")>),
+    ZORDER(Name<Either<StringEqCI!("ZORDER"), StringEqCI!("ZO")>>),
+    ZPARENT(Name<Either<StringEqCI!("ZPARENT"), StringEqCI!("ZP")>>),
+    ZPI(Name<StringEqCI!("ZPI")>),
+    ZPOS(Name<Either<StringEqCI!("ZPOSITION"), StringEqCI!("ZPOS")>>),
+    ZREFERENCE(Name<Either<StringEqCI!("ZREFERENCE"), StringEqCI!("ZR")>>),
+    ZSTORAGE(Name<Either<StringEqCI!("ZSTORAGE"), StringEqCI!("ZS")>>),
+    ZTIMESTAMP(Name<Either<StringEqCI!("ZTIMESTAMP"), StringEqCI!("ZTS")>>),
+    ZTIMEZONE(Name<Either<StringEqCI!("ZTIMEZONE"), StringEqCI!("ZTZ")>>),
+    ZTRAP(Name<Either<StringEqCI!("ZTRAP"), StringEqCI!("ZT")>>),
+    ZVERSION(Name<Either<StringEqCI!("ZVERSION"), StringEqCI!("ZV")>>),
+    ZA(Name<StringEqCI!("ZA")>),
+    ZB(Name<StringEqCI!("ZB")>),
     // Anything else spelled like one: accepted here, reported by the checker.
     Unknown(StringOf1<IsAlphabetic>),
 }
