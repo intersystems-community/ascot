@@ -363,9 +363,9 @@ pub(super) fn args(shape: impl Arg) -> Vec<ValueExpressionCore> {
     out
 }
 
-impl Arg for ValueExpression {
+impl<B: Grammar + Default> Arg for ValueExpression<B> {
     fn args(self, out: &mut Vec<ValueExpressionCore>) {
-        out.push(self.desugar())
+        out.push(self.after().desugar())
     }
 }
 

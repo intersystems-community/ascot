@@ -10,8 +10,7 @@ fn core_query(text: &str) -> QuerySpecificationCore {
     let StatementCore::SelectStatement(statement) = sql.desugar().statement.ranged else {
         panic!("{text}")
     };
-    let Some(QueryTermCore::QuerySpecification(query)) = statement.query.0.items.into_iter().next()
-    else {
+    let QueryTermCore::Plain(_, query) = statement.query.first else {
         panic!("{text}")
     };
     query.ranged

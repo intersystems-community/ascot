@@ -20,7 +20,7 @@ impl Walk for StatementCore {
             StatementCore::Call(call) => call.walk(w),
             StatementCore::ExplainStatement(explain) => explain.walk(w),
             StatementCore::Truncate(truncate) => {
-                w.each_once(truncate.options.iter().map(|(_, option)| option))
+                w.each_once(truncate.options.iter().map(|(option, _)| option))
             }
             StatementCore::SetOption(_)
             | StatementCore::GrantStatement(_)
@@ -39,7 +39,7 @@ impl Walk for StatementCore {
 impl Walk for InsertStatementCore {
     fn walk(&self, w: &mut Walker) {
         w.push_frame();
-        self.target.1.walk(w);
+        self.target.walk(w);
         self.values.1.walk(w);
         w.pop_frame()
     }
@@ -72,7 +72,7 @@ impl Walk for UpdateStatementCore {
 impl Walk for DeleteStatementCore {
     fn walk(&self, w: &mut Walker) {
         w.push_frame();
-        self.target.1.walk(w);
+        self.target.walk(w);
         self.from.walk(w);
         self.where_clause.walk(w);
         w.pop_frame()
@@ -361,21 +361,23 @@ impl Walk for QueryBodyCore {
 
 impl Walk for SqlBodyCore {
     fn walk(&self, w: &mut Walker) {
-        for (_, statement, _, _) in self.body.wrapped.iter() {
+        for (statement, _, _, _) in self.body.wrapped.iter() {
             match statement {
-                Either::Left(ret) => ret.value.1.walk(w),
+                Either::Left(ret) => ret.value.walk(w),
                 Either::Right(statement) => statement.walk(w),
             }
         }
     }
 }
 
-impl Walk for ReturnValueCore {
+impl<B: tygr::Grammar + Default + Sugar> Walk for ReturnValueCore<B> {
     fn walk(&self, w: &mut Walker) {
         match self {
-            ReturnValueCore::Paren(value) => value.walk(w),
-            ReturnValueCore::HostVariable(host_var) => host_var.walk(w),
-            ReturnValueCore::Literal(..) | ReturnValueCore::Marker(_) => {}
+            ReturnValueCore::Paren(_, TightReturnValueCore::Paren(value)) => value.walk(w),
+            ReturnValueCore::Paren(_, TightReturnValueCore::HostVariable(host_var)) => {
+                host_var.walk(w)
+            }
+            _ => {}
         }
     }
 }
@@ -386,7 +388,7 @@ where
 {
     fn walk(&self, w: &mut Walker) {
         self.params.walk(w);
-        self.body.1.walk(w)
+        self.body.walk(w)
     }
 }
 

@@ -46,15 +46,18 @@ impl Walk for QueryExpressionCore {
 
 impl Walk for QueryExpressionBodyCore {
     fn walk(&self, w: &mut Walker) {
-        self.0.walk(w)
+        self.first.walk(w);
+        for (_, _, term) in &self.rest {
+            term.walk(w)
+        }
     }
 }
 
-impl Walk for QueryTermCore {
+impl<B: tygr::Grammar + Default + Sugar> Walk for QueryTermCore<B> {
     fn walk(&self, w: &mut Walker) {
         match self {
-            QueryTermCore::Query(query) => query.walk(w),
-            QueryTermCore::QuerySpecification(query) => query.walk(w),
+            QueryTermCore::Paren(_, query) => query.walk(w),
+            QueryTermCore::Plain(_, query) => query.walk(w),
         }
     }
 }
@@ -71,7 +74,7 @@ impl Walk for QuerySpecificationCore {
         clauses.where_clause.walk(w);
         clauses.group.walk(w);
         clauses.having.walk(w);
-        for (_, option) in &self.options {
+        for (option, _) in &self.options {
             option.walk(w)
         }
         self.quantifier.walk(w);
