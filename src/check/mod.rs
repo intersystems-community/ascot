@@ -2085,8 +2085,7 @@ fn check_try<'a>(
     if let Some(target) = catch_target
         && let Left(local) = target.deref().as_local(env, flow)?
     {
-        // `CatchTarget` carries no range of its own; anchor on the catch block instead.
-        let range = env.range(catch_block);
+        let range = env.range(target.deref());
         // What is caught is an exception whatever was thrown: IRIS raises <ILLEGAL VALUE> for a
         // value and <METHOD DOES NOT EXIST> for an object of another class, both
         // %Exception.SystemException (measured on 2026.3). A `#dim` naming a subclass stands.
@@ -2179,11 +2178,10 @@ fn check_for<'a>(
                 optional,
                 ranged,
             } = check_for_specs(env, flow, specs)?;
-            // `var` carries no range of its own; anchor on the loop body instead.
             let range = block.map(|b| env.range(b)).unwrap_or_default();
             if let Left(local) = var.as_local(env, flow)? {
                 let name = local.name.clone();
-                flow.handle_set(local, declared.into(), range)?;
+                flow.handle_set(local, declared.into(), env.range(var))?;
                 if ranged {
                     flow.read(&name)?;
                 }
@@ -5054,8 +5052,12 @@ fn declares_param<'c>(
 ) -> (bool, Vec<&'c str>) {
     let was_suppressed = env.base.suppress_soft_diagnostics();
     let (mut found, mut absent) = (false, vec![]);
-    for cls in candidates.iter().filter(|cls| env.base.class_exists(cls)) {
-        let ty = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.clone())));
+    for cls in candidates {
+        let cty = ClassTy::from(cls.clone());
+        if !env.base.class_exists(&cty.name) {
+            continue;
+        }
+        let ty = Ty::OREF(ClsOrIns::Ins(cty));
         match env.base.lookup_mem::<Parameters>(&ty, name, range) {
             Ok(Some(_)) => found = true,
             Ok(None) => absent.push(cls.as_str()),
