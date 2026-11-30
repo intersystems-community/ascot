@@ -128,6 +128,7 @@ impl Walk for BuiltinCore {
             XmlElement(x) => x.walk(w),
             XmlForest(x) => x.walk(w),
             Cast(_, cast) => cast.walk(w),
+            Convert(_, a) => a.walk(w),
             DateAdd(_, a) | DateDiff(_, a) => a.walk(w),
             DateName(_, a) | DateTrunc(_, a) => a.walk(w),
             DatePart(_, a) => a.walk(w),
