@@ -3758,7 +3758,10 @@ fn check_param_arg<'a>(
                     flow.with_range(env.range(arg), |flow| flow.invalidate_output(local, source))?;
                 } else {
                     let given = flow.handle_get(local.clone())?;
-                    env.check_value(&given, &formal, env.range(arg), Some(par.name));
+                    // `""` on some paths and no value on the others joins to this; IRIS runs it.
+                    if given != MaybeTy::Maybe(Ty::from("%String")).into() {
+                        env.check_value(&given, &formal, env.range(arg), Some(par.name));
+                    }
                     flow.with_range(env.range(arg), |flow| flow.invalidate(local, source))?;
                 }
             }
