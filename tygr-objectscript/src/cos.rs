@@ -1572,14 +1572,15 @@ pub struct OpenArg {
     pub mnespace: Option<Prefix<StringEq!(":"), Expr>>,
 }
 
-pub type IOParameters = VecSep<IOParameter, StringEq!(":")>;
+// IRIS takes a gap only beside a value, not beside a `/KEY` or an omitted parameter.
+pub type IOParameters = MGapXMGap<VecSep<IOParameter, MGapXMGap<StringEq!(":")>>>;
 
 #[derive(Grammar)]
-pub struct IOParameter {
+pub struct IOParameter<Val = VecSep<Expr, StringEq!(",")>> {
     pub key: Option<(StringEq!("/"), Identifier)>,
     pub eq: Option<StringEq!("=")>,
     // `/args="-c","%U:%G",File`: a list for a parameter that takes one.
-    pub val: Option<VecSep<Expr, StringEq!(",")>>,
+    pub val: Option<Val>,
     pub ddd: Option<StringEq!("...")>,
 }
 
@@ -1609,8 +1610,8 @@ pub struct CloseArg {
 
 #[derive(Grammar)]
 pub enum CloseParameters {
-    One(OSString),
-    Many(Paren<VecSep<IOParameter, StringEq!(":")>>),
+    Many(Paren<IOParameters>),
+    One(IOParameter<Expr>),
 }
 
 #[derive(Grammar)]
@@ -3722,7 +3723,7 @@ pub struct TryCommand {
 pub struct HCommand {
     pub kw: KwH,
     pub pc: Option<PostCondition>,
-    pub e: Option<CommandArgument<Expr>>,
+    pub e: Option<CommandArgument<VecSep<Expr, CommaSep<LGap>>>>,
 }
 
 #[derive(Grammar)]
@@ -3890,7 +3891,7 @@ keyword_command! {
         >,
     >;
     HaltCommand: KwHalt;
-    HangCommand: KwHang, e: CommandArgument<Expr>;
+    HangCommand: KwHang, e: CommandArgument<VecSep<Expr, CommaSep<LGap>>>;
     JobCommand: KwJob, args: CommandArgument<VecSep<JobArgument, CommaSep<LGap>>>;
     TStartCommand: KwTStart;
     TCommitCommand: KwTCommit;
