@@ -1243,7 +1243,7 @@ impl bindings::GuestWorkspace for Workspace {
             .filter(|(_, _, location)| *location == target)
             .map(|(src_uri, range, _)| bindings::Location::new(src_uri, range))
             .collect();
-        if include_declaration {
+        if include_declaration && !result.contains(&target) {
             result.push(target);
         }
         result
@@ -2714,6 +2714,20 @@ mod tests {
         let short = diagnostics.iter().find(|d| d.code == "A6705");
         let short = short.unwrap_or_else(|| panic!("{diagnostics:?}"));
         assert!(short.related_information.is_empty(), "{short:?}");
+    }
+
+    #[test]
+    fn a_label_a_macro_pastes_as_line_and_target_is_listed_once() {
+        let workspace = Workspace::new();
+        let uri = "Mac.cls".to_string();
+        workspace.open(
+            uri.clone(),
+            "Class Test.Mac {\nClassMethod Run() {\n#define Jump(%l) goto %l ##continue\n%l quit\n $$$Jump(Out)\n}\n}\n"
+                .to_string(),
+        );
+        let found = workspace.references(uri, (4, 10).into(), true);
+        let spans: Vec<_> = found.iter().map(|l| span(l.range)).collect();
+        assert_eq!(spans, [((4, 9), (4, 12))]);
     }
 
     #[test]
