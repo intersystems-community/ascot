@@ -384,7 +384,7 @@ mod current_answers {
         workspace.format("Use.mac".to_string(), options);
         workspace.query_cls("Lib".to_string());
         workspace.query_mem("Lib.A".to_string(), String::new());
-        workspace.set_style(None);
+        workspace.set_style(None).unwrap();
         workspace.set_inlay_hints(bindings::InlayHintOptions::default());
         workspace.set_diagnostics(vec![]).unwrap();
         workspace.open("Use.mac".to_string(), format!("{text}\n"));

@@ -1188,10 +1188,11 @@ impl bindings::GuestWorkspace for Workspace {
         Ok(self.set_iris(iris_handle(env)?))
     }
 
-    fn set_style(&self, style: Option<Style>) -> Vec<String> {
+    fn set_style(&self, style: Option<Style>) -> Result<Vec<String>, String> {
+        style.as_ref().map(style::validate).transpose()?;
         let mut this = self.borrow_mut();
         this.style = style.as_ref().map(style::Styles::new);
-        this.forget(false)
+        Ok(this.forget(false))
     }
 
     fn set_inlay_hints(&self, options: bindings::InlayHintOptions) -> Vec<String> {
@@ -3132,17 +3133,47 @@ mod tests {
             "ROUTINE Style\nf(x)\n s y=x\n Quit y\n".to_string(),
         );
         assert!(style_messages(&workspace, &uri).is_empty());
-        assert_eq!(workspace.set_style(Some(style)), std::slice::from_ref(&uri));
+        assert_eq!(workspace.set_style(Some(style)), Ok(vec![uri.clone()]));
         assert_eq!(
             style_messages(&workspace, &uri),
             ["2:1 Command keyword `s` should be written `Set`"]
         );
-        assert_eq!(workspace.set_style(None), std::slice::from_ref(&uri));
+        assert_eq!(workspace.set_style(None), Ok(vec![uri.clone()]));
         assert!(style_messages(&workspace, &uri).is_empty());
     }
 
     fn styled(json: &str) -> Workspace {
         Workspace::native(None, Some(style::parse(json).unwrap()))
+    }
+
+    #[test]
+    fn set_style_refuses_a_style_it_cannot_apply_and_the_one_in_force_stays() {
+        let workspace =
+            styled(r#"{"version": "0.1.0", "command": {"form": "long", "case": "pascal"}}"#);
+        let uri = "Style.mac".to_string();
+        workspace.open(
+            uri.clone(),
+            "ROUTINE Style\nf(x)\n s y=x\n Quit y\n".to_string(),
+        );
+        let mut style = style::parse(r#"{"command": {"form": "short"}}"#).unwrap();
+        style.version = Some("0.2.0".to_string());
+        assert_eq!(
+            workspace.set_style(Some(style.clone())).unwrap_err(),
+            r#"this style is format "0.2.0"; this ascot reads "0.1.0""#
+        );
+        style.version = None;
+        style.indent = Some(bindings::Indentation {
+            unit: String::new(),
+        });
+        assert_eq!(
+            workspace.set_style(Some(style)).unwrap_err(),
+            "`indent.unit` must be spaces or a tab"
+        );
+        // Checked only now: a check made before the refusals would be answered from the cache.
+        assert_eq!(
+            style_messages(&workspace, &uri),
+            ["2:1 Command keyword `s` should be written `Set`"]
+        );
     }
 
     #[test]

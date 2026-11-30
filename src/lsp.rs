@@ -400,10 +400,10 @@ fn handle_notification(connection: &Connection, server: &Server, not: Notificati
 fn reconfigure(connection: &Connection, server: &Server, changes: Settings) -> Fallible {
     let workspace = &server.workspace;
     if changes.has_style() {
-        match changes.style(server.shared_fs) {
-            Ok(style) => {
+        match (changes.style(server.shared_fs)).and_then(|style| workspace.set_style(style)) {
+            Ok(stale) => {
                 server.settings.borrow_mut().style = changes.style.clone();
-                publish_all(connection, workspace, workspace.set_style(style))?;
+                publish_all(connection, workspace, stale)?;
             }
             Err(err) => show_error(connection, err)?,
         }
@@ -743,6 +743,33 @@ mod tests {
                 .unwrap()
                 .contains("--shared-fs")
         );
+    }
+
+    #[test]
+    fn a_refused_style_is_shown_and_the_style_in_force_stays() {
+        let uri = "file:///t/T.mac";
+        let text = "ROUTINE T\nTest() {\n w 1\n}\n";
+        let document =
+            json!({"uri": uri, "languageId": "objectscript", "version": 1, "text": text});
+        let sent = session(
+            json!({}),
+            json!({"iris": "none", "style": {"command": {"form": "long"}}}),
+            vec![
+                notification(
+                    "workspace/didChangeConfiguration",
+                    json!({"settings": {"style": {"version": "0.2.0"}}}),
+                ),
+                notification("textDocument/didOpen", json!({"textDocument": document})),
+            ],
+        );
+        let shown = sent_as(&sent, "window/showMessage");
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(
+            shown[0]["message"],
+            r#"style: this style is format "0.2.0"; this ascot reads "0.1.0""#
+        );
+        let published = sent_as(&sent, "textDocument/publishDiagnostics");
+        assert_eq!(published[0]["diagnostics"][0]["code"], "S2839");
     }
 
     #[test]
