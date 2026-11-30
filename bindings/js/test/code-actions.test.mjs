@@ -12,8 +12,9 @@ class SlowContext extends IrisContext {
     this.asked.push(cls);
     return undefined;
   }
-  async getInc() {
+  async getInc(name) {
     await tick();
+    this.asked.push(name);
     return undefined;
   }
 }
@@ -35,4 +36,19 @@ test("codeActions on a document not yet checked waits for the host's answers", a
     ["Command keyword `set` should be written `Set`"],
   );
   assert.ok(host.asked.includes("Demo.Lib"));
+});
+
+// `format` is not listed as async in scripts/build.sh, so it may never ask the host: it reads the
+// text as written, where a check would fetch the include file the workspace lacks.
+test("format on a document not yet checked asks the host nothing", async () => {
+  const host = new SlowContext();
+  const workspace = await createWorkspace(host, { command: { case: "pascal" } });
+  const uri = "Demo.mac";
+  await workspace.open(uri, "ROUTINE Demo\n#include Missing\nRun() {\n set x = 1\n}\n");
+  const edits = await workspace.format(uri, { tabSize: 4, insertSpaces: true });
+  assert.deepEqual(
+    edits.map((edit) => edit.newText),
+    ["Set"],
+  );
+  assert.deepEqual(host.asked, []);
 });
