@@ -393,6 +393,7 @@ impl<'a> WorkspaceEnv<'a> {
                                     Some(Cardinality::One | Cardinality::Parent)
                                 ) =>
                             {
+                                columns.complete &= declared;
                                 let column =
                                     r.sql_field_name.clone().unwrap_or_else(|| m.name.clone());
                                 columns.names.push(column)
