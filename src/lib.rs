@@ -532,13 +532,13 @@ impl WorkspaceStruct {
         (self.doc(uri)).is_some_and(|cell| cell.borrow().details.is_none())
     }
 
-    // `uri`'s expansion, the server's include files in it validated: before one kept is reused,
-    // and after one is made, which may have met the workspace's own copy of one.
+    // `uri`'s expansion, the server's include files in it validated before it is reused. One
+    // made here met them as they were held, so it goes through the same pass again.
     fn expanded(&self, uri: &str) -> Result<Arc<RtnDetails>, Vec<Diagnostic>> {
         self.refresh([uri], true);
-        let _ = self.rtn_details(uri);
-        self.refresh([uri], true);
-        self.rtn_details(uri)
+        let made = self.unmade(uri);
+        let details = self.rtn_details(uri);
+        if made { self.expanded(uri) } else { details }
     }
 
     // Everything built on the server is stale once it changes: checks, routine expansions (they
@@ -4114,6 +4114,34 @@ mod tests {
             workspace.open("Macros.inc".to_string(), text);
             assert_eq!(messages(&workspace, "Main.mac").is_empty(), clean);
         }
+    }
+
+    // Each include file is held for a routine of its own; then the first includes the second,
+    // and that one the third, where `WITH` is no longer 1.
+    #[test]
+    fn an_outline_validates_the_include_files_its_include_files_come_to_include() {
+        let (server, workspace) = served(&[("Util.mac", UTIL)]);
+        let inc = |name: &str, version: &str, line: &str| {
+            let text = format!("ROUTINE {name} [Type=INC]\n{line}\n");
+            server.doc(&format!("{name}.inc"), version, &text);
+        };
+        inc("Macros", "t1", "#define WITH 1");
+        inc("Two", "t1", "#define WITH 1");
+        inc("Three", "t1", "#define WITH 1");
+        for name in ["Two", "Three"] {
+            let text = format!("ROUTINE Has{name}\n#include {name}\n\tQuit\n");
+            workspace.open(format!("Has{name}.mac"), text);
+            assert_clean(&workspace, &format!("Has{name}.mac"));
+        }
+        let labels = || {
+            let symbol = workspace.document_symbol("Util.mac".to_string()).unwrap();
+            symbol.members.len()
+        };
+        assert_eq!(labels(), 1);
+        inc("Macros", "t2", "#include Two");
+        inc("Two", "t2", "#include Three");
+        inc("Three", "t2", "#define WITH 0");
+        assert_eq!(labels(), 0);
     }
 
     #[test]
