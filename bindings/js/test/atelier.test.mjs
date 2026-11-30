@@ -218,3 +218,29 @@ test("a class a declaration file ahead answers is never asked of the server", as
   const asked = server.asked();
   assert.ok(!asked.some((request) => request.includes("Lib.A")), asked.join());
 });
+
+// As 0.7 answered, or a JavaScript host by mistake: it would trap the wasm instance.
+test("an answer of getDoc that is no Doc is a failed lookup, and the workspace goes on", async () => {
+  const text = "ROUTINE Macros [Type=INC]\n";
+  class Loose extends Atelier {
+    answer = text;
+    async query() {
+      return "[]";
+    }
+    async getDoc() {
+      return this.answer;
+    }
+  }
+  const host = new Loose();
+  const workspace = await createWorkspace(host);
+  await workspace.open("Main.mac", "ROUTINE Main\n#include Macros\n\tQuit\n");
+  const failed = (await messages(workspace, "Main.mac")).join();
+  assert.match(
+    failed,
+    /Cannot look up include file 'Macros' .*getDoc answered with other than a Doc/,
+  );
+  host.answer = { tag: "content", val: { text } };
+  assert.equal((await messages(workspace, "Main.mac")).join(), failed);
+  host.answer = { tag: "content", val: { text, version: "t1" } };
+  assert.deepEqual(await messages(workspace, "Main.mac"), []);
+});
