@@ -160,7 +160,7 @@ pub fn from_value(input: Value) -> Result<Style, String> {
             None | Some(STYLE_VERSION) => format!("unknown field `{key}`"),
             // Likely a key of the stated format, not a typo: the versions say to upgrade ascot.
             Some(version) => format!(
-                "unknown field `{key}` in a style of format \"{version}\"; this ascot reads \
+                "unknown field `{key}` in a style of format {version:?}; this ascot reads \
                  \"{STYLE_VERSION}\""
             ),
         });
@@ -452,6 +452,8 @@ mod tests {
                 r#"unknown field `newRule` in a style of format "1.7"; this ascot reads "{STYLE_VERSION}""#
             )
         );
+        // A line break in the stated version is printed escaped.
+        assert!(refused(r#""version": "1.\n", "#).contains(r#"format "1.\n";"#));
         let own = format!(r#""version": "{STYLE_VERSION}", "#);
         for version in ["", r#""version": null, "#, &own] {
             assert_eq!(refused(version), "unknown field `newRule`", "{version}");
