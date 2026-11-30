@@ -111,6 +111,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A8997](A8997.md) | Returns a '{actual}' where no return type is declared |
 | [A9241](A9241.md) | $SELECT without a default raises `<SELECT>` when no condition holds |
 | [A9421](A9421.md) | {value} is a number here, implicitly converted to the string "{value}" |
+| [S2684](S2684.md) | Give this `{keyword}` a `{ }` block |
 | [S2839](S2839.md) | {kind} `{found}` should be written `{expected}` |
 | [S3627](S3627.md) | Put {wanted} before `}` |
 | [S3918](S3918.md) | The style allows {max} `New` per block; this is one more |

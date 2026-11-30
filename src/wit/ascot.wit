@@ -329,6 +329,8 @@ interface common {
     record style {
         // The format version it is written for; none is `1.0`.
         version: option<string>,
+        // An `If`, `Else` or `For` that governs the rest of its line instead of a `{ }` block.
+        allow-braceless-control-flow: option<bool>,
         // `Return` leaves a method or procedure; `Quit` is for loops and `Try` blocks.
         allow-quit-for-return: option<bool>,
         // A formal argument without a default after one with a default.

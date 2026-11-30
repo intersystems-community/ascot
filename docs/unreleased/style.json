@@ -3,6 +3,7 @@
   "command": { "form": "long", "case": "lower", "allowPostconditionOnArgument": false },
   "function": { "form": "long", "case": "upper" },
   "variable": { "form": "long", "case": "upper" },
+  "allowBracelessControlFlow": false,
   "allowQuitForReturn": false,
   "allowRequiredAfterOptional": false,
   "maxCommandsPerLine": 1,

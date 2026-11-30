@@ -2306,6 +2306,30 @@ type_error_kinds! {
         found: String,
         expected: String,
     },
+    /// Under `{"allowBracelessControlFlow":false}`, this `If`, `Else` or `For` governs the rest of
+    /// its line instead of a `{ }` block. IRIS compiles this legacy form. Put the commands it
+    /// governs in a block, as in `If x { Set y = 1 }`. The legacy `If` sets `$TEST` and the legacy
+    /// `Else` reads it, while the block forms do neither, so rewriting one by hand needs a look at
+    /// whether `$TEST` is used afterwards. An argumentless `If` becomes `If $TEST { }`, and an
+    /// `Else` that follows no `If`, as after a timed `Lock`, becomes `If '$TEST { }`.
+    ///
+    /// ```objectscript style={"allowBracelessControlFlow":false}
+    /// Class Demo.BracelessControlFlow
+    /// {
+    ///
+    /// ClassMethod Countdown(from As %Integer)
+    /// {
+    ///     For i = from:-1:1 Write i, ! //! S2684
+    ///     If from < 1 Write "Nothing to count", ! //! S2684
+    ///     Else  Write "Liftoff", ! //! S2684
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "S2684"]
+    #[severity = Warning]
+    #[message = "Give this `{keyword}` a `{{ }}` block"]
+    BracelessControlFlow { keyword: &'static str },
     /// Under `{"allowQuitForReturn":false}`, this `Quit` stands in no loop, `Try` or `Catch` block,
     /// and an `If` block does not count as one. Such a `Quit` leaves the method, procedure or
     /// label, which is what `Return` does. Write `Return` instead. Keep `Quit` for leaving a loop,
