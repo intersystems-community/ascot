@@ -603,7 +603,7 @@ fn declare_dims<'a>(
 ) -> Result<(), QuasiTypeError> {
     for cos::DimDeclaration { name, as_type } in bare.declarations.items.iter() {
         let declared = match as_type.as_deref() {
-            Some(cos::DimType::Simple(ty)) => Ty::from(ty.print()),
+            Some(cos::DimType::Simple(ty)) => Ty::from(env.qualify_class_name(&ty.print())),
             Some(ty) => return Err(unimplemented(format!("Fancy #Dim type `{}`", ty.print()))),
             None => Ty::Any,
         };
