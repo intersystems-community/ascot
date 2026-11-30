@@ -12,8 +12,8 @@ use std::ops::Deref;
 
 use tygr::{Grammar, OLC, Parse, Ranged};
 use tygr_objectscript::cos::{
-    self, Block, Command, CommandLike, Conjunct, CurryBlock, GenericExpr, InfixOperation, Operator,
-    PostCondition, ProcedureBody, RoutineMain,
+    self, Block, Command, CommandLike, Conjunct, CurryBlock, GenericExpr, InfixOperation,
+    KeywordUse, Operator, PostCondition, ProcedureBody, RoutineMain, Spelled,
 };
 
 use crate::{
@@ -391,15 +391,16 @@ impl<'a> Pass<'a> {
             in_loop: true,
             ..ctx
         };
+        let kw = || command.keywords(command.start).remove(0);
         match command.deref() {
             Command::If(cos::IfCommand { cnds, branches, .. }) => {
                 if let Some(cnds) = cnds {
                     self.conditions(&cnds.first, &cnds.remaining);
                 }
+                self.governed(kw(), branches.as_ref().map(|b| &b.thn), ctx);
                 let Some(branches) = branches else {
                     return;
                 };
-                self.block(&branches.thn, ctx);
                 let mut close = close_brace_of(&branches.thn);
                 for eif in &branches.eifs {
                     self.chain(close, &eif.kw, "ElseIf", ctx);
@@ -409,18 +410,14 @@ impl<'a> Pass<'a> {
                 }
                 if let Some(els) = &branches.els {
                     self.chain(close, &els.kw, "Else", ctx);
-                    if let Some(body) = &els.body {
-                        self.block(body, ctx);
-                    }
+                    self.governed(els.kw.spelled(), els.body.as_ref(), ctx);
                 }
             }
             Command::ElseIf(branch) => {
                 self.conditions(&branch.cnds.first, &branch.cnds.remaining);
                 self.block(&branch.thn, ctx);
             }
-            Command::Else(cos::ElseBranch {
-                body: Some(body), ..
-            }) => self.block(body, ctx),
+            Command::Else(cos::ElseBranch { body, .. }) => self.governed(kw(), body.as_ref(), ctx),
             Command::While(cos::WhileCommand { cnds, bdy, .. }) => {
                 if let Some(cnds) = cnds {
                     self.conditions(&cnds.first, &cnds.remaining);
@@ -433,7 +430,7 @@ impl<'a> Pass<'a> {
                     self.conditions(&cnds.first, &cnds.remaining);
                 }
             }
-            Command::For(cos::ForCommand { bdy: Some(bdy), .. }) => self.block(bdy, in_loop),
+            Command::For(cos::ForCommand { bdy, .. }) => self.governed(kw(), bdy.as_ref(), in_loop),
             Command::Try(cos::TryCommand {
                 b1, kw_catch, b2, ..
             }) => {
@@ -522,6 +519,19 @@ impl<'a> Pass<'a> {
                 pc.start..pc.end,
                 None,
             );
+        }
+    }
+
+    // What `kw`, an `If`, `Else` or `For`, governs: a block, or the rest of its line.
+    fn governed(&mut self, kw: KeywordUse, body: Option<&Ranged<Block>>, ctx: Ctx) {
+        if self.style.rules.allow_braceless_control_flow == Some(false)
+            && body.and_then(close_brace_of).is_none()
+        {
+            let kind = TypeErrorKind::BracelessControlFlow { keyword: kw.full };
+            self.report(kind, kw.start..kw.start + kw.text.len(), None);
+        }
+        if let Some(body) = body {
+            self.block(body, ctx);
         }
     }
 
