@@ -1702,14 +1702,15 @@ impl CheckCommandInner for cos::Command {
                 check_pc(pc, env, flow, |flow| {
                     for arg in args.items(env) {
                         arg.device.to_ty(env, flow)?;
-                        if let Some(cos::CloseParameters::Many(parameters)) =
-                            arg.parameters.as_deref()
-                        {
-                            for parameter in parameters.items.iter() {
-                                for val in parameter.val.iter().flat_map(|v| v.items.iter()) {
-                                    val.to_ty(env, flow)?;
-                                }
-                            }
+                        let vals: Vec<&Expr> = match arg.parameters.as_deref() {
+                            None => vec![],
+                            Some(cos::CloseParameters::Many(list)) => (list.items.iter())
+                                .flat_map(|p| p.val.iter().flat_map(|v| v.items.iter()))
+                                .collect(),
+                            Some(cos::CloseParameters::One(one)) => one.val.iter().collect(),
+                        };
+                        for val in vals {
+                            val.to_ty(env, flow)?;
                         }
                     }
                     Ok(())
@@ -1768,8 +1769,7 @@ impl CheckCommandInner for cos::Command {
                     Ok(())
                 })
             }
-            cos::Command::Hang(cos::HangCommand { pc, e, .. })
-            | cos::Command::ZNspace(cos::ZNspaceCommand { pc, e, .. }) => {
+            cos::Command::ZNspace(cos::ZNspaceCommand { pc, e, .. }) => {
                 check_pc(pc, env, flow, |flow| e.inner_check(env, flow))
             }
             cos::Command::Job(cos::JobCommand { pc, args, .. }) => {
@@ -1931,11 +1931,12 @@ impl CheckCommandInner for cos::Command {
             // `H` alone halts; with an argument it hangs.
             cos::Command::H(cos::HCommand { pc, e, .. }) => {
                 check_pc(pc, env, flow, |flow| match e {
-                    Some(e) => e.inner_check(env, flow),
+                    Some(e) => e.items(env).try_for_each(|e| e.inner_check(env, flow)),
                     None => Ok(flow.handle_void()?),
                 })
             }
-            cos::Command::ZZDump(cos::ZZDumpCommand { pc, exp, .. }) => {
+            cos::Command::Hang(cos::HangCommand { pc, e: exp, .. })
+            | cos::Command::ZZDump(cos::ZZDumpCommand { pc, exp, .. }) => {
                 check_each(pc, env, flow, exp.items(env))
             }
             cos::Command::MVP(cos::MVPCommand { pc, args, .. })

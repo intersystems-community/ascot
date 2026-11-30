@@ -116,7 +116,7 @@ const NO_EMPTY: &[(&str, u8)] = &[
 struct AnyCall(
     Option<tygr::StringEq!("$")>,
     tygr::StringOf1<cos::IsAlphabetic>,
-    cos::FunArgList,
+    cos::ParenList<Ranged<Option<cos::FunArgSource<cos::Ellipsis>>>>,
 );
 
 // `$Z` functions IRIS compiles but doesn't document: the object-system internals the kernel's
@@ -1420,10 +1420,10 @@ impl CheckCommandInner for Option<Expr> {
     }
 }
 
-pub(super) fn check_args_any<'a, 'b>(
+pub(super) fn check_args_any<'a, 'b, E: 'b>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-    args: impl Iterator<Item = &'b Ranged<Option<cos::MthArg>>>,
+    args: impl Iterator<Item = &'b Ranged<Option<cos::MthArg<E>>>>,
 ) -> Result<Ty, TypeError> {
     for arg in args {
         match arg.deref() {
