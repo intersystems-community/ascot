@@ -2045,7 +2045,7 @@ impl QuotableClassMemberName {
         match self.0.deref() {
             QuotableClassMemberNameEnum::Symbol(symbol) => symbol.print(),
             QuotableClassMemberNameEnum::String(string) => {
-                string.print().trim_matches('"').replace("\"\"", "\"")
+                string.wrapped.print().replace("\"\"", "\"")
             }
         }
     }

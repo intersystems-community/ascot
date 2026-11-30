@@ -1,6 +1,6 @@
 //! The checker of embedded SQL. It walks the statement, desugared into the core grammar, node by
 //! node, as the ObjectScript checker does, recording what the flow needs -- every host variable read
-//! or written, and the cursor declared or fetched -- and the names `resolve` checks.
+//! or written, and the cursor declared, opened or fetched -- and the names `resolve` checks.
 
 use std::ops::Range;
 
@@ -14,7 +14,7 @@ use tygr_objectscript::cos::VecSep;
 use tygr_objectscript::sql::desugar::Sugar;
 use tygr_objectscript::sql::*;
 use tygr_objectscript::sql::{
-    DottedIdent, Host, HostVariable, Ident, Integer, SQLIdentNonKeyword, Space, Space1, Subscript,
+    DottedIdent, Host, HostVariable, Ident, Integer, SQLIdentNonKeyword, Space, Subscript,
     SubscriptedHost, TargetSpecification, VariableReference,
 };
 
@@ -24,11 +24,13 @@ mod query;
 pub(crate) mod resolve;
 mod stat;
 
-#[derive(Default)]
-pub(super) struct Hosts {
+#[derive(Clone, Default)]
+pub(crate) struct Hosts {
     pub reads: Vec<(String, bool)>,
+    pub into_reads: Vec<(String, bool)>,
     pub writes: Vec<(String, bool)>,
     pub declares: Option<String>,
+    pub opens: Option<String>,
     pub fetches: Option<String>,
 }
 
@@ -80,8 +82,8 @@ pub(crate) trait Resolver {
 fn literal_or_host(expr: &ValueExpressionCore) -> bool {
     expr.rest.is_empty()
         && match &expr.first {
-            OperandCore::Paren(_, inner) => literal_or_host(&inner.wrapped),
-            OperandCore::Plain(_, term) => matches!(
+            Either::Left(inner) => literal_or_host(&inner.wrapped),
+            Either::Right(term) => matches!(
                 term.ranged,
                 ValueExpressionPrimaryCore::Literal(_)
                     | ValueExpressionPrimaryCore::HostVariable(_)
@@ -95,7 +97,7 @@ fn literal_or_host(expr: &ValueExpressionCore) -> bool {
 fn text(ident: &Ident) -> String {
     match ident {
         Ident::Simple(name) => name.print(),
-        Ident::Delimited(name) => name.print().trim_matches('"').replace("\"\"", "\""),
+        Ident::Delimited(name) => crate::check::types::unquoted(&name.print()),
     }
 }
 
@@ -228,8 +230,8 @@ impl Walker<'_> {
         self.current().aliases.push(alias);
     }
 
-    fn columns(&mut self, columns: &Option<ColumnReferenceListCore>) {
-        for column in columns.iter().flat_map(|list| list.1.wrapped.items.iter()) {
+    fn columns(&mut self, columns: &Option<(ColumnReferenceListCore, Space)>) {
+        for column in columns.iter().flat_map(|list| list.0.wrapped.items.iter()) {
             self.column(column)
         }
     }
@@ -445,12 +447,12 @@ impl<T: Walk> Walk for Vec1<T> {
     }
 }
 
-impl<T: tygr::Grammar + Sugar, B: tygr::Grammar + Default + Sugar> Walk for NestedCore<T, B>
+impl<T: tygr::Grammar + Sugar> Walk for NestedCore<T>
 where
     T::Core: Walk,
 {
     fn walk(&self, w: &mut Walker) {
-        let NestedCore::Bare(_, t) = self;
+        let NestedCore::Bare(t) = self;
         t.walk(w)
     }
 }
@@ -476,12 +478,6 @@ impl<T: Walk> Walk for (Space, T) {
 impl<T: Walk> Walk for (T, Space) {
     fn walk(&self, w: &mut Walker) {
         self.0.walk(w)
-    }
-}
-
-impl<T: Walk> Walk for (Space1, T) {
-    fn walk(&self, w: &mut Walker) {
-        self.1.walk(w)
     }
 }
 
@@ -565,7 +561,10 @@ impl Walk for ValuesSpecificationCore {
         match self {
             ValuesSpecificationCore::ValueExpression(exprs) => exprs.walk(w),
             ValuesSpecificationCore::VariableReference { var, subs } => {
-                var.walk(w);
+                match var {
+                    VariableReference::HostReference(host_ref) => w.host(&host_ref.host, true),
+                    VariableReference::Ident(ident) => w.ident(ident, true),
+                }
                 subs.walk(w)
             }
         }
@@ -583,10 +582,12 @@ impl Walk for ODBCDateTimeValueCore {
 
 impl Walk for IntoClauseCore {
     fn walk(&self, w: &mut Walker) {
+        let inputs = w.hosts.reads.len();
         match self {
             IntoClauseCore::Into(into) => w.written(into),
             IntoClauseCore::IntoList(into) => w.written(&into.prefixed.1),
         }
+        w.hosts.into_reads.extend(w.hosts.reads.drain(inputs..));
     }
 }
 
@@ -748,7 +749,8 @@ mod tests {
     #[test]
     fn every_role_of_a_host_variable() {
         let h = hosts_of("SELECT Name INTO :name, :o.Prop FROM T WHERE Id = :id AND Age > :a(:i)");
-        assert_eq!(names(&h.reads), ["id", "a", "i", "o"]);
+        assert_eq!(names(&h.reads), ["id", "a", "i"]);
+        assert_eq!(names(&h.into_reads), ["o"]);
         assert_eq!(h.writes, [("name".to_string(), false)]);
         assert!(h.reads.iter().any(|(n, s)| n == "a" && *s));
 
@@ -812,6 +814,7 @@ mod tests {
             let found: Vec<&str> = h
                 .reads
                 .iter()
+                .chain(&h.into_reads)
                 .chain(&h.writes)
                 .map(|(n, _)| n.as_str())
                 .collect();

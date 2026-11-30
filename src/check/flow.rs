@@ -11,6 +11,7 @@ use crate::bindings::Location;
 use crate::bindings::RefMode;
 use crate::check::env::*;
 use crate::check::errors::*;
+use crate::check::sql::Hosts;
 use crate::check::types::*;
 use crate::check::{CheckCommand, unimplemented};
 use crate::details::WithRange;
@@ -75,8 +76,8 @@ struct Shared<'a> {
     creates: RefCell<HashSet<String>>,
     // Every variable written, for a nested label whose block reads them after a `Do` of it.
     writes: RefCell<HashSet<String>>,
-    // The `INTO` list each embedded SQL cursor was declared with, assigned at its `FETCH`.
-    cursors: RefCell<HashMap<String, Vec<String>>>,
+    // The inputs each embedded SQL cursor's `OPEN` reads and the `INTO` list its `FETCH` assigns.
+    cursors: RefCell<HashMap<String, Hosts>>,
     // Set once an `if` branch's checking failed partway (see `check_branch`): the deferred "never
     // read"/"never assigned" reports can't be trusted after that.
     incomplete: Cell<bool>,
@@ -1271,17 +1272,14 @@ impl<'a> Flow<'a> {
         })
     }
 
-    pub(crate) fn declare_cursor(&self, cursor: String, into: Vec<String>) {
-        self.shared.cursors.borrow_mut().insert(cursor, into);
+    pub(crate) fn declare_cursor(&self, cursor: String, hosts: Hosts) {
+        self.shared.cursors.borrow_mut().insert(cursor, hosts);
     }
 
-    pub(crate) fn cursor_into(&self, cursor: &str) -> Vec<String> {
-        self.shared
-            .cursors
-            .borrow()
-            .get(cursor)
-            .cloned()
-            .unwrap_or_default()
+    pub(crate) fn cursor(&self, cursor: Option<String>) -> Hosts {
+        let cursors = self.shared.cursors.borrow();
+        let declared = cursor.and_then(|cursor| cursors.get(&cursor).cloned());
+        declared.unwrap_or_default()
     }
 
     pub(crate) fn subscriptable(&mut self, name: &str) -> Result<bool, QuasiTypeError> {

@@ -247,7 +247,7 @@ impl SourceMap {
             .map(|(span, name)| (self.source_olc.span(span.start, span.end), name.as_str()))
     }
 
-    // `None` past the expanded text, e.g. another member's declaration sharing this uri.
+    // `None` past the expanded text.
     fn offset(&self, position: Position) -> Option<usize> {
         let line_character = (position.line as usize, position.character as usize);
         OLC::line_character_to_offset(&self.expanded_olc, line_character).ok()
@@ -1070,17 +1070,17 @@ impl WorkspaceStruct {
         }
     }
 
-    // A failure comes with the names of the `#include`s asked for, as `SourceMap::include_names`.
     pub(crate) fn expand_rtn(
         &self,
         uri: &str,
         src: &str,
-    ) -> Result<RtnDetails, (Vec<Diagnostic>, HashSet<String>)> {
+    ) -> (Result<RtnDetails, Vec<Diagnostic>>, HashSet<String>) {
         let mut dones = DoneList::default();
         let result = self.expand_rtn_helper(src, &mut dones);
         let failed_include = !dones.failed_includes.is_empty();
+        let include_names = dones.include_names.clone();
         let map = dones.into_source_map(src);
-        match result {
+        let result = match result {
             Ok((routine, definitions)) => Ok(RtnDetails {
                 routine,
                 map,
@@ -1094,10 +1094,10 @@ impl WorkspaceStruct {
             Err(error) => {
                 let error =
                     (!failed_include).then(|| map.relocate_error(error, uri, SyntaxScope::Routine));
-                let diagnostics = map.unresolved.into_iter().chain(error).collect();
-                Err((diagnostics, map.include_names))
+                Err(map.unresolved.into_iter().chain(error).collect())
             }
-        }
+        };
+        (result, include_names)
     }
 
     pub(crate) fn resolve_class_includes(
@@ -1138,7 +1138,7 @@ impl WorkspaceStruct {
         for name in names {
             if let Ok(Some(include)) = self.resolve_include(name) {
                 let (uri, text, _) = &*include;
-                if let Ok(rtn) = self.expand_rtn(uri, text) {
+                if let Ok(rtn) = self.expand_rtn(uri, text).0 {
                     labels.extend(crate::check::labels_of(&rtn, Some(uri), false));
                 }
             }
@@ -1596,7 +1596,7 @@ mod tests {
 
     fn map() -> SourceMap {
         let workspace = WorkspaceStruct::default();
-        workspace.expand_rtn("X.mac", SRC).unwrap().map
+        workspace.expand_rtn("X.mac", SRC).0.unwrap().map
     }
 
     // Where `text` is in the expanded text and in the source.
