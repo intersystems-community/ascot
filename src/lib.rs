@@ -281,8 +281,8 @@ pub trait IrisContext: Send + Sync {
     /// what it holds against a server asks about a name once at most.
     fn begin_request(&self) {}
     /// Validates those of `names` it holds an answer for from an earlier request, and returns
-    /// every name whose answer has changed since the last call, found here or by a lookup. A
-    /// context whose answers never change, as a declaration file's, returns none.
+    /// the names whose answer has changed. A context whose answers never change, as a
+    /// declaration file's, returns none.
     fn changed(&self, _names: &[(DocKind, String)]) -> Vec<(DocKind, String)> {
         Vec::new()
     }
@@ -486,8 +486,8 @@ impl WorkspaceStruct {
         self.implicit_definitions.take();
     }
 
-    // The environment validates what it holds of `names`; what it finds changed, here or by a
-    // lookup since it was last asked, stales what was built on it as a document of that name does.
+    // The environment validates what it holds of `names`; what it finds changed stales what was
+    // built on it as a document of that name does.
     fn forget_changed(&self, names: &[Name]) {
         let Some(iris) = &self.iris else {
             return;
@@ -501,23 +501,39 @@ impl WorkspaceStruct {
         }
     }
 
-    // Before `uri`'s check or expansion is reused, or made again: the names it took from outside
-    // the workspace are validated. A workspace routine's labels come from its expansion, so that
-    // routine's includes count too.
-    fn refresh(&self, uri: &str) {
-        let (Some(name), true) = (self.name_of(uri), self.iris.is_some()) else {
+    // The names the checks of `uris` took from outside the workspace are validated, in one call.
+    // A workspace routine's labels come from its expansion, so that routine's includes count
+    // too; an `expansion` itself took include files alone.
+    fn refresh<'a>(&self, uris: impl IntoIterator<Item = &'a str>, expansion: bool) {
+        if self.iris.is_none() {
             return;
-        };
-        let outside = |(kind, name): &&Name| self.resolve_uri(*kind, name).is_none();
+        }
+        let outside = |(kind, name): &&Name| !self.index_for(*kind).borrow().contains_key(name);
         let depends_on = self.depends_on.borrow();
         let deps = |name: &Name| depends_on.get(name).into_iter().flatten();
-        let mut names: Vec<Name> = deps(&name).filter(outside).cloned().collect();
-        for routine in deps(&name).filter(|dep| dep.0 == DocKind::Rtn && !outside(dep)) {
-            let includes = deps(routine).filter(|dep| dep.0 == DocKind::Inc);
-            names.extend(includes.filter(outside).cloned());
+        let includes = |name: &Name| deps(name).filter(|dep| dep.0 == DocKind::Inc && outside(dep));
+        let mut names = HashSet::new();
+        for name in uris.into_iter().filter_map(|uri| self.name_of(uri)) {
+            if expansion {
+                names.extend(includes(&name));
+                continue;
+            }
+            names.extend(deps(&name).filter(outside));
+            let routines = deps(&name).filter(|dep| dep.0 == DocKind::Rtn && !outside(dep));
+            names.extend(routines.flat_map(includes));
         }
+        let names: Vec<Name> = names.into_iter().cloned().collect();
         drop(depends_on);
         self.forget_changed(&names);
+    }
+
+    // `uri`'s expansion, the server's include files in it validated: before one kept is reused,
+    // and after one is made, which may have met the workspace's own copy of one.
+    fn expanded(&self, uri: &str) -> Result<Arc<RtnDetails>, Vec<Diagnostic>> {
+        self.refresh([uri], true);
+        let _ = self.rtn_details(uri);
+        self.refresh([uri], true);
+        self.rtn_details(uri)
     }
 
     // Everything built on the server is stale once it changes: checks, routine expansions (they
@@ -553,9 +569,6 @@ impl WorkspaceStruct {
         };
         deps.remove(&name);
         self.forget_deps(&name);
-        // Between the old edges and the new: what the lookups just made found changed stales
-        // the documents built on the old answers, not this one, built on the new.
-        self.forget_changed(&[]);
         let mut dependents = self.dependents.borrow_mut();
         for dep in &deps {
             dependents
@@ -594,8 +607,7 @@ impl WorkspaceStruct {
                     .map(|member| member.range)
             }
             DocKind::Rtn => {
-                self.refresh(uri);
-                let rtn = self.rtn_details(uri).ok()?;
+                let rtn = self.expanded(uri).ok()?;
                 let olc = &rtn.map.expanded_olc;
                 let (name, element) = (rtn.routine.subroutines.iter())
                     .flat_map(|subs| subs.items.iter())
@@ -767,8 +779,7 @@ impl WorkspaceStruct {
 
     // The routine declared in `uri` and its labels, as a `textDocument/documentSymbol` outline.
     fn routine_symbol(&self, uri: &str) -> Option<bindings::DocumentSymbol> {
-        self.refresh(uri);
-        let rtn = self.rtn_details(uri).ok()?;
+        let rtn = self.expanded(uri).ok()?;
         let text = self.doc_text(uri)?;
         let olc = &rtn.map.expanded_olc;
         let header_range = olc.span(0, text.lines().next().unwrap_or_default().len());
@@ -808,7 +819,7 @@ impl WorkspaceStruct {
         if !self.doc_cache.contains_key(uri) {
             return CachedCheck::default();
         }
-        self.refresh(uri);
+        self.refresh([uri], false);
         let details = match self.ensure_details(uri) {
             Ok(details) => details,
             // A failed tier-B parse (see `ensure_details`) has no check slot to write into -- its
@@ -941,8 +952,8 @@ impl WorkspaceStruct {
         {
             *slot = Some(result);
         }
-        // Returned as a cached check is: once what it took is validated, which a lookup has done
-        // for all but what the workspace keeps of the server's, an include parsed or expanded.
+        // A cached check now, it is returned as one is: what it took from outside the workspace
+        // is validated first, and it is made again if that has changed.
         self.ensure_checked(uri)
     }
 }
@@ -1301,6 +1312,7 @@ impl bindings::GuestWorkspace for Workspace {
     ) -> Vec<bindings::Location> {
         self.begin_request();
         let this = self.borrow();
+        this.refresh(this.doc_cache.keys().map(String::as_str), false);
         let all: Vec<(String, bindings::Range, bindings::Location)> = (this.doc_cache.keys())
             .flat_map(|doc_uri| {
                 (this.ensure_checked(doc_uri).references.into_iter())
@@ -1466,6 +1478,8 @@ impl bindings::GuestWorkspace for Workspace {
                     .collect::<Vec<_>>()
             });
 
+        let routines = this.docs().filter(|(_, kind, _)| *kind == DocKind::Rtn);
+        this.refresh(routines.map(|(uri, ..)| uri), true);
         let rtn_symbols = this
             .uris_with_prefix(DocKind::Rtn, "")
             .into_iter()
@@ -3690,6 +3704,17 @@ mod tests {
         format!("ROUTINE {name}\n{includes}{calls}\tQuit\n")
     }
 
+    // The server's include file `Macros`, defining `WITH`: another text at each version.
+    fn with(server: &atelier::FakeServer, version: &str, with: u8) {
+        let text = format!("ROUTINE Macros [Type=INC]\n#define WITH {with}\n#define {version}\n");
+        server.doc("Macros.inc", version, &text);
+    }
+
+    // A routine whose label `Foo` is there if the server's `WITH` is 1.
+    const UTIL: &str = "ROUTINE Util\n#include Macros\n#if $$$WITH\nFoo()\n\tQuit\n#endif\n";
+
+    const NO_LABEL: [&str; 1] = ["Cannot find label 'Foo' in routine 'Util'"];
+
     #[test]
     fn a_class_changed_on_the_server_is_checked_against_again() {
         let (server, workspace) = served(&[
@@ -3716,22 +3741,23 @@ mod tests {
         // A compile that changes nothing leaves the check standing.
         server.class("Lib.A", "v4", &["Foo"]);
         workspace.begin_request();
-        workspace.borrow().refresh("Use.cls");
+        workspace.borrow().refresh(["Use.cls"], false);
         assert!(has_check(&workspace, "Use.cls"));
     }
 
     #[test]
     fn a_call_asks_one_query_about_all_the_classes_a_document_took_from_the_server() {
         let (server, workspace) = served(&[("None.mac", "ROUTINE None\n\tQuit\n")]);
-        for name in ["Many", "More"] {
+        for name in ["Many", "More", "Most"] {
             let text = thirty_classes(&server, name, "");
             workspace.open(format!("{name}.mac"), text);
         }
-        // The first check to meet a class reads it; another's, a call later, asks its version.
+        // The first check to meet a class reads it. Another's, a call later, takes the classes
+        // as they are held, and once it is made asks one query about them all.
         assert_clean(&workspace, "Many.mac");
         assert_eq!(server.requests().len(), 30 * 6);
         assert_clean(&workspace, "More.mac");
-        assert_eq!(server.requests().len(), 30);
+        assert_eq!(server.requests().len(), 1);
         // Nothing changed: a call asks one query, and none for a document that took nothing.
         assert_clean(&workspace, "Many.mac");
         let asked = server.requests();
@@ -3739,19 +3765,17 @@ mod tests {
         assert!(asked[0].starts_with("versions Lib.C"), "{asked:?}");
         assert_clean(&workspace, "None.mac");
         assert!(server.requests().is_empty());
-        // A call over several documents asks about a class once.
-        let position = bindings::Position {
-            line: 1,
-            character: 20,
-        };
-        workspace.references("Many.mac".to_string(), position, false);
-        assert_eq!(server.requests().len(), 1);
         // A class that changed is read again, and who else used it is checked again.
         server.class("Lib.C7", "v2", &["Foo", "Bar"]);
         assert_clean(&workspace, "Many.mac");
         assert_eq!(server.requests().len(), 1 + 6);
         assert!(has_check(&workspace, "Many.mac"));
         assert!(!has_check(&workspace, "More.mac"));
+        // A first check that met the copy held of a class since changed is made again.
+        server.class("Lib.C7", "v3", &["Bar"]);
+        let no_method = ["Cannot find member 'Foo' in Class 'Lib.C7'; did you mean: Bar?"];
+        assert_eq!(messages(&workspace, "Most.mac"), no_method);
+        assert_eq!(server.requests().len(), 1 + 6);
     }
 
     #[test]
@@ -3773,10 +3797,109 @@ mod tests {
         server.class("Lib.C7", "v2", &["Foo", "Bar"]);
         assert_clean(&workspace, "Both.mac");
         assert_eq!(server.requests().len(), 3 + 6);
+        // A server that fails is asked twice in a call, and the check stands.
+        server.down(true);
+        assert_clean(&workspace, "Both.mac");
+        assert_eq!(server.requests().len(), 2);
     }
 
     #[test]
-    fn a_change_a_lookup_finds_stales_the_documents_checked_before_it() {
+    fn a_call_over_several_documents_asks_one_query_about_the_classes_of_them_all() {
+        let (server, workspace) = served(&[]);
+        for i in 0..10 {
+            let calls: String = (0..3)
+                .map(|j| {
+                    server.class(&format!("Lib.C{i}x{j}"), "v1", &["Foo"]);
+                    format!("\tDo ##class(Lib.C{i}x{j}).Foo()\n")
+                })
+                .collect();
+            workspace.open(
+                format!("R{i}.mac"),
+                format!("ROUTINE R{i}\n{calls}\tQuit\n"),
+            );
+            assert_clean(&workspace, &format!("R{i}.mac"));
+        }
+        assert_eq!(server.requests().len(), 30 * 6);
+        let position = bindings::Position {
+            line: 1,
+            character: 20,
+        };
+        workspace.references("R0.mac".to_string(), position, false);
+        let asked = server.requests();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].matches("Lib.C").count(), 32);
+    }
+
+    // Each is called after the server changed, and asks with the version the call before it met.
+    #[test]
+    fn every_call_that_reads_a_check_or_an_expansion_is_a_request() {
+        let server = Arc::new(atelier::FakeServer::default());
+        let style = style::parse(r#"{"command": {"form": "long"}}"#).unwrap();
+        let workspace = Workspace::native(Some(Box::new(server.context())), Some(style));
+        let text = "ROUTINE Use\n#include Macros\n\tDo ##class(Lib.A).Foo()\n\tQuit\n";
+        workspace.open("Use.mac".to_string(), text.to_string());
+        server.class("Lib.A", "v1", &["Foo"]);
+        let uri = || "Use.mac".to_string();
+        let at = bindings::Position {
+            line: 2,
+            character: 20,
+        };
+        let range = bindings::Range { start: at, end: at };
+        let calls: [(&dyn Fn(), bool); 8] = [
+            (&|| drop(workspace.diagnostics(uri())), true),
+            (&|| drop(workspace.inlay_hint(uri(), range)), true),
+            (&|| drop(workspace.code_actions(uri(), range)), true),
+            (&|| drop(workspace.definition(uri(), at)), true),
+            (&|| drop(workspace.references(uri(), at, false)), true),
+            (&|| drop(workspace.hover(uri(), at)), true),
+            (&|| drop(workspace.document_symbol(uri())), false),
+            (&|| drop(workspace.workspace_symbol(String::new())), false),
+        ];
+        with(&server, "t0", 1);
+        assert_clean(&workspace, "Use.mac");
+        server.requests();
+        for (i, (call, reads_check)) in calls.iter().enumerate() {
+            with(&server, &format!("t{}", i + 1), 1);
+            call();
+            let mut asked = server.requests();
+            asked.sort();
+            let class = reads_check.then(|| "versions Lib.A".to_string());
+            let asks = [Some(format!("doc Macros.inc @t{i}")), class];
+            assert_eq!(asked, asks.into_iter().flatten().collect::<Vec<_>>());
+        }
+    }
+
+    // An outline is made of the expansion, which took include files alone.
+    #[test]
+    fn an_outline_asks_about_the_include_files_alone() {
+        let (server, workspace) = served(&[]);
+        server.class("Lib.A", "v1", &["Foo"]);
+        server.doc("Far.mac", "t1", "ROUTINE Far\nFoo()\n\tQuit\n");
+        with(&server, "t1", 1);
+        for i in 0..3 {
+            let text = format!(
+                "ROUTINE R{i}\n#include Macros\n\tDo ##class(Lib.A).Foo()\n\tDo Foo^Far()\n\t&sql(DELETE FROM Lib.Thing)\n\tQuit\n"
+            );
+            workspace.open(format!("R{i}.mac"), text);
+            workspace.diagnostics(format!("R{i}.mac"));
+        }
+        let asked = server.requests();
+        for request in ["versions Lib.A", "doc Far.int", "table Lib.Thing"] {
+            assert!(asked.contains(&request.to_string()), "{asked:?}");
+        }
+        assert_eq!(workspace.workspace_symbol(String::new()).len(), 3);
+        assert_eq!(server.requests(), ["doc Macros.inc @t1"]);
+        workspace.document_symbol("R0.mac".to_string()).unwrap();
+        assert_eq!(server.requests(), ["doc Macros.inc @t1"]);
+        // The first expansion of a routine meets the workspace's copy of the include.
+        with(&server, "t2", 0);
+        workspace.open("Util.mac".to_string(), UTIL.to_string());
+        let symbol = workspace.document_symbol("Util.mac".to_string()).unwrap();
+        assert!(symbol.members.is_empty());
+    }
+
+    #[test]
+    fn a_change_a_first_check_finds_stales_the_documents_checked_before_it() {
         let uses = |name: &str, method: &str| {
             format!("ROUTINE {name}\n\tDo ##class(Lib.A).{method}()\n\tQuit\n")
         };
@@ -3807,6 +3930,54 @@ mod tests {
         inc("t2", "#define A 1\n#define B 2\n");
         workspace.open("Two.mac".to_string(), uses("Two", "B"));
         assert_clean(&workspace, "Two.mac");
+    }
+
+    // No call answers from a copy held that it has not validated, of whatever kind.
+    #[test]
+    fn a_first_check_validates_the_routine_and_the_table_it_met_as_they_were_held() {
+        let class = |name: &str| {
+            format!(
+                "Class Demo.{name} {{\nClassMethod M() {{\n do Foo^Far()\n &sql(DELETE FROM Lib.Thing)\n}}\n}}\n"
+            )
+        };
+        let (server, workspace) = served(&[("One.cls", &class("One"))]);
+        server.doc("Far.mac", "t1", "ROUTINE Far\nFoo()\n\tQuit\n");
+        server.class("Lib.A", "v1", &[]);
+        server.table("LIB.THING", "Lib.A");
+        assert_clean(&workspace, "One.cls");
+        server.doc("Far.mac", "t2", "ROUTINE Far\nBar()\n\tQuit\n");
+        server.remove("LIB.THING");
+        workspace.open("Two.cls".to_string(), class("Two"));
+        let messages = messages(&workspace, "Two.cls");
+        assert_eq!(messages[0], "Cannot find label 'Foo' in routine 'Far'");
+        assert!(messages[1].contains("Lib.Thing"), "{messages:?}");
+    }
+
+    // The scenario: `A` drops its `#include` once the include changed, `X1` meets the next
+    // text, and `X2`, the same class, the one after, with `Util` expanded for `X1` still.
+    #[test]
+    fn a_check_keeps_no_expansion_made_of_an_include_since_changed() {
+        let (server, workspace) = served(&[
+            ("A.mac", "ROUTINE A\n#include Macros\n\tQuit\n"),
+            ("Util.mac", UTIL),
+        ]);
+        let class = |name: &str| {
+            format!(
+                "Include Macros\nClass Demo.{name} {{\nClassMethod M() {{\n do Foo^Util()\n}}\n}}\n"
+            )
+        };
+        with(&server, "t1", 1);
+        assert_clean(&workspace, "A.mac");
+        with(&server, "t2", 1);
+        workspace.open("A.mac".to_string(), "ROUTINE A\n\tQuit\n".to_string());
+        assert_clean(&workspace, "A.mac");
+        with(&server, "t3", 1);
+        workspace.open("X1.cls".to_string(), class("X1"));
+        assert_clean(&workspace, "X1.cls");
+        with(&server, "t4", 0);
+        workspace.open("X2.cls".to_string(), class("X2"));
+        assert_eq!(messages(&workspace, "X2.cls"), NO_LABEL);
+        assert_eq!(messages(&workspace, "X1.cls"), NO_LABEL);
     }
 
     #[test]
@@ -3854,22 +4025,66 @@ mod tests {
         server.doc("Util.mac", "t1", "ROUTINE Util\nFoo()\n\tQuit\n");
         assert_clean(&workspace, "Main.mac");
         server.doc("Util.mac", "t2", "ROUTINE Util\nBar()\n\tQuit\n");
-        let no_label = ["Cannot find label 'Foo' in routine 'Util'"];
-        assert_eq!(messages(&workspace, "Main.mac"), no_label);
+        assert_eq!(messages(&workspace, "Main.mac"), NO_LABEL);
         server.remove("Util.mac");
         let messages = messages(&workspace, "Main.mac");
         assert!(messages[0].contains("'Util'"), "{messages:?}");
-        assert_ne!(messages, no_label);
+        assert_ne!(messages, NO_LABEL);
+    }
+
+    // The call after one in which a routine's lookup failed past the document that had changed.
+    #[test]
+    fn a_routines_change_is_found_though_the_lookup_that_met_it_failed() {
+        let main = [("Main.mac", "ROUTINE Main\n\tDo Foo^Util()\n\tQuit\n")];
+        // Its `.int` is gone, and the request for its `.mac` fails.
+        let (server, workspace) = served(&main);
+        server.doc("Util.int", "t1", "ROUTINE Util [Type=INT]\nFoo()\n\tQuit\n");
+        assert_clean(&workspace, "Main.mac");
+        server.remove("Util.int");
+        server.doc("Util.mac", "t1", "ROUTINE Util\nBar()\n\tQuit\n");
+        server.failing(&["doc Util.mac"]);
+        assert_clean(&workspace, "Main.mac");
+        server.failing(&[]);
+        assert_eq!(messages(&workspace, "Main.mac"), NO_LABEL);
+        // Its `.mac` is gone, and the query for its OBJ fails.
+        let (server, workspace) = served(&main);
+        server.doc("Util.mac", "t1", "ROUTINE Util\nFoo()\n\tQuit\n");
+        assert_clean(&workspace, "Main.mac");
+        server.remove("Util.mac");
+        server.failing(&["obj Util"]);
+        assert_clean(&workspace, "Main.mac");
+        server.failing(&[]);
+        let no_routine = ["Cannot find routine 'Util' in the workspace or on the IRIS instance"];
+        assert_eq!(messages(&workspace, "Main.mac"), no_routine);
+    }
+
+    #[test]
+    fn a_check_made_while_the_server_failed_is_made_again_once_it_answers() {
+        let text = "ROUTINE Use\n\tDo ##class(Lib.A).Foo()\n\tDo ##class(Lib.B).Foo()\n\tQuit\n";
+        let (server, workspace) = served(&[("Use.mac", text)]);
+        server.class("Lib.A", "v1", &["Foo"]);
+        server.class("Lib.B", "v1", &["Foo"]);
+        server.down(true);
+        let on_trust = messages(&workspace, "Use.mac");
+        assert!(
+            on_trust[0].ends_with("so it is taken on trust"),
+            "{on_trust:?}"
+        );
+        assert_eq!(server.requests().len(), 2);
+        // While it fails, a call asks one request more, not one for each name, and the check
+        // stands.
+        assert_eq!(messages(&workspace, "Use.mac"), on_trust);
+        assert_eq!(server.requests().len(), 1);
+        assert!(has_check(&workspace, "Use.mac"));
+        server.down(false);
+        assert_clean(&workspace, "Use.mac");
     }
 
     // The labels of a workspace routine are its expansion's, which a server include goes into.
     #[test]
     fn an_include_changed_on_the_server_reaches_who_calls_its_includers_labels() {
         let (server, workspace) = served(&[
-            (
-                "Util.mac",
-                "ROUTINE Util\n#include Macros\n#if $$$WITH\nFoo()\n\tQuit\n#endif\n",
-            ),
+            ("Util.mac", UTIL),
             ("Main.mac", "ROUTINE Main\n\tDo Foo^Util()\n\tQuit\n"),
         ]);
         let labels = || {
@@ -3877,51 +4092,30 @@ mod tests {
             let labels = symbol.members.into_iter().map(|label| label.name);
             labels.collect::<Vec<_>>()
         };
-        let with = |version: &str, with: u8| {
-            let text = format!("ROUTINE Macros [Type=INC]\n#define WITH {with}\n");
-            server.doc("Macros.inc", version, &text);
-        };
-        with("t1", 1);
+        with(&server, "t1", 1);
         assert_clean(&workspace, "Main.mac");
         assert_eq!(labels(), ["Foo"]);
-        with("t2", 0);
-        let no_label = ["Cannot find label 'Foo' in routine 'Util'"];
-        assert_eq!(messages(&workspace, "Main.mac"), no_label);
+        with(&server, "t2", 0);
+        assert_eq!(messages(&workspace, "Main.mac"), NO_LABEL);
         // The outline is the expansion's too, reached without a check.
-        with("t3", 1);
+        with(&server, "t3", 1);
         assert_eq!(labels(), ["Foo"]);
         assert_clean(&workspace, "Main.mac");
     }
 
     #[test]
-    fn a_table_that_appears_on_the_server_is_found_by_the_sql_using_it() {
-        let (server, workspace) = served(&[(
-            "Use.cls",
-            "Class Demo.Use {\nClassMethod M() {\n &sql(DELETE FROM Lib.Thing)\n}\n}\n",
-        )]);
-        let messages = messages(&workspace, "Use.cls");
-        assert!(messages[0].contains("Lib.Thing"), "{messages:?}");
-        server.class("Lib.A", "v1", &[]);
-        server.table("LIB.THING", "Lib.A");
-        assert_clean(&workspace, "Use.cls");
-    }
-
-    #[test]
-    fn a_class_a_declaration_file_ahead_answers_is_never_asked_of_the_server() {
-        let server = Arc::new(atelier::FakeServer::default());
-        let declarations = br#"{"version":"1.0.0","namespace":"%SYS","classes":{"Lib.A":{"header":"Class Lib.A","members":[{"header":"ClassMethod Foo()"}]}},"includes":{},"routines":{}}"#;
-        let declarations = Declarations::from_bytes(declarations).unwrap();
-        let chain = Chain(vec![Box::new(declarations), Box::new(server.context())]);
-        let workspace = Workspace::native(Some(Box::new(chain)), None);
-        let text = "Class Demo.Use {\nClassMethod M() {\n do ##class(Lib.A).Foo()\n}\n}\n";
-        workspace.open("Use.cls".to_string(), text.to_string());
-        server.class("Lib.A", "v1", &["Bar"]);
-        assert_clean(&workspace, "Use.cls");
-        assert_clean(&workspace, "Use.cls");
-        let asked = server.requests();
-        assert!(
-            !asked.iter().any(|request| request.contains("Lib.A")),
-            "{asked:?}"
-        );
+    fn a_table_or_procedure_that_appears_on_the_server_is_found_by_the_sql_using_it() {
+        for (sql, name) in [
+            ("DELETE FROM Lib.Thing", "LIB.THING"),
+            ("CALL Lib.Foo()", "LIB.FOO"),
+        ] {
+            let text = format!("Class Demo.Use {{\nClassMethod M() {{\n &sql({sql})\n}}\n}}\n");
+            let (server, workspace) = served(&[("Use.cls", &text)]);
+            let messages = messages(&workspace, "Use.cls");
+            assert!(messages[0].contains("Lib."), "{messages:?}");
+            server.class("Lib.A", "v1", &["Foo"]);
+            server.table(name, "Lib.A");
+            assert_clean(&workspace, "Use.cls");
+        }
     }
 }

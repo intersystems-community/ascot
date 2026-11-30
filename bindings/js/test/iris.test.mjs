@@ -39,7 +39,6 @@ class FetchAtelier extends Atelier {
     if (response.status === 404) return { tag: "absent" };
     if (!response.ok) throw new Error(`doc: HTTP ${response.status}`);
     const { content: lines = [], ts = "" } = (await response.json()).result ?? {};
-    if (!lines.length) return { tag: "absent" };
     return { tag: "content", val: { text: lines.join("\n"), version: ts } };
   }
 }

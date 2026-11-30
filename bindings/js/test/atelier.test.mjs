@@ -1,4 +1,4 @@
-// What ascot holds of a host's Atelier is validated against it at each call of the workspace:
+// What ascot holds of a host's Atelier is validated against it by each call that reads a check:
 // checked with a server the test changes, which lists the requests made of it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -28,7 +28,7 @@ class FakeAtelier extends Atelier {
     let rows = [];
     if (sql.startsWith("SELECT Name, TimeChanged")) {
       this.request(`versions ${params.join()}`);
-      rows = params
+      rows = [...new Set(params)]
         .filter((name) => this.classes.has(name))
         .map((name) => ({ Name: name, TimeChanged: this.classes.get(name).version }));
     } else if (sql.includes("FROM %Dictionary.CompiledClass WHERE Name")) {
@@ -90,10 +90,12 @@ test("a class changed on the server is checked against again, unedited", async (
     ...reading("Lib.A"),
     "doc %systemInclude.inc",
   ]);
+  // One that is gone is asked about once more before it is believed.
   server.classes.delete("Lib.A");
   assert.deepEqual(await messages(workspace, "Use.cls"), [
     "Cannot find class 'Lib.A' in the workspace or on the IRIS instance",
   ]);
+  assert.deepEqual(server.asked(), ["versions Lib.A", "versions Lib.A", "doc %systemInclude.inc"]);
   server.classes.set("Lib.A", { version: "v3", methods: ["Foo"] });
   assert.deepEqual(await messages(workspace, "Use.cls"), []);
 });
@@ -105,13 +107,20 @@ test("a call asks one query about all the classes a document took from the serve
   const calls = classes.map((cls) => `\tDo ##class(${cls}).Foo()\n`).join("");
   const workspace = await createWorkspace(server);
   await workspace.open("Many.mac", `ROUTINE Many\n${calls}\tQuit\n`);
+  await workspace.open("More.mac", `ROUTINE More\n${calls}\tQuit\n`);
   await workspace.open("None.mac", "ROUTINE None\n\tQuit\n");
   assert.deepEqual(await messages(workspace, "Many.mac"), []);
   assert.equal(server.asked().length, 30 * 6);
+  // The list is filled to 32 names with one of them again.
   assert.deepEqual(await messages(workspace, "Many.mac"), []);
   const [versions, ...more] = server.asked();
-  assert.deepEqual(versions.replace("versions ", "").split(",").sort(), classes.toSorted());
+  const asked = versions.replace("versions ", "").split(",");
+  assert.equal(asked.length, 32);
+  assert.deepEqual([...new Set(asked)].sort(), classes.toSorted());
   assert.deepEqual(more, []);
+  // Another document's first check takes the classes as they are held, then asks the one query.
+  assert.deepEqual(await messages(workspace, "More.mac"), []);
+  assert.equal(server.asked().length, 1);
   // Other calls are requests like it; a document that took nothing from the server asks nothing.
   const start = { line: 0, character: 0 };
   await workspace.inlayHint("Many.mac", { start, end: start });
@@ -144,13 +153,14 @@ test("getDoc is given the version it last answered, and may answer unchanged", a
     "The macro 'GREETING' is undefined; did you mean: OTHER?",
   ]);
   assert.deepEqual(server.asked(), ["doc Macros.inc @t1"]);
+  // One that is gone is asked for once more before it is believed.
   server.docs.delete("Macros.inc");
   const missing = await messages(workspace, "Main.mac");
   assert.ok(
     missing.some((m) => m.startsWith("Cannot find include file 'Macros'")),
     missing.join(),
   );
-  assert.deepEqual(server.asked(), ["doc Macros.inc @t2"]);
+  assert.deepEqual(server.asked(), ["doc Macros.inc @t2", "doc Macros.inc @t2"]);
 });
 
 test("a routine changed on the server has its labels read again", async () => {
@@ -169,7 +179,7 @@ test("a routine changed on the server has its labels read again", async () => {
   assert.deepEqual(server.asked(), ["doc Util.int", "doc Util.mac @t1"]);
 });
 
-test("a validation that fails keeps the answer; a first lookup that fails says so", async () => {
+test("a server that fails is asked twice in a call, and again at the next", async () => {
   const server = new FakeAtelier();
   server.classes.set("Lib.A", { version: "v1", methods: ["Foo"] });
   const workspace = await createWorkspace(server);
@@ -178,16 +188,18 @@ test("a validation that fails keeps the answer; a first lookup that fails says s
   server.classes.set("Lib.A", { version: "v2", methods: ["Bar"] });
   server.down = true;
   server.asked();
-  // A server that is down is asked once in a call, not once for each name.
+  // The check stands.
   assert.deepEqual(await messages(workspace, "Use.cls"), []);
-  assert.deepEqual(server.asked(), ["versions Lib.A"]);
-  await workspace.open("Use.cls", caller.replace("Lib.A", "Lib.B"));
-  assert.deepEqual(await messages(workspace, "Use.cls"), [
+  assert.deepEqual(server.asked(), ["versions Lib.A", "doc %systemInclude.inc"]);
+  // A check made meanwhile takes what it cannot look up on trust, until the server answers.
+  await workspace.open("New.cls", caller.replace("Use", "New").replace("Lib.A", "Lib.B"));
+  assert.deepEqual(await messages(workspace, "New.cls"), [
     "Cannot look up class 'Lib.B' on the IRIS instance (IRIS is down), so it is taken on trust",
   ]);
-  // The next call asks again.
   server.down = false;
-  await workspace.open("Use.cls", caller);
+  assert.deepEqual(await messages(workspace, "New.cls"), [
+    "Cannot find class 'Lib.B' in the workspace or on the IRIS instance",
+  ]);
   assert.deepEqual(await messages(workspace, "Use.cls"), [
     "Cannot find member 'Foo' in Class 'Lib.A'; did you mean: Bar?",
   ]);
@@ -205,17 +217,4 @@ test("a class a declaration file ahead answers is never asked of the server", as
   assert.deepEqual(await messages(workspace, "Use.cls"), []);
   const asked = server.asked();
   assert.ok(!asked.some((request) => request.includes("Lib.A")), asked.join());
-});
-
-// A code action reads the check, which asks the server.
-test("code actions are answered while the server is asked", async () => {
-  const server = new FakeAtelier();
-  server.classes.set("Lib.A", { version: "v1", methods: ["Foo"] });
-  const workspace = await createWorkspace(server, { command: { form: "long" } });
-  await workspace.open("Use.cls", caller);
-  const range = { start: { line: 4, character: 0 }, end: { line: 4, character: 30 } };
-  assert.deepEqual(await workspace.codeActions("Use.cls", range), []);
-  assert.ok(server.asked().includes("class Lib.A"));
-  assert.deepEqual(await workspace.codeActions("Use.cls", range), []);
-  assert.ok(server.asked().includes("versions Lib.A"));
 });

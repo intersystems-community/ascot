@@ -199,11 +199,7 @@ impl Atelier for RawAtelier {
             .and_then(Value::as_array)
             .map(|lines| lines.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
-        // An existing document with no content is as good as none.
-        if lines.is_empty() {
-            return Ok(Doc::Absent);
-        }
-        // Without a `ts` the version is empty, which no document has.
+        // Without a `ts` the version is empty, which is none.
         let version = result.and_then(|result| result.get("ts")?.as_str());
         Ok(Doc::Content(DocText {
             text: lines.join("\n"),
@@ -348,11 +344,6 @@ mod tests {
             ("/doc/Same.inc", "304 Not Modified", ""),
             ("/doc/Gone.inc", "404 Not Found", ""),
             (
-                "/doc/Empty.inc",
-                "200 OK",
-                r#"{"result":{"ts":"t","content":[]}}"#,
-            ),
-            (
                 "/doc/Changed.mac",
                 "200 OK",
                 r#"{"result":{"ts":"2026-11-29 22:12:26.981","content":["ROUTINE Changed"," Quit"]}}"#,
@@ -362,7 +353,6 @@ mod tests {
         let raw = RawAtelier::connect(&url, "USER").unwrap();
         assert_eq!(raw.get_doc("Same.inc", Some("t")), Ok(Doc::Unchanged));
         assert_eq!(raw.get_doc("Gone.inc", None), Ok(Doc::Absent));
-        assert_eq!(raw.get_doc("Empty.inc", None), Ok(Doc::Absent));
         let changed = DocText {
             text: "ROUTINE Changed\n Quit".to_string(),
             version: "2026-11-29 22:12:26.981".to_string(),
