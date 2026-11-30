@@ -176,6 +176,7 @@ impl Server {
         }
         let path = url::Url::parse(uri)
             .ok()
+            .filter(|url| url.scheme() == "file")
             .and_then(|url| url.to_file_path().ok())
             .filter(|path| path.exists())
             .ok_or_else(|| {

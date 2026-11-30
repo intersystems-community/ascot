@@ -2496,6 +2496,11 @@ mod tests {
             .expect("expected a definition at that position");
         assert_eq!(span(link.target_selection_range), ((4, 0), (4, 3)));
         assert_eq!(span(link.target_range), ((4, 0), (6, 1)));
+        let cls = "Class Test.A {\nClassMethod Run() {\n\tDo Step() Quit\nStep()\n\tQuit\n}\n}\n";
+        workspace.open("A.cls".to_string(), cls.to_string());
+        let label = workspace.definition("A.cls".to_string(), (2, 5).into());
+        let label = label.map(|link| span(link.target_selection_range));
+        assert_eq!(label, Some(((3, 0), (3, 4))));
     }
 
     #[test]
