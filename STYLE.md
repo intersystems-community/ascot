@@ -42,6 +42,8 @@ A style without `version` is version `"0.0.0"`: the format as it was before vers
 
 ascot reads `"0.0.0"` and every version whose first two numbers are those of its own. An ascot at `0.1.0` reads `"0.1.0"`, `"0.1.4"` and `"0.1"`, and refuses `"0.2.0"`, `"0.0.1"` and `"1.0.0"`. From `1.0.0` on, only the first number has to match.
 
+The versions below `1.0.0` are drafts: the format becomes `1.0.0` when ascot does, and ascot 1.0.0 may stop reading them, `"0.0.0"` included.
+
 A style file with a key this ascot doesn't know is refused whatever its version. When the file states a later version, such as `"0.1.4"`, the message names both versions: the key is probably new, and a newer ascot reads it.
 
 | Version | Since ascot | What it holds |
