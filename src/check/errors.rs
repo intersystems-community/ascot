@@ -426,7 +426,9 @@ type_error_kinds! {
     /// class or a dropped return type (`ERROR #5478`). An object class's subclass is reported too:
     /// a caller that knows only the superclass may pass the declared class, and the override then
     /// fails when it runs. An `Output` formal argument may name a subclass, since the method only
-    /// produces its value. Use the classes the superclass declares.
+    /// produces its value. Where ascot corrects a system method's declaration, any formal argument
+    /// may name a subclass, and IRIS may compile a return type that is reported. Use the classes
+    /// the superclass declares.
     ///
     /// ```objectscript rejected
     /// Class Demo.OverrideRefused Extends %Persistent
@@ -3435,6 +3437,7 @@ pub enum OverrideDifference {
     Return {
         has: Option<Ty>,
         declares: Ty,
+        masked: bool,
     },
 }
 
@@ -3478,19 +3481,20 @@ impl std::fmt::Display for OverrideDifference {
                 "takes formal argument '{arg}' As {has}, neither the {declares} it declares nor a subclass, which IRIS refuses (ERROR #5478)"
             ),
             Self::Return {
-                has: Some(has),
+                has,
                 declares,
-            } => write!(
-                f,
-                "returns {has}, neither the {declares} it declares nor a subclass, which IRIS refuses (ERROR #5478)"
-            ),
-            Self::Return {
-                has: None,
-                declares,
-            } => write!(
-                f,
-                "returns nothing where it declares {declares}, which IRIS refuses (ERROR #5478)"
-            ),
+                masked,
+            } => {
+                match has {
+                    Some(has) => write!(
+                        f,
+                        "returns {has}, neither the {declares} it declares nor a subclass"
+                    )?,
+                    None => write!(f, "returns nothing where it declares {declares}")?,
+                }
+                let refused = ", which IRIS refuses (ERROR #5478)";
+                f.write_str(if *masked { "" } else { refused })
+            }
         }
     }
 }
