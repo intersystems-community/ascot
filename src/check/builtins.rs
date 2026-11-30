@@ -581,9 +581,8 @@ impl CheckExprInner for cos::FunctionCall {
             FunctionCall::ListGet(c) => {
                 check_read_args(env, flow, [Some(c.list.deref())], "%String")?;
                 check_read_args(env, flow, [opt_arg(&c.position)], "%String")?;
-                let default = arg(&c.default)
-                    .map_or(Ok(Ty::from("%String")), |default| default.to_ty(env, flow))?;
-                Ok(env.merge_ty(Ty::from("%String"), default).into())
+                let default = arg(&c.default).map(|default| default.to_ty(env, flow));
+                stored_or(env, "%String", default.unwrap_or(Ok(Ty::from("%String")))?)
             }
             FunctionCall::ListNext {
                 args: ListNextArgs {
@@ -1669,14 +1668,19 @@ fn check_get<'a>(
                 .into())
             }
             Right(ty) => match &target.base {
-                // A global stores an oref as a string; a property's oref is in `r%P`, not `i%P`.
                 AllowMacro::Plain(VariableBase::Public(_) | VariableBase::RowInstance(_)) => Ok(ty),
-                _ => Ok(env.merge_ty(Ty::from("%DataType"), default).into()),
+                AllowMacro::Plain(VariableBase::Instance(_)) if target.subs.is_some() => Ok(ty),
+                _ => stored_or(env, "%DataType", default),
             },
         },
         // `Member`/`Indirection`/`Sub` are never flow-tracked locals -- read the plain type.
         target => target.to_power_ty(env, flow),
     }
+}
+
+fn stored_or(env: &CodeEnv<'_>, ty: &str, default: Ty) -> Result<PowerTy, QuasiTypeError> {
+    let datatype = matches!(default, Ty::OREF(cls) if env.is_datatype(cls.name()).unwrap_or(true));
+    Ok(if datatype { ty.into() } else { Ty::Any.into() })
 }
 
 pub(super) fn check_number(number: &Number) -> Result<PowerTy, QuasiTypeError> {
