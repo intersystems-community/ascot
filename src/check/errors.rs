@@ -1706,7 +1706,8 @@ type_error_kinds! {
     /// is given a value typed as the abstract class. An abstract class has no instances of its own,
     /// so the value is an instance of some subclass, which may be the declared one. IRIS compiles
     /// and runs the code, which fails only when the value is another subclass's instance, here on
-    /// reading `Radius` with `<PROPERTY DOES NOT EXIST>`. Check the value with `%IsA` first.
+    /// reading `Radius` with `<PROPERTY DOES NOT EXIST>`. After the assignment, the variable is
+    /// taken for its declared class. Check the value with `%IsA` first.
     ///
     /// ```objectscript
     /// Class Demo.DowncastFromAbstract Extends %RegisteredObject [ Abstract ]

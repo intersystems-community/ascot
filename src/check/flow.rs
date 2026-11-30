@@ -1062,6 +1062,11 @@ impl<'a> Flow<'a> {
                 .as_ref()
                 .map_or(&Ty::Any, |declared| &declared.it);
             env.check_value(&ty, declared, range, Some(name.clone()))?;
+            if let PowerTy::Plain(MaybeTy::Plain(value) | MaybeTy::Maybe(value)) = &mut ty
+                && (*value == Ty::Any || !env.can_assign_to(value, declared))
+            {
+                *value = declared.clone();
+            }
             binding.assigned = ty;
             binding.assigned_at = HashSet::from([range]);
             binding.incoming = false;
