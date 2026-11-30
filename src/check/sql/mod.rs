@@ -1,6 +1,6 @@
 //! The checker of embedded SQL. It walks the statement, desugared into the core grammar, node by
 //! node, as the ObjectScript checker does, recording what the flow needs -- every host variable read
-//! or written, and the cursor declared or fetched -- and the names `resolve` checks.
+//! or written, and the cursor declared, opened or fetched -- and the names `resolve` checks.
 
 use std::ops::Range;
 
@@ -24,11 +24,12 @@ mod query;
 pub(crate) mod resolve;
 mod stat;
 
-#[derive(Default)]
-pub(super) struct Hosts {
+#[derive(Clone, Default)]
+pub(crate) struct Hosts {
     pub reads: Vec<(String, bool)>,
     pub writes: Vec<(String, bool)>,
     pub declares: Option<String>,
+    pub opens: Option<String>,
     pub fetches: Option<String>,
 }
 
@@ -565,7 +566,10 @@ impl Walk for ValuesSpecificationCore {
         match self {
             ValuesSpecificationCore::ValueExpression(exprs) => exprs.walk(w),
             ValuesSpecificationCore::VariableReference { var, subs } => {
-                var.walk(w);
+                match var {
+                    VariableReference::HostReference(host_ref) => w.host(&host_ref.host, true),
+                    VariableReference::Ident(ident) => w.ident(ident, true),
+                }
                 subs.walk(w)
             }
         }

@@ -1480,7 +1480,8 @@ type_error_kinds! {
     /// An embedded SQL statement reads an input host variable, written `:name`, that nothing
     /// assigns beforehand. IRIS compiles the code and runs the statement with NULL for the
     /// variable. A `WHERE Name = :name` then matches no row (`SQLCODE 100`), and a `VALUES (:name)`
-    /// stores NULL. Assign the variable first, or write `NULL` where NULL is meant.
+    /// stores NULL. Assign the variable first, or write `NULL` where NULL is meant. A cursor reads
+    /// its input host variables at its `OPEN`, not at its `DECLARE`, so the `OPEN` is reported.
     ///
     /// ```objectscript compiles
     /// Class Demo.UndefinedHostVariable

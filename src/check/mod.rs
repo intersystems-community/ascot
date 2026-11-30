@@ -2470,14 +2470,19 @@ fn check_embedded_expressions(flow: &mut Flow<'_>, text: &str) -> Result<(), Qua
 
 // Host variables. IRIS takes an `INTO` list at the top level only (a subquery's or a UNION
 // branch's is an error), so what a statement assigns is its own `INTO` list, a `CALL`'s `:x =`
-// output and, at a `FETCH`, the list its cursor was declared with; a `DECLARE` assigns nothing
-// yet. Every other `:name` is read, inputs before outputs; every statement sets `SQLCODE`.
+// output and, at a `FETCH`, the list its cursor was declared with. Every other `:name` is read,
+// inputs before outputs; every statement sets `SQLCODE`. A `DECLARE` is not a statement that
+// runs: it does none of this, and its cursor's `OPEN` reads its inputs (measured on 2026.2).
 fn check_embedded_sql<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
     statement: &tygr_objectscript::sql::SQL,
 ) -> Result<(), QuasiTypeError> {
-    let hosts = sql::resolve::check(env, flow, statement);
+    let mut hosts = sql::resolve::check(env, flow, statement);
+    if let Some(cursor) = hosts.declares.take() {
+        flow.declare_cursor(cursor, hosts);
+        return Ok(());
+    }
     let subs = |subscripted| if subscripted { vec![Ty::Any] } else { vec![] };
     let local = |(name, subscripted): (String, bool)| Local {
         name,
@@ -2485,7 +2490,9 @@ fn check_embedded_sql<'a>(
     };
     // A `%` name is public and untracked.
     let tracked = |(name, _): &(String, bool)| !flow::is_percent_variable(name);
-    for (name, subscripted) in hosts.reads.into_iter().filter(tracked) {
+    let opened = flow.cursor(hosts.opens).reads;
+    let fetched = flow.cursor(hosts.fetches).writes;
+    for (name, subscripted) in hosts.reads.into_iter().chain(opened).filter(tracked) {
         let ty = flow.handle_ref(local((name.clone(), subscripted)))?;
         // IRIS reads an undefined input host variable as NULL (documented), so no <UNDEFINED>.
         if ty.to_maybe_ty(env).maybe_defined().is_none() {
@@ -2494,17 +2501,8 @@ fn check_embedded_sql<'a>(
             flow.value(&ty, || name)?;
         }
     }
-    let writes = hosts.writes.into_iter().filter(tracked);
-    if let Some(cursor) = hosts.declares {
-        flow.declare_cursor(cursor, writes.map(|(name, _)| name).collect());
-    } else {
-        let declared = hosts
-            .fetches
-            .map(|cursor| flow.cursor_into(&cursor))
-            .unwrap_or_default();
-        for write in writes.chain(declared.into_iter().map(|n| (n, false))) {
-            flow.handle_set(local(write), Ty::Any.into(), flow.range())?;
-        }
+    for write in hosts.writes.into_iter().chain(fetched).filter(tracked) {
+        flow.handle_set(local(write), Ty::Any.into(), flow.range())?;
     }
     flow.invalidate(
         Local::bare("SQLCODE".to_string()),
