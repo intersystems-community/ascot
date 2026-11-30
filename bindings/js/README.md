@@ -113,7 +113,7 @@ as in the Language Server Protocol.
 | `open(uri, text)`                               | uris whose analysis is now stale                                                            |
 | `close(uri)`                                    | uris whose analysis is now stale                                                            |
 | `setEnv(iris?)`                                 | every uri: new sources stale all analysis; rejects for a declaration file that doesn't read |
-| `setStyle(style)`                               | every uri: a new style, or `undefined` for none, stales every check                         |
+| `setStyle(style)`                               | every uri: a new style, or `undefined` for none, stales every check; rejects an invalid one |
 | `setInlayHints(options)`                        | every uri: a new spelling of the hints stales every check                                   |
 | `setDiagnostics(filter)`                        | every uri: a new filter may change every report                                             |
 | `diagnostics(uri)`                              | `Diagnostic[]`                                                                              |
