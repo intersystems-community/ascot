@@ -144,6 +144,7 @@ test("a declaration file's bytes are the environment; none is the strictest chec
     version: "1.0.0",
     namespace: "%SYS",
     classes: {
+      "%Library.String": { header: "Class %String [ ClassType = datatype ]", members: [] },
       "Demo.Lib": {
         header: "Class Demo.Lib",
         members: [{ header: "ClassMethod Hello() As %String" }],
@@ -199,7 +200,7 @@ test("a request that fails leaves what it was for taken on trust, saying why", a
 test("a list of sources is asked in order; a bad declaration file is refused", async () => {
   const file = (method) =>
     new TextEncoder().encode(
-      `{"version":"1.0.0","namespace":"%SYS","classes":{"Demo.Base":{"header":"Class Demo.Base","members":[{"header":"ClassMethod ${method}() As %String"}]}},"includes":{},"routines":{}}`,
+      `{"version":"1.0.0","namespace":"%SYS","classes":{"%Library.String":{"header":"Class %String [ ClassType = datatype ]","members":[]},"Demo.Base":{"header":"Class Demo.Base","members":[{"header":"ClassMethod ${method}() As %String"}]}},"includes":{},"routines":{}}`,
     );
   const source =
     "Class Demo.Use\n{\nClassMethod M() As %String\n{\n Quit ##class(Demo.Base).Hello()\n}\n}\n";
