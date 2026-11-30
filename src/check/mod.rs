@@ -2229,10 +2229,16 @@ fn check_for_specs<'a, T>(
                 end,
             } => {
                 ranged = true;
+                let literal = |expr: &Ranged<Expr>| expr.print().trim().parse::<i64>().ok();
+                let (from, by) = (literal(start), literal(increment));
                 let start = start.to_ty(env, flow)?;
                 increment.to_ty(env, flow)?;
                 if let Some(end) = end.as_deref() {
                     end.to_ty(env, flow)?;
+                    // Measured: an increment of 0 is tested like a positive one.
+                    if let (Some(from), Some(by), Some(to)) = (from, by, literal(end)) {
+                        optional &= if by < 0 { from < to } else { from > to };
+                    }
                 } else {
                     infinite = true;
                     optional = false;
