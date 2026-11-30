@@ -260,15 +260,19 @@ pub type Paren<T> = Wrap<StringEq!("("), T, StringEq!(")")>;
 
 pub type Brace<T> = Wrap<StringEq!("{"), T, StringEq!("}")>;
 
+pub type Ellipsis = StringEq!("...");
+// `args...` ends its list (IRIS: ERROR #1010; #5559 in a class), except in `$ZF(-100)`.
+pub type LastEllipsis<Rest = MGap> = (Ellipsis, FollowedBy<(Rest, StringEq!(")"))>);
+
 #[derive(Grammar)]
-pub enum MthArg {
+pub enum MthArg<E = LastEllipsis> {
     ByRef {
         dot: StringEq!("."),
         target: SetTarget,
     },
     Expr {
         expr: Ranged<Expr>,
-        expand: Option<StringEq!("...")>,
+        expand: Option<E>,
     },
 }
 
@@ -287,7 +291,7 @@ pub type ColExp = Prefix<MGapXMGap<StringEq!(":")>, Ranged<Expr>>;
 // trying `ExpColExp` and then `Expr` as separate alternatives re-parsed every argument, doubling
 // the work at each nesting level.
 #[derive(Grammar)]
-pub enum FunArgSource {
+pub enum FunArgSource<E = LastEllipsis> {
     ColonDefault(ColExp),
     Star {
         kw: StringEq!("*"),
@@ -295,7 +299,7 @@ pub enum FunArgSource {
     },
     Expr {
         expr: Ranged<Expr>,
-        tail: Option<Either<(MGapXMGap<StringEq!(":")>, Ranged<Expr>), StringEq!("...")>>,
+        tail: Option<Either<(MGapXMGap<StringEq!(":")>, Ranged<Expr>), E>>,
     },
     ByRef {
         dot: StringEq!("."),
@@ -315,7 +319,7 @@ pub enum FunArg {
     Normal {
         expr: Expr,
         // `args...`, meaningful only where a method argument is expected.
-        expand: Option<StringEq!("...")>,
+        expand: Option<LastEllipsis>,
     },
     ByRef {
         dot: StringEq!("."),
@@ -3238,7 +3242,7 @@ pub struct FormalList(pub VecSep<Ranged<Formal>, Raw<(Space, StringEq!(","), Spa
 pub struct Formal {
     pub call_type: Option<Suffix<CallType, Space1>>,
     pub name: Ranged<LocalVariableName>,
-    pub variadic: Option<StringEq!("...")>,
+    pub variadic: Option<LastEllipsis<(Option<As<Type>>, Space)>>,
     pub as_type: Option<As<Type>>,
     pub default: Option<FormalDefault>,
 }
@@ -5436,7 +5440,7 @@ pub enum FunctionCall {
         selector: Wrap<SGap, StringEq!("-100"), SGap>,
         flags: More<ArgOf<Expr>>,
         program: More<ArgOf<Expr>>,
-        args: Vec<More<ArgOf<Option<MthArg>>>>,
+        args: Vec<More<ArgOf<Option<MthArg<Ellipsis>>>>>,
         rp: StringEq!(")"),
     },
     ZFm1 {
@@ -6867,7 +6871,7 @@ pub type SpaceThen<T> = Prefix<SpaceOrTab, T>;
 pub struct ParameterEntry {
     pub by_ref: Option<StringEq!("&")>,
     pub param: Ranged<LocalVariableName>,
-    pub expand: Option<StringEq!("...")>,
+    pub expand: Option<LastEllipsis>,
     pub default: Option<Prefix<Raw<Wrap<MGap, StringEq!("="), MGap>>, LabelDefault>>,
 }
 
