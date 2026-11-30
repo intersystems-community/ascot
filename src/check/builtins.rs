@@ -951,7 +951,7 @@ pub(super) fn check_settarget_fun<'a>(
         List(c) => check_set_expr_fun(env, flow, &c.list, c, |env, flow, c| {
             check_read_args(env, flow, [arg(&c.position), arg(&c.end)], "%String")
         })?,
-        ListGet(c) => check_set_var_list(env, flow, &c.first, &c.rest)?,
+        ListGet(c) => check_set_var_list(env, flow, &c.first, &c.rest, false)?,
         Bit(c) => check_set_fun(
             env,
             flow,
@@ -976,7 +976,7 @@ pub(super) fn check_settarget_fun<'a>(
         WExtract(c) => check_set_expr_fun(env, flow, &c.string, c, check_wextract_call)?,
         Property(c) => check_property_call(env, flow, c).map(drop)?,
         Sequence(c) => check_sequence_call(env, flow, c).map(drop)?,
-        ListBuild(c) => check_set_var_list(env, flow, &c.first, &c.rest)?,
+        ListBuild(c) => check_set_var_list(env, flow, &c.first, &c.rest, true)?,
         MV(c) => check_mv_call(env, flow, c).map(drop)?,
         Undocumented(c) => check_unknown_call(env, flow, c).map(drop)?,
         Simple(c) => {
@@ -1029,19 +1029,24 @@ fn check_unknown_call<'a>(
 // One variable slot of `SET $LISTBUILD(a,,b)=` / `SET $LISTGET(a,,b)=`, empty for a placeholder.
 type SetVarArg = Wrap<MGap, Ranged<Option<GetTarget>>, MGap>;
 
-// `SET $LISTBUILD(a,,b)=list` / `SET $LISTGET(a,,b)=list`: every named variable is assigned.
+// `SET $LISTGET(a,,b)=list` assigns each variable, `SET $LISTBUILD` those the list has a value for.
 fn check_set_var_list<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
     first: &SetVarArg,
     rest: &[Prefix<StringEq!(","), SetVarArg>],
+    keeps: bool,
 ) -> Result<(), QuasiTypeError> {
     for arg in once(first.deref()).chain(each_arg(rest)) {
         let range = env.range(arg);
         match arg.deref() {
             Some(GetTarget::Var(variable)) => {
                 if let Left(local) = variable.as_local(env, flow)? {
-                    flow.handle_set(local, Ty::Any.into(), range)?
+                    let mut ty = PowerTy::from(Ty::Any);
+                    if keeps {
+                        ty = env.merge_power_ty(flow.handle_get(local.clone())?, ty);
+                    }
+                    flow.handle_set(local, ty, range)?
                 }
             }
             Some(GetTarget::Member { member, args }) => {

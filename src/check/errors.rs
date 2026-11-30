@@ -2785,7 +2785,8 @@ type_error_kinds! {
     /// or `$ListNext` call that found nothing to fetch also leaves its value argument as it was,
     /// and a `FETCH` that found no row leaves the variables of its own `INTO` list as they were.
     /// IRIS compiles the code and raises `<UNDEFINED>` when a branch without the value runs. Assign
-    /// the variable on every branch, or read it through `$Get`. The value of a call to a method
+    /// the variable on every branch, or read it through `$Get`. `Set $ListBuild(a, b) = list`
+    /// assigns a variable only when the list has a value for it. The value of a call to a method
     /// that declares no return type is reported too: the call gets what the method returns, and
     /// IRIS raises `<COMMAND>` when it returns nothing. Declare the return type with `As`.
     ///
