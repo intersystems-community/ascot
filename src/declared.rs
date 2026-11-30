@@ -18,7 +18,6 @@ use crate::details::ClassDetails;
 /// The declaration format's version, semver: a file is readable while its major part matches.
 pub(crate) const DECLARATIONS_VERSION: &str = "1.1.0";
 
-/// The major part of a format's version, a declaration file's or a style's.
 pub(crate) fn major(version: &str) -> &str {
     version.split('.').next().unwrap_or_default()
 }

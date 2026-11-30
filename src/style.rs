@@ -13,7 +13,7 @@ use tygr_objectscript::cos::{KeywordKind, KeywordUse};
 
 /// The style format's version: a style is readable while its major part matches, and one without
 /// a version is read as 1.0.
-pub const STYLE_VERSION: &str = "1.0";
+const STYLE_VERSION: &str = "1.0";
 
 // A `Style`, resolved once per workspace: `rules` as given, keyword styles merged.
 pub struct Styles {
@@ -164,7 +164,7 @@ pub fn from_value(input: Value) -> Result<Style, String> {
 
 /// Why `style` can't be applied, if it can't: its format version isn't one this ascot reads, or
 /// one of its values doesn't hold.
-pub fn validate(style: &Style) -> Result<(), String> {
+pub(crate) fn validate(style: &Style) -> Result<(), String> {
     check_version(&serde_json::json!(style.version))?;
     if style.indent.as_ref().is_some_and(|i| !is_indent(&i.unit)) {
         return Err("`indent.unit` must be spaces or a tab".to_string());
