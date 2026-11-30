@@ -1708,17 +1708,18 @@ impl<'a> WorkspaceEnv<'a> {
 
     // A generic class's own value binds no instance: %ListOfObjects has "%RegisteredObject".
     fn is_subclass(&self, source: &ClassTy, target: &ClassTy) -> bool {
+        let bound = |ty: &ClassTy, param: &str| {
+            let generic = |cls: &str| crate::mask::generic_default(cls, param).is_some();
+            let (raw, _) = self.ancestry(&ty.name).find(|(cls, _)| generic(cls))?;
+            let value = |cls: &str| self.parameter_value(cls, param);
+            let own = || value(&ty.name).filter(|own| Some(own) != value(&raw).as_ref());
+            ty.param(param).or_else(own).map(Ty::from)
+        };
         let merged = self.merge_class(Cow::Borrowed(source), Cow::Borrowed(target));
         merged.name == target.name
-            && (target.params.iter()).all(|(param, arg)| {
-                let generic = |cls: &str| crate::mask::generic_default(cls, param).is_some();
-                let own = (source.param(param)).or_else(|| {
-                    let (raw, _) = self.ancestry(&source.name).find(|(cls, _)| generic(cls))?;
-                    let own = self.parameter_value(&source.name, param);
-                    own.filter(|own| Some(own) != self.parameter_value(&raw, param).as_ref())
-                });
-                !generic(&target.name)
-                    || own.is_none_or(|own| self.can_assign_to(&own.into(), &unquoted(arg).into()))
+            && (source.params.keys().chain(target.params.keys())).all(|param| {
+                (bound(source, param).zip(bound(target, param)))
+                    .is_none_or(|(source, target)| self.can_assign_to(&source, &target))
             })
     }
 
@@ -2189,14 +2190,19 @@ impl<'a> CodeEnv<'a> {
         }
     }
 
-    /// A property's value as an expression has it: a collection's is the class it runs as.
+    /// A property's value as an expression has it: a collection's is the class it runs as, with
+    /// its element for ELEMENTTYPE.
     pub(crate) fn value_ty(&self, property: &PropertyTy) -> Ty {
         match property {
             PropertyTy::Value(ty)
             | PropertyTy::Multidimensional(ty)
             | PropertyTy::Dispatched(ty) => ty.clone(),
             PropertyTy::Collection { kind, element } => {
-                kind.class(self.collection_datatype(element))
+                let mut ty = kind.class(self.collection_datatype(element));
+                if let (Ty::OREF(ClsOrIns::Ins(cls)), Ty::OREF(element)) = (&mut ty, element) {
+                    (cls.params).insert("ELEMENTTYPE".to_string(), quoted(element.name()));
+                }
+                ty
             }
         }
     }
