@@ -10,6 +10,13 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use tygr_objectscript::cos::{KeywordKind, KeywordUse};
 
+/// The style format's version, semver: a style is readable while it is of this version's
+/// `series`. STYLE.md lists the versions, and CONTRIBUTING.md says which part a change bumps.
+const STYLE_VERSION: &str = "0.1.0";
+
+/// What a style without a version is: the format before it had versions, read as this one is.
+const UNVERSIONED: &str = "0.0.0";
+
 // A `Style`, resolved once per workspace: `rules` as given, keyword styles merged.
 pub struct Styles {
     pub rules: Style,
@@ -144,17 +151,57 @@ pub fn parse(json: &str) -> Result<Style, String> {
 }
 
 pub fn from_value(input: Value) -> Result<Style, String> {
-    let style: Style = serde_json::from_value(input.clone()).map_err(|err| err.to_string())?;
+    // Before the keys are read: a style of another format may hold some this ascot doesn't know.
+    check_version(&input["version"])?;
+    let unknown = |what: String| match input["version"].as_str() {
+        None | Some(UNVERSIONED | STYLE_VERSION) => what,
+        // Likely new in the stated format, not a typo: the versions say to upgrade ascot.
+        Some(version) => {
+            format!("{what} in a style of format {version:?}; this ascot reads \"{STYLE_VERSION}\"")
+        }
+    };
+    let style: Style =
+        serde_json::from_value(input.clone()).map_err(|err| unknown(err.to_string()))?;
     // The generated types ignore keys they don't know; a misspelled one must not silently do
     // nothing, so compare against what was actually understood.
     let known = serde_json::to_value(&style).map_err(|err| err.to_string())?;
     if let Some(key) = unknown_key(&input, &known, "") {
-        return Err(format!("unknown field `{key}`"));
+        return Err(unknown(format!("unknown field `{key}`")));
     }
+    validate(&style)?;
+    Ok(style)
+}
+
+/// Why `style` can't be applied, if it can't: its format version isn't one this ascot reads, or
+/// one of its values doesn't hold.
+pub(crate) fn validate(style: &Style) -> Result<(), String> {
+    check_version(&serde_json::json!(style.version))?;
     if style.indent.as_ref().is_some_and(|i| !is_indent(&i.unit)) {
         return Err("`indent.unit` must be spaces or a tab".to_string());
     }
-    Ok(style)
+    Ok(())
+}
+
+// `version` as the JSON holds it: null is a style without one, and a number is no version.
+fn check_version(version: &Value) -> Result<(), String> {
+    match version {
+        Value::Null => Ok(()),
+        Value::String(v) if v == UNVERSIONED || series(v) == series(STYLE_VERSION) => Ok(()),
+        Value::String(_) => Err(format!(
+            "this style is format {version}; this ascot reads \"{STYLE_VERSION}\""
+        )),
+        _ => Err(format!(
+            "a style's `version` is a string, such as \"{STYLE_VERSION}\""
+        )),
+    }
+}
+
+// A version's series, which one ascot reads whole: the major part and, while that is 0, the
+// minor part too, since before 1.0 a minor bump may break.
+fn series(version: &str) -> (&str, Option<&str>) {
+    let mut parts = version.split('.');
+    let major = parts.next().unwrap_or_default();
+    (major, parts.next().filter(|_| major == "0"))
 }
 
 /// Whether `unit` can indent a line: spaces or a tab, not nothing, which would make commands labels.
@@ -377,6 +424,66 @@ mod tests {
             err.contains("unknown variant `Long`, expected `long` or `short`"),
             "{err}"
         );
+        let err = parse(r#"{"indent": {"unit": ""}}"#).unwrap_err();
+        assert_eq!(err, "`indent.unit` must be spaces or a tab");
         assert!(parse("{}").is_ok());
+    }
+
+    #[test]
+    fn parse_reads_its_own_series_or_no_version_and_refuses_another() {
+        assert!(parse("{}").is_ok());
+        for version in ["null", r#""0.0.0""#, r#""0.1.0""#, r#""0.1.4""#, r#""0.1""#] {
+            let json = format!(r#"{{"version": {version}}}"#);
+            assert!(parse(&json).is_ok(), "{json}");
+        }
+        // Whatever else the style holds: `rule` may be a key of the format it was written in.
+        for version in ["0.2.0", "0.0.1", "1.0", "1.0.0", "10.1.0", "", "0"] {
+            let err = parse(&format!(r#"{{"version": "{version}", "rule": true}}"#)).unwrap_err();
+            assert_eq!(
+                err,
+                format!(r#"this style is format "{version}"; this ascot reads "{STYLE_VERSION}""#)
+            );
+        }
+        for version in ["0.1", "1", "true"] {
+            let err = parse(&format!(r#"{{"version": {version}, "rule": true}}"#)).unwrap_err();
+            assert_eq!(
+                err,
+                format!(r#"a style's `version` is a string, such as "{STYLE_VERSION}""#)
+            );
+        }
+        // From 1.0 on, which `STYLE_VERSION` can't show yet, the major part alone is the series.
+        assert_eq!(series("1.2.0"), series("1.7"));
+    }
+
+    #[test]
+    fn an_unknown_key_or_value_names_both_versions_if_the_style_states_another() {
+        for (rest, unknown) in [
+            (r#""newRule": true"#, "unknown field `newRule`"),
+            (
+                r#""command": {"form": "medium"}"#,
+                "unknown variant `medium`, expected `long` or `short`",
+            ),
+        ] {
+            let refused = |version: &str| parse(&format!("{{{version}{rest}}}")).unwrap_err();
+            assert_eq!(
+                refused(r#""version": "0.1.4", "#),
+                format!(
+                    r#"{unknown} in a style of format "0.1.4"; this ascot reads "{STYLE_VERSION}""#
+                )
+            );
+            // A line break in the stated version is printed escaped.
+            assert!(refused(r#""version": "0.1.\n", "#).contains(r#"format "0.1.\n";"#));
+            let own = format!(r#""version": "{STYLE_VERSION}", "#);
+            let unversioned = format!(r#""version": "{UNVERSIONED}", "#);
+            for version in ["", r#""version": null, "#, &unversioned, &own] {
+                assert_eq!(refused(version), unknown, "{version}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_preset_is_written_for_this_version() {
+        let preset = parse(crate::reference::STYLE_PRESET).unwrap();
+        assert_eq!(preset.version.as_deref(), Some(STYLE_VERSION));
     }
 }

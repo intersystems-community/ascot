@@ -130,6 +130,21 @@ the npm package carry that copy, and a bump without the file does not build. The
 matches, so bump the major for a change old ascots can't read, the minor for an addition, and
 re-upload every release's file after a major bump.
 
+### Style format
+
+The style format's version, `STYLE_VERSION` in `src/style.rs`, is semver too: a style is readable
+while its major part matches and, until 1.0, its minor part. A change to what a style may hold
+bumps:
+
+- the patch part, if it adds a key or value that an older ascot refuses but that changes nothing
+  for existing files;
+- the minor part until 1.0, the major part after, if it makes an existing file mean something
+  else or no longer read. That bump also decides whether `"0.0.0"`, a style without a version,
+  is still read: `check_version` reads it whatever `STYLE_VERSION` is.
+
+Each bump adds its row to the table in `STYLE.md` and writes the new version into `style.json`
+and `STYLE.md`'s example.
+
 ### npm package
 
 The JS bindings in `bindings/js/` are published as

@@ -105,7 +105,8 @@ for code, severity, docs in kinds():
         errs = []
         for name, lines in documents:
             errs += errors(call('PUT', f'/doc/{name}?ignoreConflict=1', {'enc': False, 'content': lines}))
-        if not errs: errs += errors(call('POST', '/action/compile?flags=cuk', names))
+        # source=0: sending back the Storage it generated, the action drops the compile's errors.
+        if not errs: errs += errors(call('POST', '/action/compile?flags=cuk&source=0', names))
         raised = run(statement) if want == 'raises' and not errs else None
     finally:
         for name in names: call('DELETE', f'/doc/{name}')
