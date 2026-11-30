@@ -3,8 +3,8 @@
 //! parsing behind `get_rtn`. ascot's own `Atelier` is `RawAtelier` (native only).
 //!
 //! A native build (`ascot analyze`, `lsp`, `mcp`) holds an answer for `CACHE_TTL` and validates
-//! nothing. The wasm build has no clock: each call of the workspace is one request, in which
-//! `IrisContext::changed` asks the server, once, whether what a check took of it has changed.
+//! nothing. The wasm build has no clock: each call that reads a check is one request, in which
+//! `IrisContext::changed` asks the server, once, whether what the check took of it has changed.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
@@ -112,7 +112,7 @@ impl Atelier for crate::bindings::Atelier {
 }
 
 /// The `IrisContext` that looks code up through an `Atelier`, caching what it finds: for an hour
-/// natively, and in the wasm build to the next call of the workspace, which validates it. It
+/// natively, and in the wasm build to the next call that reads a check, which validates it. It
 /// reports a change once, so it serves one workspace.
 pub struct AtelierContext {
     atelier: Box<dyn Atelier>,

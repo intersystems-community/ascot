@@ -80,11 +80,11 @@ const connected = await createWorkspace(["latest", new MyAtelier()]);
 ```
 
 `getDoc` gives one of three answers. `{ tag: "content", val: { text, version } }` is the
-document: its lines joined with `\n`, and Atelier's `ts` as its version. `{ tag: "unchanged" }`
-says the document still is the `version` passed in, the one `content` last answered for it:
-send it as `If-None-Match`, and IRIS answers 304 when it is. A host may always answer `content`
-instead; `unchanged` only saves the transfer. `{ tag: "absent" }` says there is no such
-document, or no longer.
+document: its lines joined with `\n`, and Atelier's `ts` as its version, `""` when the host has
+none. `{ tag: "unchanged" }` says the document still is the `version` passed in, the one
+`content` last answered for it: send it as `If-None-Match`, and IRIS answers 304 when it is. A
+host may always answer `content` instead; `unchanged` saves the transfer, and the `docUri` call
+that follows a text. `{ tag: "absent" }` says there is no such document, or no longer.
 
 Answer every request from the server, never from a cache: ascot keeps what it learned. A call
 that reads a document's check (`diagnostics`, `inlayHint`, `hover`, `definition`, `references`,
@@ -97,7 +97,7 @@ them again for the documents it shows.
 
 Such a call waits for the server's answer, so a request must fail quickly when the server is
 unreachable. With an `Atelier` alone, every system include file is asked about at every such
-call: 46 requests on IRIS 2026.2.
+call for a class: 46 requests on IRIS 2026.2.
 
 `setEnv` takes what `createWorkspace` takes, a declaration file's bytes among them, as in
 `[fs.readFileSync(".ascot/iris-community-2026.2.ascot.decls"), new MyAtelier()]`, and rejects a

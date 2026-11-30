@@ -277,8 +277,8 @@ pub trait IrisContext: Send + Sync {
     fn find_sql_proc(&self, _schema: &str, _name: &str) -> Result<Option<String>, String> {
         Err("the context does not answer SQL names".to_string())
     }
-    /// Tells that a call of the workspace begins: a request, in which a context that validates
-    /// what it holds against a server asks about a name once at most.
+    /// Tells that a call of the workspace that reads a check or an expansion begins: a request,
+    /// in which a context that validates what it holds against a server asks about a name once.
     fn begin_request(&self) {}
     /// Validates those of `names` it holds an answer for from an earlier request, and returns
     /// the names whose answer has changed. A context whose answers never change, as a
@@ -971,8 +971,8 @@ impl WorkspaceStruct {
         {
             *slot = Some(result);
         }
-        // A cached check now, it is returned as one is: what it took from outside the workspace
-        // is validated first, and it is made again if that has changed.
+        // The check just made is returned the way a cached one is: what it took from outside
+        // the workspace is validated first, and it is made again if that has changed.
         self.ensure_checked(uri)
     }
 }

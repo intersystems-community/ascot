@@ -670,7 +670,7 @@ interface imported {
         get-inc: func(name: string) -> result<option<source>, string>;
     }
 
-    // A document's text, and Atelier's `ts` for it as its version.
+    // A document's text, and Atelier's `ts` for it as its version, empty when the host has none.
     record doc-text {
         text: string,
         version: string,
@@ -678,7 +678,7 @@ interface imported {
 
     variant doc {
         // The document still is the version asked about. A host may always answer `content`
-        // instead: this only saves the transfer.
+        // instead: this saves the transfer, and the `doc-uri` call that follows a text.
         unchanged,
         // There is no such document, or no longer.
         absent,

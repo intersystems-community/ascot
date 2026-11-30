@@ -228,7 +228,7 @@ test("a class a declaration file ahead answers is never asked of the server", as
   assert.ok(!asked.some((request) => request.includes("Lib.A")), asked.join());
 });
 
-// As 0.7 answered, or a JavaScript host by mistake: it would trap the wasm instance.
+// A string, as a JavaScript host may answer by mistake: it would trap the wasm instance.
 test("an answer of getDoc that is no Doc is a failed lookup, and the workspace goes on", async () => {
   const text = "ROUTINE Macros [Type=INC]\n";
   class Loose extends Atelier {

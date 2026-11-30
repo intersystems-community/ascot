@@ -29,8 +29,8 @@ export class Atelier {
 		throw new Error("no IRIS connection");
 	}
 	/** The document `/doc/{name}`: `content` with its text and Atelier's `ts` as its version;
-	 * `unchanged` when it still is `version`, what `content` last answered for it, which only
-	 * saves sending the text again; `absent` when there is no such document, or no longer. */
+	 * `unchanged` when it still is `version`, what `content` last answered for it, which saves
+	 * sending the text again; `absent` when there is no such document, or no longer. */
 	async getDoc(_name: string, _version: string | undefined): Promise<Doc> {
 		throw new Error("no IRIS connection");
 	}

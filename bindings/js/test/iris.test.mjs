@@ -179,7 +179,7 @@ test("a request that fails leaves what it was for taken on trust, saying why", a
     "A4471",
     `Cannot look up ${what} on the IRIS instance (IRIS is down), so it is taken on trust`,
   ];
-  // Once per call into the routine: a failed lookup isn't cached.
+  // One for each call into the routine.
   assert.deepEqual((await check(new DeadAtelier())).sort(), [
     information("class '%Library.DynamicObject'"),
     information("routine '%SYS.API'"),
