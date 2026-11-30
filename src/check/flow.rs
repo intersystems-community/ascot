@@ -1063,7 +1063,10 @@ impl<'a> Flow<'a> {
                 .as_ref()
                 .map_or(&Ty::Any, |declared| &declared.it);
             env.check_value(&ty, declared, range, Some(name.clone()));
-            if let PowerTy::Plain(MaybeTy::Plain(value) | MaybeTy::Maybe(value)) = &mut ty
+            let null = matches!(&ty, PowerTy::Const(Const::String(s)) if s.is_empty());
+            if !null && matches!(ty.to_ty(env), Ok(value) if !env.can_assign_to(&value, declared)) {
+                ty = declared.clone().into();
+            } else if let PowerTy::Plain(MaybeTy::Plain(value) | MaybeTy::Maybe(value)) = &mut ty
                 && (*value == Ty::Any || !env.can_assign_to(value, declared))
             {
                 *value = declared.clone();
