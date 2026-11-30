@@ -79,10 +79,15 @@ test("the diagnostics filter chooses what is reported", async () => {
   await assert.rejects(workspace.setDiagnostics(["off:Z1"]));
 });
 
+// The second call validates against the server what the first took of it.
 async function check(atelier) {
   const workspace = await createWorkspace(atelier);
   await workspace.open(uri, text);
-  return (await workspace.diagnostics(uri)).map((d) => [d.severity, d.code, d.message]);
+  const diagnostics = async () =>
+    (await workspace.diagnostics(uri)).map((d) => [d.severity, d.code, d.message]);
+  const first = await diagnostics();
+  assert.deepEqual(await diagnostics(), first);
+  return first;
 }
 
 test(

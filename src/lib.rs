@@ -4116,6 +4116,21 @@ mod tests {
         }
     }
 
+    // What every class includes is expanded once for all of them.
+    #[test]
+    fn an_implicit_include_changed_on_the_server_reaches_the_classes() {
+        let text = "Class Demo.Use {\nClassMethod M() {\n write $$$GREETING\n}\n}\n";
+        let (server, workspace) = served(&[("Use.cls", text)]);
+        let inc = |version: &str, define: &str| {
+            let text = format!("ROUTINE %systemInclude [Type=INC]\n#define {define}\n");
+            server.doc("%systemInclude.inc", version, &text);
+        };
+        inc("t1", "OTHER 1");
+        assert_eq!(messages(&workspace, "Use.cls").len(), 1);
+        inc("t2", "GREETING \"hi\"");
+        assert_clean(&workspace, "Use.cls");
+    }
+
     // Each include file is held for a routine of its own; then the first includes the second,
     // and that one the third, where `WITH` is no longer 1.
     #[test]

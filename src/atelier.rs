@@ -1704,16 +1704,20 @@ mod tests {
         iris.begin_request();
         assert_eq!(iris.changed(&names), names[..1]);
         assert_eq!(methods(&iris, "Lib.A"), ["Bar"]);
-        // One request that fails is asked no more in its request, and stops nothing else.
+        // One request that fails is asked no more in its request, and stops nothing else; a
+        // class that keeps changing while it is read is no request that failed.
         server.failing(&["doc One.inc"]);
         server.doc("One.inc", "t2", &include("One", "B 2"));
         server.doc("Two.inc", "t2", &include("Two", "B 2"));
+        server.class("Lib.A", "v3", &["Baz"]);
+        server.compile_during(3);
         server.requests();
         iris.begin_request();
         assert_eq!(iris.changed(&names), names[2..]);
         assert!(iris.changed(&names).is_empty());
-        let asked = ["versions Lib.A", "doc One.inc @t1", "doc Two.inc @t1"];
-        assert_eq!(server.requests(), asked);
+        let asked = server.requests();
+        assert_eq!(asked.len(), 1 + 3 * 6 + 2);
+        assert_eq!(asked[19..], ["doc One.inc @t1", "doc Two.inc @t1"]);
     }
 
     #[test]
@@ -1721,6 +1725,7 @@ mod tests {
         let (server, iris) = served();
         let names = [
             (DocKind::Cls, "Lib.A".to_string()),
+            (DocKind::Cls, "Lib.None".to_string()),
             (DocKind::Inc, "Macros".to_string()),
             (DocKind::Rtn, "Util".to_string()),
             (DocKind::Cls, crate::sql_key("table", "Lib", "Thing")),
@@ -1735,6 +1740,7 @@ mod tests {
         server.requests();
         let lookups = || {
             assert_eq!(iris.get_cls("Lib.A").unwrap_err(), "down");
+            assert_eq!(iris.get_cls("Lib.None").unwrap_err(), "down");
             assert_eq!(iris.get_inc("Macros").unwrap_err(), "down");
             assert_eq!(iris.get_rtn("Util").unwrap_err(), "down");
             assert_eq!(iris.find_cls_by_sql("Lib", "Thing").unwrap_err(), "down");
@@ -1743,7 +1749,7 @@ mod tests {
         server.down(true);
         iris.begin_request();
         lookups();
-        assert_eq!(server.requests().len(), 4);
+        assert_eq!(server.requests().len(), 5);
         lookups();
         assert!(iris.changed(&names).is_empty());
         assert!(iris.changed(&held).is_empty());
@@ -1752,8 +1758,9 @@ mod tests {
         iris.begin_request();
         lookups();
         assert!(iris.changed(&names).is_empty());
-        assert_eq!(server.requests(), ["versions Lib.A", "doc Macros.inc"]);
-        // Once it answers, each answer is a change.
+        let asked = ["versions Lib.A,Lib.None", "doc Macros.inc"];
+        assert_eq!(server.requests(), asked);
+        // Once it answers, each answer is a change, that there is no such class too.
         server.down(false);
         iris.begin_request();
         assert_eq!(iris.changed(&names), names);
@@ -1802,8 +1809,10 @@ mod tests {
         };
         server.class("Lib.A", "v1", &["Foo"]);
         server.doc("Util.mac", "", "ROUTINE Util\nFoo(a)\n Quit\n");
+        server.doc("Macros.inc", "t1", &include("Macros", "A 1"));
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
         assert_eq!(label(), "Foo");
+        assert!(iris.get_inc("Macros").unwrap().is_some());
         let asked = ["class", "members", "rows", "rows"].map(|request| format!("{request} Lib.A"));
         assert_eq!(server.requests()[..4], asked);
         server.class("Lib.A", "v2", &["Bar"]);
@@ -1813,17 +1822,20 @@ mod tests {
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
         assert_eq!(label(), "Foo");
         assert!(server.requests().is_empty());
-        // Past its hour a document is read again, and with it the labels of a routine, though
-        // the document came without a version.
+        // Past its hour a document is read again, as one never read and by a lookup alone,
+        // and with it the labels of a routine, though the document came without a version.
         let Some(past) = Instant::now().checked_sub(CACHE_TTL) else {
             return;
         };
         for held in iris.routine_cache.lock().unwrap().values_mut() {
             held.asked = Asked::At(past);
         }
-        assert_eq!(label(), "Bar");
-        assert_eq!(server.requests(), ["doc Util.int", "doc Util.mac"]);
         assert!(iris.changed(&names).is_empty());
+        assert!(server.requests().is_empty());
+        assert_eq!(label(), "Bar");
+        assert!(iris.get_inc("Macros").unwrap().is_some());
+        let read = ["doc Util.int", "doc Util.mac", "doc Macros.inc"];
+        assert_eq!(server.requests(), read);
     }
 
     #[test]
