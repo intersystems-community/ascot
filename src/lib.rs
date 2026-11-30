@@ -2659,6 +2659,20 @@ mod tests {
     }
 
     #[test]
+    fn a_place_in_text_the_body_includes_is_left_out_of_its_report() {
+        let diagnostics = diagnostics_for(&[
+            (
+                "Inc.cls",
+                "Class Test.Inc {\nClassMethod Run() {\n#include Lib\n write $$Fn(1)\n}\n}\n",
+            ),
+            ("Lib.inc", "ROUTINE Lib [Type=INC]\nFn(a, b)\n quit a\n"),
+        ]);
+        let short = diagnostics.iter().find(|d| d.code == "A6705");
+        let short = short.unwrap_or_else(|| panic!("{diagnostics:?}"));
+        assert!(short.related_information.is_empty(), "{short:?}");
+    }
+
+    #[test]
     fn cross_routine_label_call_resolves_via_iris_when_not_in_the_workspace() {
         struct ExternalRoutineIris;
         impl crate::IrisContext for ExternalRoutineIris {

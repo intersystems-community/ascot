@@ -245,7 +245,11 @@ fn relocate_local(
     for mut info in std::mem::take(related_information) {
         let hop = if info.location.uri == BODY_URI {
             info.location.uri = uri.to_string();
-            expand(&mut info.location.range).and_then(|(_, hop)| hop)
+            // Not in the document: text an `#include` in the body supplied.
+            let Some((_, hop)) = expand(&mut info.location.range) else {
+                continue;
+            };
+            hop
         } else {
             None
         };
