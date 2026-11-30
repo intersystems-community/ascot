@@ -192,6 +192,10 @@ test("a request that fails leaves what it was for taken on trust, saying why", a
   await workspace.open(uri, text.replace("Set", "s"));
   const at = { line: 4, character: 1 };
   assert.equal((await workspace.codeActions(uri, { start: at, end: at })).length, 1);
+  // So does a format asked for first.
+  const fresh = await createWorkspace(new DeadAtelier(), { command: { form: "long" } });
+  await fresh.open(uri, text.replace("Set", "s"));
+  assert.equal((await fresh.format(uri)).length, 1);
 });
 
 // Sources are asked in order, the first that holds a document answering for it; a declaration file
