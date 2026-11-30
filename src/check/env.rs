@@ -1695,7 +1695,9 @@ impl<'a> WorkspaceEnv<'a> {
         // Narrowing an abstract class to a subclass: the value is some subclass's already.
         let downcast = match (&source, target) {
             (Ty::OREF(ClsOrIns::Ins(s)), Ty::OREF(ClsOrIns::Ins(t))) => {
-                self.is_abstract(&s.name) && self.is_subclass(t, s)
+                self.is_abstract(&s.name)
+                    && self.is_class_or_subclass(target, &source) == Some(true)
+                    && self.generics_fit(s, t)
             }
             _ => false,
         };
@@ -1706,8 +1708,13 @@ impl<'a> WorkspaceEnv<'a> {
         })
     }
 
-    // A generic class's own value binds no instance: %ListOfObjects has "%RegisteredObject".
     fn is_subclass(&self, source: &ClassTy, target: &ClassTy) -> bool {
+        let merged = self.merge_class(Cow::Borrowed(source), Cow::Borrowed(target));
+        merged.name == target.name && self.generics_fit(source, target)
+    }
+
+    // A generic class's own value binds no instance: %ListOfObjects has "%RegisteredObject".
+    fn generics_fit(&self, source: &ClassTy, target: &ClassTy) -> bool {
         let bound = |ty: &ClassTy, param: &str| {
             let generic = |cls: &str| crate::mask::generic_default(cls, param).is_some();
             let (raw, _) = self.ancestry(&ty.name).find(|(cls, _)| generic(cls))?;
@@ -1715,12 +1722,10 @@ impl<'a> WorkspaceEnv<'a> {
             let own = || value(&ty.name).filter(|own| Some(own) != value(&raw).as_ref());
             ty.param(param).or_else(own).map(Ty::from)
         };
-        let merged = self.merge_class(Cow::Borrowed(source), Cow::Borrowed(target));
-        merged.name == target.name
-            && (source.params.keys().chain(target.params.keys())).all(|param| {
-                (bound(source, param).zip(bound(target, param)))
-                    .is_none_or(|(source, target)| self.can_assign_to(&source, &target))
-            })
+        (source.params.keys().chain(target.params.keys())).all(|param| {
+            (bound(source, param).zip(bound(target, param)))
+                .is_none_or(|(source, target)| self.can_assign_to(&source, &target))
+        })
     }
 
     // Whether `has` names `declares`'s class or a subclass of it, type parameters aside: the test
