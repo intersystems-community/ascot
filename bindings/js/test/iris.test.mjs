@@ -1,18 +1,19 @@
 // Checks the wasm binding against a live IRIS instance, given as `ASCOT_TEST_IRIS`
-// (`http://user:password@host:port`); the live test is skipped when it's unset.
+// (`http://user:password@host:port`); the live tests are skipped when it's unset.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { gzipSync } from "node:zlib";
 import * as ascot from "../dist/index.js";
 
 const { Atelier, createWorkspace } = ascot;
 
-// The two Atelier REST API requests over `fetch`, in the `%SYS` namespace.
+// The two Atelier REST API requests over `fetch`, in the `%SYS` namespace unless another is given.
 class FetchAtelier extends Atelier {
-  constructor(url) {
+  constructor(url, namespace = "%SYS") {
     super();
     const { username, password, origin, pathname } = new URL(url);
-    this.base = `${origin}${pathname.replace(/\/$/, "")}/api/atelier/v8/%25SYS`;
+    const api = `${origin}${pathname.replace(/\/$/, "")}/api/atelier/v8`;
+    this.base = `${api}/${encodeURIComponent(namespace)}`;
     this.headers = {
       Authorization: `Basic ${Buffer.from(`${decodeURIComponent(username)}:${decodeURIComponent(password)}`).toString("base64")}`,
       "Content-Type": "application/json",
@@ -40,6 +41,17 @@ class FetchAtelier extends Atelier {
     if (!response.ok) throw new Error(`doc: HTTP ${response.status}`);
     const { content: lines = [], ts = "" } = (await response.json()).result ?? {};
     return { tag: "content", val: { text: lines.join("\n"), version: ts } };
+  }
+
+  // Another request of the API, for the document a test saves, compiles and deletes.
+  async send(method, path, body) {
+    const response = await fetch(`${this.base}/${path}`, {
+      method,
+      headers: this.headers,
+      body: JSON.stringify(body),
+    });
+    const errors = (await response.json()).status?.errors;
+    assert.ok(response.ok && !errors?.length, `${method} ${path}: HTTP ${response.status}`);
   }
 }
 
@@ -90,21 +102,52 @@ async function check(atelier) {
   return first;
 }
 
-test(
-  "system classes and routines are checked through a host's Atelier",
-  {
-    skip: !process.env.ASCOT_TEST_IRIS && "ASCOT_TEST_IRIS is unset",
-  },
-  async () => {
-    const atelier = new FetchAtelier(process.env.ASCOT_TEST_IRIS);
-    assert.deepEqual(await check(atelier), [
-      ["error", "A6851", "Cannot find label 'NoSuchLabel' in routine '%SYS.API'"],
-    ]);
-    const { tag, val } = await atelier.getDoc("%occStatus.inc");
-    assert.equal(tag, "content");
-    assert.deepEqual(await atelier.getDoc("%occStatus.inc", val.version), { tag: "unchanged" });
-    assert.equal((await atelier.getDoc("%occStatus.inc", "another")).tag, "content");
-    assert.deepEqual(await atelier.getDoc("NoSuch.inc"), { tag: "absent" });
+// What ascot guarantees about a server, under the numbers the README lists it by, where a live
+// one shows it through the wasm; tests/iris.rs has the rest.
+describe(
+  "a live IRIS",
+  { skip: !process.env.ASCOT_TEST_IRIS && "ASCOT_TEST_IRIS is unset" },
+  () => {
+    const url = process.env.ASCOT_TEST_IRIS;
+
+    test("1. current answers: system classes and routines are asked about again at a second call", async () => {
+      assert.deepEqual(await check(new FetchAtelier(url)), [
+        ["error", "A6851", "Cannot find label 'NoSuchLabel' in routine '%SYS.API'"],
+      ]);
+    });
+
+    // A class of the test's own in `USER`, which goes when the test ends.
+    test("3. followed changes: a class compiled again on the server is checked against again", async () => {
+      const atelier = new FetchAtelier(url, "USER");
+      const name = "AscotLive.Wasm";
+      const compiled = async (method) => {
+        const content = [`Class ${name}`, "{", "", `ClassMethod ${method}()`, "{", "}", "", "}"];
+        await atelier.send("PUT", `doc/${name}.cls?ignoreConflict=1`, { enc: false, content });
+        await atelier.send("POST", "action/compile?flags=ck", [`${name}.cls`]);
+      };
+      try {
+        await compiled("Foo");
+        const workspace = await createWorkspace(["latest", atelier]);
+        await workspace.open("Use.mac", `ROUTINE Use\n\tDo ##class(${name}).Foo()\n\tQuit\n`);
+        const messages = async () => (await workspace.diagnostics("Use.mac")).map((d) => d.message);
+        assert.deepEqual(await messages(), []);
+        await compiled("Bar");
+        assert.deepEqual(await messages(), [
+          `Cannot find member 'Foo' in Class '${name}'; did you mean: Bar?`,
+        ]);
+      } finally {
+        await atelier.send("DELETE", `doc/${name}.cls`).catch(() => {});
+      }
+    });
+
+    test("what getDoc rests on: a ts, 304 to that ts, 404 without the document", async () => {
+      const atelier = new FetchAtelier(url);
+      const { tag, val } = await atelier.getDoc("%occStatus.inc");
+      assert.equal(tag, "content");
+      assert.deepEqual(await atelier.getDoc("%occStatus.inc", val.version), { tag: "unchanged" });
+      assert.equal((await atelier.getDoc("%occStatus.inc", "another")).tag, "content");
+      assert.deepEqual(await atelier.getDoc("NoSuch.inc"), { tag: "absent" });
+    });
   },
 );
 
