@@ -232,10 +232,11 @@ impl IrisContext for AtelierContext {
     }
 }
 
-#[cfg(test)]
 impl AtelierContext {
-    // One that validates what it holds at each request, as the wasm build's does.
-    pub(crate) fn validating(atelier: impl Atelier + 'static) -> Self {
+    /// One that validates what it holds at each request, as the wasm build's does: for the
+    /// tests of that on a native target.
+    #[doc(hidden)]
+    pub fn validating(atelier: impl Atelier + 'static) -> Self {
         Self {
             validates: true,
             ..Self::from(atelier)
