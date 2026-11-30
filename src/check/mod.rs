@@ -3748,15 +3748,18 @@ fn check_param_arg<'a>(
             if par.mode.is_none() {
                 mode_mismatch(flow, Some(RefMode::ByRef));
             }
-            let source = PowerTy::from(par.ty.clone().unwrap_or_default());
+            let formal = par.ty.clone().unwrap_or_default();
+            let source = PowerTy::from(formal.clone());
             // The callee may read the prior value before writing, so `invalidate` — not a
             // fresh, obligated write — models it: satisfies whatever was pending instead of
             // demanding another read.
             if let Some(Left(local)) = check_target(target, env, flow)? {
                 if par.mode == Some(RefMode::Output) {
-                    flow.invalidate_output(local, source)?;
+                    flow.with_range(env.range(arg), |flow| flow.invalidate_output(local, source))?;
                 } else {
-                    flow.invalidate(local, source)?;
+                    let given = flow.handle_get(local.clone())?;
+                    env.check_value(&given, &formal, env.range(arg), Some(par.name));
+                    flow.with_range(env.range(arg), |flow| flow.invalidate(local, source))?;
                 }
             }
         }
