@@ -933,6 +933,9 @@ impl WorkspaceStruct {
                                                 None,
                                             )?;
                                             arg_texts.push(expanded.text);
+                                            if expanded.uncertain.is_some() {
+                                                dones.uncertain.get_or_insert(dones.text.len());
+                                            }
                                             for (kind, _) in expanded.unresolved {
                                                 dones.note_unresolved(kind, &origin);
                                             }
