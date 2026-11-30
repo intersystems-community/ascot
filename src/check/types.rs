@@ -329,11 +329,10 @@ pub enum PowerTy {
     },
     Case {
         target: u32,
-        cases: Vec<(&'static str, Option<Ty>)>,
-        // The outer Option determines if there is a default branch.
+        cases: Vec<(&'static str, MaybeTy)>,
+        // The Option determines if there is a default branch.
         //   There can be no default branches when all possible values are listed by cases.
-        // The inner Option determines if the default is defined, same as `Binding::assigned` in `flow.rs`
-        default: Option<Option<Ty>>,
+        default: Option<MaybeTy>,
     },
 }
 
@@ -366,16 +365,16 @@ impl PowerTy {
 
     pub fn case(
         target: u32,
-        mut cases: Vec<(&'static str, Option<Ty>)>,
-        default: Option<Option<Ty>>,
+        mut cases: Vec<(&'static str, MaybeTy)>,
+        default: Option<MaybeTy>,
     ) -> Self {
         match (cases.len(), default) {
-            (0, Some(default)) => Self::Plain(default.into()),
+            (0, Some(default)) => Self::Plain(default),
             (0, None) => {
                 // Unreachable (bottom/never/absurd): all cases ruled out, no default possible.
                 Ty::Any.into()
             }
-            (1, None) => Self::Plain(cases.pop().unwrap().1.into()),
+            (1, None) => Self::Plain(cases.pop().unwrap().1),
             (_, default) => Self::Case {
                 target,
                 cases,
@@ -391,7 +390,7 @@ impl PowerTy {
             PowerTy::Case { cases, default, .. } => default
                 .iter()
                 .chain(cases.iter().map(|(_, ty)| ty))
-                .map(|ty| MaybeTy::from(ty.clone()))
+                .cloned()
                 .reduce(|lft, rgt| env.merge_maybe_ty(lft, rgt))
                 .unwrap_or(MaybeTy::Plain(Ty::Any)),
             PowerTy::Const(Const::Integer(_)) => MaybeTy::Plain(Ty::from("%Integer")),
@@ -413,7 +412,9 @@ impl PowerTy {
                 mut default,
             } if case_target == target => {
                 cases.retain(|(val, _)| term.filter(&Const::String(val.to_string())));
-                if term.exact() && !cases.is_empty() {
+                // A target with a "0" case is a number, and 0 is the only number that is false.
+                let zero = *term == Term::Target.negate() && cases.iter().any(|c| c.0 == "0");
+                if zero || term.exact() && !cases.is_empty() {
                     default = None
                 }
                 PowerTy::case(target, cases, default)
@@ -446,10 +447,10 @@ impl std::fmt::Display for PowerTy {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "\"{}\":{}", name, MaybeTy::from(ty.clone()))?;
+                    write!(f, "\"{}\":{}", name, ty)?;
                 }
                 if let Some(ty) = default {
-                    write!(f, ", :{}", MaybeTy::from(ty.clone()))?;
+                    write!(f, ", :{}", ty)?;
                 }
                 write!(f, ")")
             }

@@ -2229,10 +2229,16 @@ fn check_for_specs<'a, T>(
                 end,
             } => {
                 ranged = true;
+                let literal = |expr: &Ranged<Expr>| expr.print().trim().parse::<i64>().ok();
+                let (from, by) = (literal(start), literal(increment));
                 let start = start.to_ty(env, flow)?;
                 increment.to_ty(env, flow)?;
                 if let Some(end) = end.as_deref() {
                     end.to_ty(env, flow)?;
+                    // Measured: an increment of 0 is tested like a positive one.
+                    if let (Some(from), Some(by), Some(to)) = (from, by, literal(end)) {
+                        optional &= if by < 0 { from < to } else { from > to };
+                    }
                 } else {
                     infinite = true;
                     optional = false;
@@ -2489,7 +2495,8 @@ fn check_embedded_expressions(flow: &mut Flow<'_>, text: &str) -> Result<(), Qua
 // branch's is an error), so what a statement assigns is its own `INTO` list, a `CALL`'s `:x =`
 // output and, at a `FETCH`, the list its cursor was declared with. Every other `:name` is read,
 // inputs before outputs; every statement sets `SQLCODE`. A `DECLARE` runs nothing: its cursor's
-// `OPEN` reads its inputs and each `FETCH` what its `INTO` list reads (measured on 2026.2).
+// `OPEN` reads its inputs and each `FETCH` what its `INTO` list reads. A `FETCH` assigns its own
+// `INTO` list only when it sets `SQLCODE` to 0 (measured on 2026.2).
 fn check_embedded_sql<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
@@ -2508,6 +2515,7 @@ fn check_embedded_sql<'a>(
     // A `%` name is public and untracked.
     let tracked = |(name, _): &(String, bool)| !flow::is_percent_variable(name);
     let opened = flow.cursor(hosts.opens).reads;
+    let var = (hosts.fetches.is_some() && !hosts.writes.is_empty()).then(|| flow.fresh());
     let fetched = flow.cursor(hosts.fetches);
     let reads = [hosts.reads, opened, hosts.into_reads, fetched.into_reads].concat();
     for (name, subscripted) in reads.into_iter().filter(tracked) {
@@ -2519,14 +2527,19 @@ fn check_embedded_sql<'a>(
             flow.value(&ty, || name)?;
         }
     }
-    let writes = [hosts.writes, fetched.writes].concat();
-    for write in writes.into_iter().filter(tracked) {
+    for write in fetched.writes.into_iter().filter(tracked) {
         flow.handle_set(local(write), Ty::Any.into(), flow.range())?;
     }
-    flow.invalidate(
-        Local::bare("SQLCODE".to_string()),
-        Ty::from("%Integer").into(),
-    )
+    for write in hosts.writes.into_iter().filter(tracked) {
+        let (target, mut ty) = (local(write), PowerTy::plain(Ty::Any));
+        if let Some(var) = var {
+            let old_ty = flow.handle_get(target.clone())?.to_maybe_ty(env);
+            ty = PowerTy::case(var, vec![("0", MaybeTy::Plain(Ty::Any))], Some(old_ty));
+        }
+        flow.handle_set(target, ty, flow.range())?;
+    }
+    let sqlcode = var.map_or(Ty::from("%Integer").into(), PowerTy::bind);
+    flow.invalidate(Local::bare("SQLCODE".to_string()), sqlcode)
 }
 
 impl CheckCommandInner for cos::MergeArgument {
@@ -3237,12 +3250,6 @@ fn check_prefix(op: &PrefixOperator, ty: PowerTy, env: &CodeEnv) -> Result<Power
                 term: term.negate(),
             })
         }
-        PowerTy::Case { target, .. } if matches!(op, cos::PrefixOperator::Not(_)) => {
-            Ok(PowerTy::Term {
-                target,
-                term: Term::Target.negate(),
-            })
-        }
         ty => match op {
             // The operand is read, so an undefined one stays undefined for whoever values it.
             cos::PrefixOperator::Not(_) => Ok(match ty.to_maybe_ty(env) {
@@ -3309,14 +3316,14 @@ fn narrow_is_a<'a, T: Print>(
         && let Left(local) = variable.as_local(env, flow)?
         && local.subs.is_empty()
     {
-        let old_ty = flow.handle_get(local.clone())?.to_ty(env).ok();
+        let old_ty = flow.handle_get(local.clone())?.to_maybe_ty(env);
         let target = Ty::from(class);
-        let narrowed = match &old_ty {
+        let narrowed = match old_ty.maybe_defined() {
             Some(old) if env.is_class_or_subclass(&target, old) == Some(false) => old.clone(),
             _ => target,
         };
         let var = flow.fresh();
-        let cases = vec![("0", old_ty), ("1", Some(narrowed))];
+        let cases = vec![("0", old_ty), ("1", MaybeTy::Plain(narrowed))];
         flow.handle_refine(local, PowerTy::case(var, cases, None))?;
         return Ok(Some(PowerTy::bind(var)));
     }
