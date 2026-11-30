@@ -94,10 +94,11 @@ server:
    `codeActions` read a document's check. What the check took from the server is read in that
    call or, where ascot holds a copy from an earlier call, asked about in that call before the
    answer is given, and the document is checked again if it has changed. `documentSymbol` and
-   `workspaceSymbol` do so for the include files of the routines they outline. No other call
-   asks the server anything. The exception is two open documents that declare one class or
-   routine (a `.mac` and its `.int`, a class in two files): only what the one checked last
-   took is asked about.
+   `workspaceSymbol` do so for the include files of the routines they outline, and
+   `processDocs` for the checks it makes, as does the background checking (see [API](#api)),
+   one document to a call. No other call asks the server anything. The exception is two open
+   documents that declare one class or routine (a `.mac` and its `.int`, a class in two
+   files): only what the one checked last took is asked about.
 2. **Whole classes.** A class comes from several queries, and what ascot takes is of one
    compile: it makes the queries between two readings of the class's state (when it was
    compiled, when it was saved, how many members it has), takes the class only if the two
@@ -112,8 +113,9 @@ server:
    procedure that has changed on the server is checked again at its next call that reads a
    check, without being edited; so is one checked while a lookup failed, once the server
    answers. A class has changed when it is compiled; a routine when it is compiled, or saved
-   if it was never compiled; an include file when it is saved. No call returns the uris of the
-   other documents that used what changed: a host that shows diagnostics asks for them again
+   if it was never compiled; an include file when it is saved. The other documents that used
+   what changed are checked again in the background, or at their own next call if that comes
+   first, and no call returns their uris: a host that shows diagnostics asks for them again
    for the documents it shows.
 4. **Not gone while compiling.** IRIS removes a class's compiled row while it compiles the
    class, and answers 404 for a document while it saves it. So a class ascot holds is missing
@@ -129,7 +131,11 @@ server:
    that seems gone is asked about again before that is believed, and a class compiled since
    is read, in six queries, eighteen at most while it keeps changing and three while a compile
    is writing it. With an `Atelier` alone, every system include file is asked about at every
-   such call for a class: 46 requests on IRIS 2026.2.
+   such call for a class: 46 requests on IRIS 2026.2. A document checked in the background
+   costs what a call that checked it would: eight routines that call the same five classes
+   cost 37 requests, the 30 queries that read the classes and one query for each routine
+   after the first, and once a call finds one of the classes changed, one query for each of
+   the other seven.
 6. **Failure.** A request that fails changes nothing ascot holds: the call answers from what
    it held and the next asks again, and after two failed requests a call asks about nothing
    more that it holds. What could not be looked up is reported as taken on trust (`A4471`)
@@ -208,9 +214,11 @@ document in progress, and puts the rest off by the same 300 ms. The host calls n
 `processDocs(n)` lets a host check ahead itself. After either, the checking starts or goes on
 at once.
 
-The checking makes lookups the host did not ask for. A lookup must therefore settle, since
+The checking makes lookups the host did not ask for, and asks an `Atelier` about what each
+document it checks took from the server, as a call does. A lookup must therefore settle, since
 every later call waits behind it; and one that fails leaves what it was for taken on trust, as
-in any call, until `setEnv` or an edit stales that check.
+in any call, until `setEnv` or an edit stales that check or, with an `Atelier`, a call that
+reads it asks again.
 
 Dispose of a workspace that is no longer needed, `workspace[Symbol.dispose]()`: one that is
 only dropped is checked to the end first. Waiting for the 300 ms never keeps a Node process
