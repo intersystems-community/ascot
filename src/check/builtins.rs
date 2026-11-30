@@ -9,10 +9,11 @@
 use super::*;
 
 // Which functions refuse an empty argument, by position, as measured on IRIS: the first, the
-// second, and any later one. A function not listed for a position isn't checked there.
+// second, any later one, and the last. A function not listed for a position isn't checked there.
 const FIRST: u8 = 1;
 const SECOND: u8 = 2;
 const LATER: u8 = 4;
+const LAST: u8 = 8;
 
 const NO_EMPTY: &[(&str, u8)] = &[
     ("Ascii", FIRST | SECOND),
@@ -45,7 +46,7 @@ const NO_EMPTY: &[(&str, u8)] = &[
     ("ListNext", SECOND),
     ("ListSame", FIRST | SECOND),
     ("ListToString", FIRST | LATER),
-    ("ListUpdate", SECOND),
+    ("ListUpdate", SECOND | LAST),
     ("Locate", FIRST | SECOND),
     ("MV", FIRST),
     ("Match", FIRST | SECOND),
@@ -115,7 +116,7 @@ const NO_EMPTY: &[(&str, u8)] = &[
 struct AnyCall(
     Option<tygr::StringEq!("$")>,
     tygr::StringOf1<cos::IsAlphabetic>,
-    cos::FunArgList,
+    cos::ParenList<Ranged<Option<cos::FunArgSource<cos::Ellipsis>>>>,
 );
 
 // `$Z` functions IRIS compiles but doesn't document: the object-system internals the kernel's
@@ -154,7 +155,8 @@ fn check_empty_args(call: &cos::FunctionCall) -> Result<(), QuasiTypeError> {
             1 => SECOND,
             _ => LATER,
         };
-        if arg.is_none() && positions & at != 0 {
+        let last = if i + 1 == args.items.len() { LAST } else { 0 };
+        if arg.is_none() && positions & (at | last) != 0 {
             let function = format!("${}", name.full.to_uppercase());
             return Err(TypeErrorKind::OmittedArgument {
                 function,
@@ -413,7 +415,9 @@ impl CheckExprInner for cos::FunctionCall {
                         CaseArm::Default(value) => default = Some(value.deref()),
                     }
                 }
-                let target = target.to_power_ty(env, flow)?;
+                let ty = target.to_ranged_power_ty(env, flow)?;
+                ranged_quasi_ty_to_ty(env, flow, &ty, Some(&|| target.print()))?;
+                let target = ty.into_inner();
                 if branches.is_empty() && default.is_none() {
                     flow.add_soft_diagnostic(TypeErrorKind::CaseWithoutArms.into());
                     return Ok(Ty::Any.into());
@@ -507,7 +511,10 @@ impl CheckExprInner for cos::FunctionCall {
                 args: DoubleArgs { num, .. },
                 ..
             } => check_read_args(env, flow, [Some(num.deref())], "%Double"),
-            FunctionCall::Extract(c) => check_extract_call(env, flow, c),
+            FunctionCall::Extract(c) => {
+                let _ = c.string.deref().to_ty(env, flow)?;
+                check_extract_call(env, flow, c)
+            }
             FunctionCall::FNumber {
                 args:
                     FNumberArgs {
@@ -581,7 +588,8 @@ impl CheckExprInner for cos::FunctionCall {
             FunctionCall::ListGet(c) => {
                 check_read_args(env, flow, [Some(c.list.deref())], "%String")?;
                 check_read_args(env, flow, [opt_arg(&c.position)], "%String")?;
-                check_read_args(env, flow, [arg(&c.default)], "%String")
+                let default = arg(&c.default).map(|default| default.to_ty(env, flow));
+                stored_or(env, "%String", default.unwrap_or(Ok(Ty::from("%String")))?)
             }
             FunctionCall::ListNext {
                 args: ListNextArgs {
@@ -609,6 +617,7 @@ impl CheckExprInner for cos::FunctionCall {
                 let _ = list.deref().to_ty(env, flow)?;
                 let _ = position.deref().deref().to_ty(env, flow)?;
                 for v in std::iter::once(value.deref().deref()).chain(each_arg(rest)) {
+                    let Some(v) = v.deref() else { continue };
                     check_read_args(env, flow, [v.cond.as_deref(), Some(&v.value)], "%List")?;
                 }
                 Ok(Ty::from("%List").into())
@@ -685,7 +694,10 @@ impl CheckExprInner for cos::FunctionCall {
                 class.check(env, flow)?;
                 check_read_args(env, flow, [Some(parameter.deref().deref())], "%String")
             }
-            FunctionCall::Piece(c) => check_piece_call(env, flow, c),
+            FunctionCall::Piece(c) => {
+                let _ = c.string.deref().to_ty(env, flow)?;
+                check_piece_call(env, flow, c)
+            }
             FunctionCall::PrefetchOff {
                 args: PrefetchOffArgs { first, second, .. },
                 ..
@@ -785,7 +797,10 @@ impl CheckExprInner for cos::FunctionCall {
                     "%String",
                 )
             }
-            FunctionCall::WExtract(c) => check_wextract_call(env, flow, c),
+            FunctionCall::WExtract(c) => {
+                let _ = c.string.deref().to_ty(env, flow)?;
+                check_wextract_call(env, flow, c)
+            }
             FunctionCall::Xecute {
                 args: XecuteArgs { code, params, .. },
                 ..
@@ -798,6 +813,7 @@ impl CheckExprInner for cos::FunctionCall {
                         }
                         // The code may assign it: whatever was known of it is gone.
                         cos::MthArg::ByRef { target, .. } => {
+                            check_dottable(env, target, env.range(param));
                             if let Some(variable) = target.as_variable()
                                 && let Left(local) = variable.as_local(env, flow)?
                             {
@@ -806,7 +822,7 @@ impl CheckExprInner for cos::FunctionCall {
                         }
                     }
                 }
-                Ok(Ty::from("%String").into())
+                Ok(Ty::Any.into())
             }
             FunctionCall::Compile { args, .. } => check_compile(env, flow, args),
             FunctionCall::ZOrder {
@@ -838,9 +854,9 @@ impl CheckExprInner for cos::FunctionCall {
     }
 }
 
-// `Set $PIECE(x, ..) = v` (likewise `$EXTRACT`, `$LIST`, `$BIT`, ...) on an undefined `x` is fine:
-// it starts from the empty string, so the target is defined from here on rather than read; then
-// the call is checked as a read.
+// `Set $PIECE(x, ..) = v` (likewise `$EXTRACT`, `$LIST`, `$BIT`, ...) changes part of `x`. IRIS
+// evaluates the other arguments first (measured), then reads a defined `x` or takes an undefined
+// one as empty: the target is defined from here on, its value no longer known and counted as read.
 fn check_set_fun<'a, C>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
@@ -851,13 +867,15 @@ fn check_set_fun<'a, C>(
 ) -> Result<(), QuasiTypeError> {
     if let Some(variable) = base
         && let Left(local) = variable.as_local(env, flow)?
-        && flow
-            .handle_get(local.clone())?
-            .to_maybe_ty(env)
-            .maybe_defined()
-            .is_none()
     {
-        flow.handle_set(local, Ty::from("%String").into(), range)?;
+        check(env, flow, c)?;
+        let ty = flow.handle_get(local.clone())?.to_maybe_ty(env);
+        if !ty.maybe_undefined() {
+            flow.handle_ref(local.clone())?;
+        }
+        let ty = ty.maybe_defined().cloned().unwrap_or(Ty::from("%String"));
+        flow.handle_set(local.clone(), ty.into(), range)?;
+        return flow.read(&local.name);
     }
     check(env, flow, c).map(drop)
 }
@@ -873,6 +891,9 @@ fn check_set_expr_fun<'a, C>(
     // is; any other property is `<OBJECT DISPATCH>` when it runs.
     if let Some(AtomicExpr::Member { member, args: None }) = base.as_atomic() {
         super::require_multidimensional(env, flow, member.deref())?;
+    }
+    if base.as_variable().is_none() {
+        let _ = base.to_ty(env, flow)?;
     }
     check_set_fun(env, flow, base.as_variable(), env.range(base), c, check)
 }
@@ -926,7 +947,9 @@ pub(super) fn check_settarget_fun<'a>(
     match fun {
         Piece(c) => check_set_expr_fun(env, flow, &c.string, c, check_piece_call)?,
         Extract(c) => check_set_expr_fun(env, flow, &c.string, c, check_extract_call)?,
-        List(c) => check_set_expr_fun(env, flow, &c.list, c, check_list_plain_call)?,
+        List(c) => check_set_expr_fun(env, flow, &c.list, c, |env, flow, c| {
+            check_read_args(env, flow, [arg(&c.position), arg(&c.end)], "%String")
+        })?,
         ListGet(c) => check_set_var_list(env, flow, &c.first, &c.rest)?,
         Bit(c) => check_set_fun(
             env,
@@ -1070,12 +1093,7 @@ fn check_piece_call<'a>(
     flow: &mut Flow<'a>,
     c: &PieceCall,
 ) -> Result<PowerTy, QuasiTypeError> {
-    check_read_args(
-        env,
-        flow,
-        [Some(c.string.deref()), Some(c.delimiter.deref().deref())],
-        "%String",
-    )?;
+    check_read_args(env, flow, [Some(c.delimiter.deref().deref())], "%String")?;
     check_read_args(env, flow, [arg(&c.from), opt_arg(&c.to)], "%String")
 }
 
@@ -1121,7 +1139,6 @@ fn check_extract_call<'a>(
     flow: &mut Flow<'a>,
     c: &ExtractCall,
 ) -> Result<PowerTy, QuasiTypeError> {
-    let _ = c.string.deref().to_ty(env, flow)?;
     check_read_args(env, flow, [arg(&c.from), opt_arg(&c.to)], "%String")
 }
 
@@ -1130,7 +1147,6 @@ fn check_wextract_call<'a>(
     flow: &mut Flow<'a>,
     c: &WExtractCall,
 ) -> Result<PowerTy, QuasiTypeError> {
-    let _ = c.string.deref().to_ty(env, flow)?;
     check_read_args(env, flow, [arg(&c.from), opt_arg(&c.to)], "%String")
 }
 
@@ -1404,10 +1420,10 @@ impl CheckCommandInner for Option<Expr> {
     }
 }
 
-pub(super) fn check_args_any<'a, 'b>(
+pub(super) fn check_args_any<'a, 'b, E: 'b>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-    args: impl Iterator<Item = &'b Ranged<Option<cos::MthArg>>>,
+    args: impl Iterator<Item = &'b Ranged<Option<cos::MthArg<E>>>>,
 ) -> Result<Ty, TypeError> {
     for arg in args {
         match arg.deref() {
@@ -1566,7 +1582,9 @@ fn check_branches<'a, 'e>(
                 ty.into_inner()
             }
             Taken::Equal(target, this) => {
-                let this = this.to_power_ty(env, flow)?;
+                let ty = this.to_ranged_power_ty(env, flow)?;
+                ranged_quasi_ty_to_ty(env, flow, &ty, Some(&|| this.print()))?;
+                let this = ty.into_inner();
                 values.get_or_insert_with(|| values_of(env, target));
                 covered.extend(consts(&this).into_iter().flatten().cloned());
                 related(target, TermOp::Eq, &this).unwrap_or_else(|| PowerTy::from("%Boolean"))
@@ -1666,11 +1684,20 @@ fn check_get<'a>(
                 }
                 .into())
             }
-            Right(_) => Ok(PowerTy::from("%DataType")),
+            Right(ty) => match &target.base {
+                AllowMacro::Plain(VariableBase::Public(_) | VariableBase::RowInstance(_)) => Ok(ty),
+                AllowMacro::Plain(VariableBase::Instance(_)) if target.subs.is_some() => Ok(ty),
+                _ => stored_or(env, "%DataType", default),
+            },
         },
         // `Member`/`Indirection`/`Sub` are never flow-tracked locals -- read the plain type.
         target => target.to_power_ty(env, flow),
     }
+}
+
+fn stored_or(env: &CodeEnv<'_>, ty: &str, default: Ty) -> Result<PowerTy, QuasiTypeError> {
+    let datatype = matches!(default, Ty::OREF(cls) if env.is_datatype(cls.name()).unwrap_or(true));
+    Ok(if datatype { ty.into() } else { Ty::Any.into() })
 }
 
 pub(super) fn check_number(number: &Number) -> Result<PowerTy, QuasiTypeError> {

@@ -11,6 +11,7 @@ use crate::bindings::Location;
 use crate::bindings::RefMode;
 use crate::check::env::*;
 use crate::check::errors::*;
+use crate::check::sql::Hosts;
 use crate::check::types::*;
 use crate::check::{CheckCommand, unimplemented};
 use crate::details::WithRange;
@@ -56,7 +57,7 @@ struct Shared<'a> {
     // Whether a name this flow has not seen may already hold a value: a free label's publics, or
     // a nested label's privates, set by the block before the label was reached. False for a
     // procedure's own body, which starts with its parameters and public list alone, and for a
-    // trap handler, which starts from the body's state.
+    // trap handler that is its procedure block's only label, which starts from the body's state.
     may_exist: bool,
     // `None` is for subroutines and procedures only. It means that the output expectation
     // is unclear until the first return/quit command. Shared (the `Rc`) with the labels that
@@ -75,8 +76,8 @@ struct Shared<'a> {
     creates: RefCell<HashSet<String>>,
     // Every variable written, for a nested label whose block reads them after a `Do` of it.
     writes: RefCell<HashSet<String>>,
-    // The `INTO` list each embedded SQL cursor was declared with, assigned at its `FETCH`.
-    cursors: RefCell<HashMap<String, Vec<String>>>,
+    // The inputs each embedded SQL cursor's `OPEN` reads and the `INTO` list its `FETCH` assigns.
+    cursors: RefCell<HashMap<String, Hosts>>,
     // Set once an `if` branch's checking failed partway (see `check_branch`): the deferred "never
     // read"/"never assigned" reports can't be trusted after that.
     incomplete: Cell<bool>,
@@ -305,7 +306,9 @@ impl<'a> Flow<'a> {
 
     // `label` returns for this flow, so its returns are held to this flow's.
     pub(crate) fn share_output(&self, label: &OnceCell<OutputCell>) {
-        let _ = label.set(self.shared.output.clone());
+        if self.is_live() {
+            let _ = label.set(self.shared.output.clone());
+        }
     }
 
     // Falling off the end of a body is a tail call of the label that follows it: that label
@@ -370,7 +373,7 @@ impl<'a> Flow<'a> {
         output_keyword: bool,
     ) -> Result<Effects, TypeError> {
         let procedure_block = env.in_procedure_block();
-        let may_exist = public_list.is_none() && join.is_none();
+        let may_exist = public_list.is_none() && (join.is_none() || !env.only_label());
         let mut bindings = HashMap::new();
         let mut reading_list = HashMap::new();
         let mut ref_params = Vec::new();
@@ -575,19 +578,22 @@ impl<'a> Flow<'a> {
     ) -> Result<(), QuasiTypeError> {
         self.primed(env, &handler)?;
         // Run the body a second time, starting with union of all continue and the before
-        let continues = self.loop_context.take().unwrap().continues;
-        self.merge_states(continues.into_iter().map(|b| WithRange::new(b, range)))?;
+        self.merge_continues(range)?;
         self.merge_bindings(before.bindings.clone())
             .with_range(|| range)?;
         self.loop_context = Some(LoopContext::new(range));
         handler(self)?;
         // A `Continue` heads back to the loop head just like falling off the end of the body.
-        let continues = std::mem::take(&mut self.loop_context.as_mut().unwrap().continues);
-        self.merge_states(continues.into_iter().map(|b| WithRange::new(b, range)))?;
+        self.merge_continues(range)?;
         if infinite {
             self.bindings = None;
         }
         Ok(())
+    }
+
+    pub(crate) fn merge_continues(&mut self, range: bindings::Range) -> Result<(), TypeError> {
+        let continues = std::mem::take(&mut self.loop_context.as_mut().unwrap().continues);
+        self.merge_states(continues.into_iter().map(|b| WithRange::new(b, range)))
     }
 
     // A `Try`/`Catch` block: an argumentless `Quit` leaves it (to just after the `Catch`), an
@@ -892,12 +898,12 @@ impl<'a> Flow<'a> {
 
     // The binding of a name this flow has not seen: private in a procedure block, public outside
     // one; holding a value it may already have (see `Shared::may_exist`), unless a bare `New` has
-    // made this frame the home of every name from here on.
+    // made this frame the home of every public name from here on.
     fn undeclared(&self) -> Binding {
         let private = self.shared.env.in_procedure_block();
         Binding::undeclared(
             private,
-            self.shared.may_exist && !self.new_all,
+            self.shared.may_exist && (private || !self.new_all),
             private || self.new_all,
         )
     }
@@ -1056,6 +1062,11 @@ impl<'a> Flow<'a> {
                 .as_ref()
                 .map_or(&Ty::Any, |declared| &declared.it);
             env.check_value(&ty, declared, range, Some(name.clone()))?;
+            if let PowerTy::Plain(MaybeTy::Plain(value) | MaybeTy::Maybe(value)) = &mut ty
+                && (*value == Ty::Any || !env.can_assign_to(value, declared))
+            {
+                *value = declared.clone();
+            }
             binding.assigned = ty;
             binding.assigned_at = HashSet::from([range]);
             binding.incoming = false;
@@ -1266,17 +1277,14 @@ impl<'a> Flow<'a> {
         })
     }
 
-    pub(crate) fn declare_cursor(&self, cursor: String, into: Vec<String>) {
-        self.shared.cursors.borrow_mut().insert(cursor, into);
+    pub(crate) fn declare_cursor(&self, cursor: String, hosts: Hosts) {
+        self.shared.cursors.borrow_mut().insert(cursor, hosts);
     }
 
-    pub(crate) fn cursor_into(&self, cursor: &str) -> Vec<String> {
-        self.shared
-            .cursors
-            .borrow()
-            .get(cursor)
-            .cloned()
-            .unwrap_or_default()
+    pub(crate) fn cursor(&self, cursor: Option<String>) -> Hosts {
+        let cursors = self.shared.cursors.borrow();
+        let declared = cursor.and_then(|cursor| cursors.get(&cursor).cloned());
+        declared.unwrap_or_default()
     }
 
     pub(crate) fn subscriptable(&mut self, name: &str) -> Result<bool, QuasiTypeError> {

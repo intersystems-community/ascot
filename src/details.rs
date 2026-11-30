@@ -908,7 +908,7 @@ fn process_member(
                     IdKey(flag) => details.id_key = flag.is_set(),
                     PrimaryKey(flag) => details.primary_key = flag.is_set(),
                     ShardKey(flag) => details.shard_key = flag.is_set(),
-                    SqlName(v) => details.sql_name = Some(v.value.print()),
+                    SqlName(v) => details.sql_name = Some(sql_name(&v.value)),
                     Type(v) => details.type_ = index_type(&v.value),
                     Unique(flag) => details.unique = flag.is_set(),
                 }
@@ -1117,8 +1117,8 @@ fn method_kind(
 }
 
 // A SQL name as a keyword value: bare, or in quotes.
-fn sql_name(value: &cos::KeywordValue) -> String {
-    value.print().trim_matches('"').to_string()
+fn sql_name(value: &cos::KeywordSqlName) -> String {
+    crate::check::types::unquoted(&value.print())
 }
 
 fn sql_field_name(

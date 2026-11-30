@@ -425,7 +425,8 @@ type_error_kinds! {
     /// another class. IRIS accepts the declared class or a subclass of it, and refuses any other
     /// class or a dropped return type (`ERROR #5478`). An object class's subclass is reported too:
     /// a caller that knows only the superclass may pass the declared class, and the override then
-    /// fails when it runs. Use the classes the superclass declares.
+    /// fails when it runs. An `Output` formal argument may name a subclass, since the method only
+    /// produces its value. Use the classes the superclass declares.
     ///
     /// ```objectscript rejected
     /// Class Demo.OverrideRefused Extends %Persistent
@@ -1479,7 +1480,8 @@ type_error_kinds! {
     /// An embedded SQL statement reads an input host variable, written `:name`, that nothing
     /// assigns beforehand. IRIS compiles the code and runs the statement with NULL for the
     /// variable. A `WHERE Name = :name` then matches no row (`SQLCODE 100`), and a `VALUES (:name)`
-    /// stores NULL. Assign the variable first, or write `NULL` where NULL is meant.
+    /// stores NULL. Assign the variable first, or write `NULL` where NULL is meant. A cursor reads
+    /// its input host variables at its `OPEN`, not at its `DECLARE`, so the `OPEN` is reported.
     ///
     /// ```objectscript compiles
     /// Class Demo.UndefinedHostVariable
@@ -1704,7 +1706,8 @@ type_error_kinds! {
     /// is given a value typed as the abstract class. An abstract class has no instances of its own,
     /// so the value is an instance of some subclass, which may be the declared one. IRIS compiles
     /// and runs the code, which fails only when the value is another subclass's instance, here on
-    /// reading `Radius` with `<PROPERTY DOES NOT EXIST>`. Check the value with `%IsA` first.
+    /// reading `Radius` with `<PROPERTY DOES NOT EXIST>`. After the assignment, the variable is
+    /// taken for its declared class. Check the value with `%IsA` first.
     ///
     /// ```objectscript
     /// Class Demo.DowncastFromAbstract Extends %RegisteredObject [ Abstract ]
@@ -2781,7 +2784,9 @@ type_error_kinds! {
     /// happens when it is assigned under a condition or killed on one branch. A `$Data`, `$Order`
     /// or `$ListNext` call that found nothing to fetch also leaves its value argument undefined.
     /// IRIS compiles the code and raises `<UNDEFINED>` when a branch without the value runs. Assign
-    /// the variable on every branch, or read it through `$Get`.
+    /// the variable on every branch, or read it through `$Get`. The value of a call to a method
+    /// that declares no return type is reported too: the call gets what the method returns, and
+    /// IRIS raises `<COMMAND>` when it returns nothing. Declare the return type with `As`.
     ///
     /// ```objectscript raises=<UNDEFINED> do ##class(Demo.MaybeUndefined).Label(1)
     /// Class Demo.MaybeUndefined
@@ -2906,9 +2911,9 @@ type_error_kinds! {
     MacroFromMethodBody { name: String, method: String },
     /// `$$$Name` names a macro with no `#define` in the file or in a file it `#include`s. A class
     /// also sees the macros of the include files it or a superclass `Include`s, and of the system
-    /// include files every class gets. IRIS refuses to compile the line
-    /// (`MPP5610: Referenced macro not defined`). Fix the name, or bring in the file that defines
-    /// it with `#include` in a routine or `Include` in a class.
+    /// include files every class gets; a routine sees those once it `#include`s `%occInclude`.
+    /// IRIS refuses to compile the line (`MPP5610: Referenced macro not defined`). Fix the name,
+    /// or bring in the file that defines it with `#include` in a routine or `Include` in a class.
     ///
     /// ```objectscript
     /// Class Demo.UndefinedMacro

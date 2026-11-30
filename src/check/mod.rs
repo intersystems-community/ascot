@@ -213,8 +213,10 @@ impl Shifter<'_> {
     }
 }
 
-// Ranges relocated as `relocate_diagnostics` does; one the map doesn't know, another member's
-// declaration sharing this document's uri, is left as is.
+// A method's own text goes by this uri while it is checked. A location under it is relocated as
+// `relocate_diagnostics` does; one under the document's, a member's declaration, is not.
+const METHOD_LOCAL: &str = "";
+
 fn relocate_local(
     range: &mut bindings::Range,
     related_information: &mut Vec<DiagnosticRelatedInformation>,
@@ -238,7 +240,8 @@ fn relocate_local(
     let (fidelity, info) = expand(range).unzip();
     let mut relocated: Vec<_> = info.flatten().into_iter().collect();
     for mut info in std::mem::take(related_information) {
-        let hop = if info.location.uri == uri {
+        let hop = if info.location.uri == METHOD_LOCAL {
+            info.location.uri = uri.to_string();
             expand(&mut info.location.range).and_then(|(_, hop)| hop)
         } else {
             None
@@ -321,9 +324,10 @@ impl MethodDetails {
             }
         };
         *cls.body_macros.borrow_mut() = body_macros;
+        env.base.touch_includes(source_map.include_names.clone());
         let expanded_olc = OLC::new(&expanded);
         let method_env =
-            DocumentEnv::new(env.base, &expanded_olc, env.uri()).with_source_map(&source_map);
+            DocumentEnv::new(env.base, &expanded_olc, METHOD_LOCAL).with_source_map(&source_map);
         let header_len = self.header_text.len();
         let shifter = Shifter {
             body_olc: OLC::new(&format!("{}{}", self.header_text, self.body.it)),
@@ -472,11 +476,17 @@ impl MethodDetails {
             }
             env.base.add_soft_diagnostic(diagnostic);
         }
-        for (source, target) in relocate_method_ranged(
+        for (source, mut target) in relocate_method_ranged(
             env.base.references_since(references_mark),
             &source_map,
             &shifter,
         ) {
+            if target.uri == METHOD_LOCAL {
+                let Some(range) = source_map.map_in_source(target.range) else {
+                    continue;
+                };
+                target = Location::new(env.uri().to_string(), shifter.range(range));
+            }
             env.base.reference(source, target);
         }
         env.inlay_hints.borrow_mut().extend(relocate_method_hints(
@@ -588,7 +598,7 @@ fn declare_dims<'a>(
 ) -> Result<(), QuasiTypeError> {
     for cos::DimDeclaration { name, as_type } in bare.declarations.items.iter() {
         let declared = match as_type.as_deref() {
-            Some(cos::DimType::Simple(ty)) => Ty::from(ty.print()),
+            Some(cos::DimType::Simple(ty)) => Ty::from(env.qualify_class_name(&ty.print())),
             Some(ty) => return Err(unimplemented(format!("Fancy #Dim type `{}`", ty.print()))),
             None => Ty::Any,
         };
@@ -1012,7 +1022,7 @@ fn never_returns(ty: &Ty, member: &str) -> bool {
 // (e.g. `$$$ISERR`/`If`), so silently dropping it here is usually a real mistake.
 // An override is reached through the superclass's signature, so it keeps it: no formal argument
 // dropped or required past the superclass's, each in the mode declared (A1841, a warning, IRIS
-// compiling it), each of the class declared,
+// compiling it), each of the class declared, or of a subclass where it is `Output`,
 // judged as an assignment is so the datatypes are interchangeable, and a return class the caller
 // can use as the declared one (A3604, an error: IRIS refuses all but the narrowed argument, which
 // fails when run). `args` and `out` carry the types qualified, `method` the ranges.
@@ -1089,6 +1099,8 @@ fn check_override(
                         };
                         refuse(difference, ranged.range);
                     }
+                    Some(true)
+                        if arg.it.mode == Some(RefMode::Output) && serves(&has, &declares) => {}
                     Some(true) if !(serves(&declares, &has) && serves(&has, &declares)) => {
                         let difference = OverrideDifference::Narrower {
                             arg: arg_name,
@@ -1167,11 +1179,11 @@ fn check_do_case<'a>(
     case: &cos::DoCase,
 ) -> Result<(), QuasiTypeError> {
     report_style(env, [case.kw.spelled()], &[]);
-    let _ = case.target.wrapped.to_power_ty(env, flow)?;
+    let _ = case.target.wrapped.to_ty(env, flow)?;
     for arm in &case.arms {
         let arm = arm.prefixed.wrapped.deref();
         if let Some(value) = &arm.case {
-            let _ = value.to_power_ty(env, flow)?;
+            let _ = value.to_ty(env, flow)?;
         }
         arm.entry_ref.check(env, flow)?;
     }
@@ -1208,10 +1220,10 @@ fn check_goto_case<'a>(
     for (i, arg) in cases.items(env).enumerate() {
         match arg.deref() {
             Some(cos::FunArg::Normal { expr: selector, .. }) if i == 0 => {
-                let _ = selector.to_power_ty(env, flow)?;
+                let _ = arg.as_ref().map(|_| selector).to_ty(env, flow)?;
             }
             Some(cos::FunArg::ColonNormal(cos::ExpColExp { e1, e2, .. })) if i > 0 => {
-                let _ = e1.to_power_ty(env, flow)?;
+                let _ = e1.to_ty(env, flow)?;
                 goto(flow, e2)?;
             }
             Some(cos::FunArg::ColonDefault(default)) if i > 0 => goto(flow, default)?,
@@ -1700,14 +1712,15 @@ impl CheckCommandInner for cos::Command {
                 check_pc(pc, env, flow, |flow| {
                     for arg in args.items(env) {
                         arg.device.to_ty(env, flow)?;
-                        if let Some(cos::CloseParameters::Many(parameters)) =
-                            arg.parameters.as_deref()
-                        {
-                            for parameter in parameters.items.iter() {
-                                for val in parameter.val.iter().flat_map(|v| v.items.iter()) {
-                                    val.to_ty(env, flow)?;
-                                }
-                            }
+                        let vals: Vec<&Expr> = match arg.parameters.as_deref() {
+                            None => vec![],
+                            Some(cos::CloseParameters::Many(list)) => (list.items.iter())
+                                .flat_map(|p| p.val.iter().flat_map(|v| v.items.iter()))
+                                .collect(),
+                            Some(cos::CloseParameters::One(one)) => one.val.iter().collect(),
+                        };
+                        for val in vals {
+                            val.to_ty(env, flow)?;
                         }
                     }
                     Ok(())
@@ -1766,8 +1779,7 @@ impl CheckCommandInner for cos::Command {
                     Ok(())
                 })
             }
-            cos::Command::Hang(cos::HangCommand { pc, e, .. })
-            | cos::Command::ZNspace(cos::ZNspaceCommand { pc, e, .. }) => {
+            cos::Command::ZNspace(cos::ZNspaceCommand { pc, e, .. }) => {
                 check_pc(pc, env, flow, |flow| e.inner_check(env, flow))
             }
             cos::Command::Job(cos::JobCommand { pc, args, .. }) => {
@@ -1864,6 +1876,7 @@ impl CheckCommandInner for cos::Command {
                                                 expr.to_ty(env, flow)?;
                                             }
                                             cos::MthArg::ByRef { target, .. } => {
+                                                check_dottable(env, target, flow.range());
                                                 if let Some(variable) = target.as_variable()
                                                     && let Left(local) =
                                                         variable.as_local(env, flow)?
@@ -1928,11 +1941,12 @@ impl CheckCommandInner for cos::Command {
             // `H` alone halts; with an argument it hangs.
             cos::Command::H(cos::HCommand { pc, e, .. }) => {
                 check_pc(pc, env, flow, |flow| match e {
-                    Some(e) => e.inner_check(env, flow),
+                    Some(e) => e.items(env).try_for_each(|e| e.inner_check(env, flow)),
                     None => Ok(flow.handle_void()?),
                 })
             }
-            cos::Command::ZZDump(cos::ZZDumpCommand { pc, exp, .. }) => {
+            cos::Command::Hang(cos::HangCommand { pc, e: exp, .. })
+            | cos::Command::ZZDump(cos::ZZDumpCommand { pc, exp, .. }) => {
                 check_each(pc, env, flow, exp.items(env))
             }
             cos::Command::MVP(cos::MVPCommand { pc, args, .. })
@@ -2098,12 +2112,20 @@ fn check_while<'a>(
     // The condition is re-evaluated every iteration, so it's part of each loop pass: the first
     // (throwaway) pass primes whatever it writes (e.g. a `$LISTNEXT` by-ref pointer), and the
     // second re-applies its refinement to the state the body left behind. The loop is left where
-    // the last pass found it false.
+    // the pass after the last would find it false: quietly, not `primed`, so `while 1` has no exit.
     let if_false = std::cell::RefCell::new(None);
-    flow.with_loop(range, false, false, env, |flow| {
-        let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
-        if_false.replace(Some(exit));
-        block.check(env, flow)
+    let condition = |flow: &mut Flow<'a>| check_and(&cnds.first, &cnds.remaining, env, flow, false);
+    flow.with_loop(range, false, true, env, |flow| {
+        let mut next = flow.split();
+        condition(flow)?;
+        block.check(env, flow)?;
+        flow.merge_continues(range)?;
+        next.merge(flow.split()).with_range(|| range)?;
+        let mark = env.soft_diagnostics_mark();
+        let exit = env.with_hints_suppressed(|| condition(&mut next));
+        env.soft_diagnostics_since(mark);
+        if_false.replace(Some(exit?));
+        Ok(())
     })?;
     match if_false.into_inner() {
         Some(if_false) => flow.merge_loop_exit(if_false),
@@ -2118,13 +2140,18 @@ fn check_do_while<'a>(
     block: &impl CheckCommand,
     cnds: &WhileConditions,
 ) -> Result<(), QuasiTypeError> {
-    flow.with_loop(range, false, false, env, |flow| block.check(env, flow))?;
-    // See `check_while`: prime with a throwaway evaluation before the real one below.
-    flow.primed(env, |flow| {
-        check_and(&cnds.first, &cnds.remaining, env, flow, false)
+    let if_false = std::cell::RefCell::new(None);
+    flow.with_loop(range, false, true, env, |flow| {
+        block.check(env, flow)?;
+        flow.merge_continues(range)?;
+        let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
+        if_false.replace(Some(exit));
+        Ok(())
     })?;
-    let if_false = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
-    flow.merge(if_false)
+    match if_false.into_inner() {
+        Some(if_false) => flow.merge_loop_exit(if_false),
+        None => Ok(()),
+    }
 }
 
 fn check_for<'a>(
@@ -2234,7 +2261,8 @@ fn check_and<'a, T: Grammar>(
     let commas: Vec<CommaAt> = remaining.iter().map(|cnd| (&cnd.comma).into()).collect();
     report_style(env, std::iter::empty(), &commas);
     let mut if_false = split_on_conjunction(first, env, if_true, report_always)?;
-    for cnd in remaining.iter() {
+    let mut remaining = remaining.iter();
+    while let Some(cnd) = remaining.next().filter(|_| if_true.is_live()) {
         let flow =
             split_on_conjunction(cnd.as_ref().map(Deref::deref), env, if_true, report_always)?;
         if_false.merge(flow).with_range(|| env.range(cnd))?;
@@ -2280,7 +2308,8 @@ fn split_on_conjunction<'a, X: Grammar, Y: Grammar>(
     };
     let ty = expr.base.to_ranged_power_ty(env, if_true)?;
     let mut if_false = split(ty, &|| expr.base.print(), env, if_true, report_always)?;
-    for rhs in conjuncts {
+    let mut conjuncts = conjuncts.into_iter();
+    while let Some(rhs) = conjuncts.next().filter(|_| if_true.is_live()) {
         let ty = rhs.to_ranged_power_ty(env, if_true)?;
         let flow = split(ty, &|| rhs.print(), env, if_true, report_always)?;
         if_false.merge(flow).with_range(|| env.range(rhs))?;
@@ -2299,8 +2328,18 @@ fn check_pc<'a>(
         let pc_ty = Ranged::new(pc.start, pc_ty, pc.end);
         let text = || pc.as_ref().map(Deref::deref).print();
         ranged_quasi_ty_to_ty(env, flow, &pc_ty, Some(&text)).map_err(QuasiTypeError::WithRange)?;
-        let old_flow = flow.split_on(pc_ty.into_inner(), true);
-        and_then(flow)?;
+        let range = env.range(&pc_ty);
+        let old_flow = flow.with_range(range, |flow| flow.split_on(pc_ty.into_inner(), true));
+        let skipped = old_flow.is_live() && !flow.is_live();
+        if !skipped {
+            and_then(flow)?;
+        } else if let Err(err) = and_then(flow).with_range(|| flow.range()) {
+            // A1203 would claim every path has quit; IRIS runs what follows a skipped command.
+            if !matches!(err.kind, TypeErrorKind::Unreachable) {
+                env.soft_diagnostic(err);
+            }
+            flow.mark_incomplete();
+        }
         flow.merge(old_flow)
     } else {
         and_then(flow)
@@ -2443,14 +2482,19 @@ fn check_embedded_expressions(flow: &mut Flow<'_>, text: &str) -> Result<(), Qua
 
 // Host variables. IRIS takes an `INTO` list at the top level only (a subquery's or a UNION
 // branch's is an error), so what a statement assigns is its own `INTO` list, a `CALL`'s `:x =`
-// output and, at a `FETCH`, the list its cursor was declared with; a `DECLARE` assigns nothing
-// yet. Every other `:name` is read, inputs before outputs; every statement sets `SQLCODE`.
+// output and, at a `FETCH`, the list its cursor was declared with. Every other `:name` is read,
+// inputs before outputs; every statement sets `SQLCODE`. A `DECLARE` runs nothing: its cursor's
+// `OPEN` reads its inputs and each `FETCH` what its `INTO` list reads (measured on 2026.2).
 fn check_embedded_sql<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
     statement: &tygr_objectscript::sql::SQL,
 ) -> Result<(), QuasiTypeError> {
-    let hosts = sql::resolve::check(env, flow, statement);
+    let mut hosts = sql::resolve::check(env, flow, statement);
+    if let Some(cursor) = hosts.declares.take() {
+        flow.declare_cursor(cursor, hosts);
+        return Ok(());
+    }
     let subs = |subscripted| if subscripted { vec![Ty::Any] } else { vec![] };
     let local = |(name, subscripted): (String, bool)| Local {
         name,
@@ -2458,7 +2502,10 @@ fn check_embedded_sql<'a>(
     };
     // A `%` name is public and untracked.
     let tracked = |(name, _): &(String, bool)| !flow::is_percent_variable(name);
-    for (name, subscripted) in hosts.reads.into_iter().filter(tracked) {
+    let opened = flow.cursor(hosts.opens).reads;
+    let fetched = flow.cursor(hosts.fetches);
+    let reads = [hosts.reads, opened, hosts.into_reads, fetched.into_reads].concat();
+    for (name, subscripted) in reads.into_iter().filter(tracked) {
         let ty = flow.handle_ref(local((name.clone(), subscripted)))?;
         // IRIS reads an undefined input host variable as NULL (documented), so no <UNDEFINED>.
         if ty.to_maybe_ty(env).maybe_defined().is_none() {
@@ -2467,17 +2514,9 @@ fn check_embedded_sql<'a>(
             flow.value(&ty, || name)?;
         }
     }
-    let writes = hosts.writes.into_iter().filter(tracked);
-    if let Some(cursor) = hosts.declares {
-        flow.declare_cursor(cursor, writes.map(|(name, _)| name).collect());
-    } else {
-        let declared = hosts
-            .fetches
-            .map(|cursor| flow.cursor_into(&cursor))
-            .unwrap_or_default();
-        for write in writes.chain(declared.into_iter().map(|n| (n, false))) {
-            flow.handle_set(local(write), Ty::Any.into(), flow.range())?;
-        }
+    let writes = [hosts.writes, fetched.writes].concat();
+    for write in writes.into_iter().filter(tracked) {
+        flow.handle_set(local(write), Ty::Any.into(), flow.range())?;
     }
     flow.invalidate(
         Local::bare("SQLCODE".to_string()),
@@ -2960,6 +2999,11 @@ impl CheckExprInner for Expr {
         flow: &mut Flow<'a>,
     ) -> Result<PowerTy, QuasiTypeError> {
         self.deref().to_power_ty(env, flow)
+    }
+
+    fn to_ty<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<Ty, QuasiTypeError> {
+        let end = self.ops.last().map_or(self.base.end, |op| op.end);
+        Ok(Ranged::new(self.base.start, self.deref(), end).to_ty(env, flow)?)
     }
 }
 
@@ -3476,8 +3520,9 @@ fn check_member<'a>(
     }
 }
 
+// `None`: no return type is declared, and IRIS hands back the `Quit`'s value or raises <COMMAND>.
 fn defined(ty: Option<Ty>) -> Result<PowerTy, QuasiTypeError> {
-    ty.map(PowerTy::from).ok_or_else(QuasiTypeError::undefined)
+    Ok(ty.map_or(MaybeTy::Maybe(Ty::Any).into(), PowerTy::from))
 }
 
 // `..P` where IRIS wants a variable (`$GET`, `MERGE`, `SET $LISTBUILD(...) =`): a MultiDimensional
@@ -3874,8 +3919,8 @@ fn check_macro_arg_as_expr<'a>(
             reason: "expected an expression".into(),
         })
     })?;
-    let expr = expr.into_inner().into_inner();
-    expr.to_ty(&env.shifted(arg.start), flow).map(drop)
+    let expr = expr.into_inner();
+    Ok(expr.to_ty(&env.shifted(arg.start), flow).map(drop)?)
 }
 
 impl CheckExprInner for Variable {
@@ -4046,14 +4091,15 @@ fn check_label_call<'a>(
     let offset = offset.map(|offset| offset.to_ty(env, flow)).transpose()?;
     let routine = routine
         .map(|routine| plain_name(env, flow, &routine.name))
-        .transpose()?
-        .flatten();
+        .transpose()?;
+    // `label^@routine`: IRIS looks `label` up in the routine named when the line runs.
+    let label = label.filter(|_| routine != Some(None));
     call_label(
         env,
         flow,
         label,
         offset.is_some(),
-        routine,
+        routine.flatten(),
         args,
         range,
         extrinsic,

@@ -176,6 +176,7 @@ impl Server {
         }
         let path = url::Url::parse(uri)
             .ok()
+            .filter(|url| url.scheme() == "file")
             .and_then(|url| url.to_file_path().ok())
             .filter(|path| path.exists())
             .ok_or_else(|| {
@@ -196,6 +197,8 @@ impl Server {
                     affected.extend(workspace.close(stale));
                 }
             }
+        } else if opened.is_empty() && path.to_str().and_then(crate::DocKind::from_uri).is_some() {
+            return Err(format!("{uri}: can't be read as UTF-8 text"));
         }
         Ok(affected)
     }
@@ -267,6 +270,7 @@ impl Server {
                 None => self.open_from_disk(&workspace, &uri)?,
             });
         }
+        affected.retain(|uri| workspace.borrow().doc_cache.contains_key(uri));
         Ok(Json(InsertResult {
             affected: affected.into_iter().collect(),
         }))
@@ -281,9 +285,9 @@ impl Server {
         Parameters(UriRequest { workspace, uri }): Parameters<UriRequest>,
     ) -> Result<Json<InsertResult>, String> {
         let workspace = self.get_workspace(&workspace).await?;
-        Ok(Json(InsertResult {
-            affected: workspace.close(uri),
-        }))
+        let mut affected = workspace.close(uri);
+        affected.retain(|uri| workspace.borrow().doc_cache.contains_key(uri));
+        Ok(Json(InsertResult { affected }))
     }
 
     /// Run the real ObjectScript parser/type-checker on previously-inserted documents: syntax
@@ -299,10 +303,13 @@ impl Server {
         let files = uris
             .into_iter()
             .map(|uri| {
+                if !workspace.borrow().doc_cache.contains_key(&uri) {
+                    return Err(format!("no such document: {uri:?}"));
+                }
                 let diagnostics = workspace.diagnostics(uri.clone());
-                FileDiagnostics { uri, diagnostics }
+                Ok(FileDiagnostics { uri, diagnostics })
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         Ok(Json(DiagnosticsResult { files }))
     }
 
