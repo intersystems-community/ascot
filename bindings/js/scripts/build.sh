@@ -27,13 +27,9 @@ npx jco new "$CORE" -o "$COMPONENT"
 echo "transpiling to $GEN ..."
 rm -rf "$GEN"
 mkdir -p "$GEN"
-# --async-mode jspi is what lets the sync get-cls/get-inc/get-int-or-mac imports suspend on an async
-# host (JS Promise Integration) instead of needing a worker. Every query export but format is
-# listed as async: any of them may need a routine's macro expansion, which fetches `#include`s
-# through get-inc, and a suspend inside an export not listed here traps with
-# `cannot block a synchronous task before returning`, after which the instance takes no call.
-# open/close never reach an import (they only parse the header and cache), nor does format (it
-# reads the text as written, its macros unexpanded), so they stay sync.
+# jspi lets the sync imports suspend on an async host instead of needing a worker. Every export that
+# may reach one must be listed (format reads the text as written and never does), or jco 1.40 traps
+# with `cannot block a synchronous task before returning` and the instance takes no call after it.
 npx jco transpile "$COMPONENT" \
 	--name ascot \
 	--map "iris:ascot/imported=../dist/imports.js" \
