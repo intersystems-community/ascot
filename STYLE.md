@@ -4,6 +4,7 @@ A style is a JSON file passed with `--style <file>` to `analyze`, `format` and `
 
 ```json
 {
+  "version": "0.1.0",
   "command": { "form": "long", "case": "pascal", "allowPostconditionOnArgument": false },
   "commandDo": { "form": "short", "allowPostconditionOnArgument": true },
   "function": { "form": "long", "case": "pascal" },
@@ -22,6 +23,32 @@ A style is a JSON file passed with `--style <file>` to `analyze`, `format` and `
   "indent": { "unit": "    " }
 }
 ```
+
+## Version
+
+`version` says which version of the style format a style is written for:
+
+```json
+{ "version": "0.1.0", "command": { "form": "long" } }
+```
+
+Each ascot release is at one version, which the table below lists; that is the one to write. ascot refuses a style of a version it doesn't read, rather than guess what the keys mean:
+
+```
+this style is format "0.2.0"; this ascot reads "0.1.0"
+```
+
+A style without `version` is version `"0.0.0"`: the format as it was before versions were written down. ascot reads it by the same rules as `"0.1.0"`.
+
+ascot reads `"0.0.0"` and every version whose first two numbers are those of its own. An ascot at `0.1.0` reads `"0.1.0"`, `"0.1.4"` and `"0.1"`, and refuses `"0.2.0"`, `"0.0.1"` and `"1.0.0"`. From `1.0.0` on, only the first number has to match.
+
+The versions below `1.0.0` are drafts: the format becomes `1.0.0` when ascot does, and ascot 1.0.0 may stop reading them, `"0.0.0"` included.
+
+A style file with a key or value this ascot doesn't know is refused whatever its version. If that version is neither `"0.0.0"` nor ascot's own, as with `"0.1.4"`, the message names both versions: the key or value is probably new, and a newer ascot reads it.
+
+| Version | Since ascot | What it holds |
+|---|---|---|
+| `0.1.0` | 0.8.0 | The first documented version: every key on this page. |
 
 ## Keywords
 

@@ -327,6 +327,8 @@ interface common {
     // overrides it field by field for one; `function` and `function-<name>` do the same for
     // intrinsic functions, `variable` and `variable-<name>` for system variables.
     record style {
+        // The format version it is written for, one that STYLE.md lists; left out, it is `0.0.0`.
+        version: option<string>,
         // An `If`, `Else` or `For` that governs the rest of its line instead of a `{ }` block.
         allow-braceless-control-flow: option<bool>,
         // `Return` leaves a method or procedure; `Quit` is for loops and `Try` blocks.
@@ -719,8 +721,10 @@ interface exported {
         // uri, since all analysis built on the old sources is stale; a `declarations` entry that
         // doesn't read is the error, and the old sources stay.
         set-env: func(env: list<env>) -> result<list<string>, string>;
-        // Replaces the keyword style; returns every uri, since every check applied the old one.
-        set-style: func(style: option<style>) -> list<string>;
+        // Replaces the keyword style; returns every uri, since every check applied the old one. A
+        // style of a format version this ascot doesn't read, or with an `indent.unit` that isn't
+        // spaces or a tab, is the error, and the style in force stays.
+        set-style: func(style: option<style>) -> result<list<string>, string>;
         // Replaces how inlay hints are spelled; returns every uri, since every check keeps its
         // hints.
         set-inlay-hints: func(options: inlay-hint-options) -> list<string>;
