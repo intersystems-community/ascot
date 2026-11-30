@@ -679,6 +679,7 @@ impl WorkspaceStruct {
         let kind =
             DocKind::from_uri(uri).expect("a uri in doc_cache always has a recognized extension");
         let syntax_error = |err| vec![tygr_error_to_diagnostics(err, text, kind.syntax_scope())];
+        let mut failed_includes = None;
         let details = doc
             .details
             .get_or_insert_with(|| match kind {
@@ -687,7 +688,11 @@ impl WorkspaceStruct {
                     .map_err(syntax_error),
                 DocKind::Rtn => self
                     .expand_rtn(uri, text)
-                    .map(|rtn| DocDetails::Rtn(Arc::new(rtn), None)),
+                    .map(|rtn| DocDetails::Rtn(Arc::new(rtn), None))
+                    .map_err(|(diagnostics, includes)| {
+                        failed_includes = Some(includes);
+                        diagnostics
+                    }),
                 DocKind::Inc => cos::RoutineWithMacro::parse(text)
                     .map(|parsed| DocDetails::Inc(Arc::new(parsed)))
                     .map_err(syntax_error),
@@ -699,6 +704,11 @@ impl WorkspaceStruct {
         drop(entry); // `record_deps` reads this cell
         if fresh && let Ok(DocDetails::Rtn(rtn, _)) = &details {
             self.record_deps(uri, include_names(&rtn.map));
+        }
+        // A failed expansion is retried once an `#include` it met changes.
+        if let Some(includes) = failed_includes {
+            let includes = includes.into_iter().map(|name| (DocKind::Inc, name));
+            self.record_deps(uri, includes.collect());
         }
         details
     }
@@ -930,7 +940,8 @@ fn drop_derived(cell: &RefCell<DocCache>, expansion: bool) {
     let mut cache = cell.borrow_mut();
     let details = &mut cache.details;
     match details {
-        Some(Ok(DocDetails::Rtn(..))) if expansion => *details = None,
+        // A failed expansion goes too: what it lacked may be there now.
+        Some(Ok(DocDetails::Rtn(..)) | Err(_)) if expansion => *details = None,
         Some(Ok(DocDetails::Rtn(_, check) | DocDetails::Cls(_, check))) => *check = None,
         _ => {}
     }
@@ -1708,6 +1719,38 @@ mod tests {
         for uri in [&mac_uri, &cls_uri] {
             assert_clean(&workspace, uri);
         }
+    }
+
+    #[test]
+    fn a_failed_expansion_is_retried_when_an_include_it_met_changes() {
+        let workspace = Workspace::new();
+        let mac_uri = "Main.mac".to_string();
+        let inc_uri = "Shared.inc".to_string();
+        // Parses only once `$$$Open` expands to a command with its brace.
+        workspace.open(
+            mac_uri.clone(),
+            "ROUTINE Main\n#include Shared\n\t$$$Open\n\tWrite 1\n\t}\n\tQuit\n".to_string(),
+        );
+        let include = |body: &str| format!("ROUTINE Shared [Type=INC]\n#define Open {body}\n");
+        let clean = || workspace.diagnostics(mac_uri.clone()).is_empty();
+        assert!(!clean());
+        let (braced, bare) = ("If $Random(2) {", "If $Random(2)");
+        for (body, parses) in [(braced, true), (bare, false), (braced, true)] {
+            let affected = workspace.open(inc_uri.clone(), include(body));
+            assert!(affected.contains(&mac_uri), "{body}: {affected:?}");
+            assert_eq!(clean(), parses, "{body}");
+        }
+        assert!(workspace.close(inc_uri).contains(&mac_uri));
+        assert!(!clean());
+        // A new environment may hold the include.
+        let mut declarations = declared::Declarations::default();
+        let source = bindings::Source {
+            text: include(braced),
+            uri: None,
+        };
+        declarations.includes.insert("Shared".to_string(), source);
+        workspace.set_iris(Some(Box::new(declarations)));
+        assert!(clean());
     }
 
     #[test]
