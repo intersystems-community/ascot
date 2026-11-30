@@ -737,7 +737,7 @@ mod tests {
             vec![
                 notification(
                     "workspace/didChangeConfiguration",
-                    json!({"settings": {"style": {"version": "2.0"}}}),
+                    json!({"settings": {"style": {"version": "0.2.0"}}}),
                 ),
                 notification("textDocument/didOpen", json!({"textDocument": document})),
             ],
@@ -746,7 +746,7 @@ mod tests {
         assert_eq!(shown.len(), 1, "{shown:?}");
         assert_eq!(
             shown[0]["message"],
-            r#"style: this style is format "2.0"; this ascot reads "1.0""#
+            r#"style: this style is format "0.2.0"; this ascot reads "0.1.0""#
         );
         let published = sent_as(&sent, "textDocument/publishDiagnostics");
         assert_eq!(published[0]["diagnostics"][0]["code"], "S2839");

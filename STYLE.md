@@ -4,7 +4,7 @@ A style is a JSON file passed with `--style <file>` to `analyze`, `format` and `
 
 ```json
 {
-  "version": "1.0",
+  "version": "0.1.0",
   "command": { "form": "long", "case": "pascal", "allowPostconditionOnArgument": false },
   "commandDo": { "form": "short", "allowPostconditionOnArgument": true },
   "function": { "form": "long", "case": "pascal" },

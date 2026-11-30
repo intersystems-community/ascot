@@ -77,12 +77,14 @@ test("the diagnostics filter chooses what is reported", async () => {
   await assert.rejects(workspace.setDiagnostics(["off:Z1"]));
 });
 
-test("a style of another format version is refused", async () => {
+test("a style of another format version is refused and the style in force stays", async () => {
+  const refused = /this style is format "0\.2\.0"; this ascot reads "0\.1\.0"/;
   await assert.rejects(
-    createWorkspace("none", { version: "2.0", command: { form: "long" } }),
-    /this style is format "2\.0"; this ascot reads "1\.0"/,
+    createWorkspace("none", { version: "0.2.0", command: { form: "long" } }),
+    refused,
   );
-  const workspace = await createWorkspace("none", { version: "1.0", command: { form: "long" } });
+  const workspace = await createWorkspace("none", { version: "0.1.0", command: { form: "long" } });
+  await assert.rejects(workspace.setStyle({ version: "0.2.0" }), refused);
   await workspace.open("T.mac", "ROUTINE T\nTest() {\n w 1\n}\n");
   assert.deepEqual(
     (await workspace.diagnostics("T.mac")).map((d) => d.code),
