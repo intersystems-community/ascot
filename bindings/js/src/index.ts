@@ -71,17 +71,17 @@ async function queued<T>(call: () => T): Promise<Awaited<T>> {
 	}
 }
 
-// The workspaces that may hold a document without a current check. `IDLE_MS` after the last call
-// one such document is checked, then the next, `IDLE_MS` apart: a later request finds the work
-// done, and waits for one document at most.
+// The workspaces that may hold a document without a current check. `QUIET_MS` after the host's
+// last call their documents are checked one after another, a timer of 0 between two letting a
+// call in: a later request finds the work done, and waits for one document at most.
 const unchecked = new Set<RawWorkspace>();
-const IDLE_MS = 30;
+const QUIET_MS = 300;
 const BUSY = Symbol();
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-function arm() {
+function arm(ms: number) {
 	clearTimeout(timer);
-	timer = setTimeout(checkOne, IDLE_MS);
+	timer = setTimeout(checkOne, ms);
 	// A document left to check never keeps a Node process alive; a browser's timer is a number.
 	timer.unref?.();
 }
@@ -98,7 +98,7 @@ async function checkOne() {
 	} catch {
 		// Disposed, or the check failed: the workspace stays out.
 	}
-	if (unchecked.size) arm();
+	if (unchecked.size) arm(0);
 }
 
 function serialize(instance: RawWorkspace): Workspace {
@@ -114,7 +114,8 @@ function serialize(instance: RawWorkspace): Workspace {
 					// Left in, a disposed workspace would take a turn only to throw.
 					if (prop === Symbol.dispose) unchecked.delete(target);
 					else unchecked.add(target);
-					arm();
+					// `processDocs` is the host asking how far the checking is, or sharing in it.
+					arm(prop === "processDocs" ? 0 : QUIET_MS);
 				}
 			};
 		},
