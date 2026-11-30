@@ -674,8 +674,6 @@ impl<'a> Flow<'a> {
                 }
                 false_branch
             }
-            // A bare `$DATA`-style case value is truthy exactly when it isn't 0.
-            PowerTy::Case { target, .. } => self.split_on(PowerTy::bind(*target), report),
             // Never during priming: deadness here reflects pre-loop bindings a real iteration
             // can still widen (e.g. `Const("")` reassigned in the body), so killing a branch
             // now would wrongly cut the priming walk short.

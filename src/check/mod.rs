@@ -3250,12 +3250,6 @@ fn check_prefix(op: &PrefixOperator, ty: PowerTy, env: &CodeEnv) -> Result<Power
                 term: term.negate(),
             })
         }
-        PowerTy::Case { target, .. } if matches!(op, cos::PrefixOperator::Not(_)) => {
-            Ok(PowerTy::Term {
-                target,
-                term: Term::Target.negate(),
-            })
-        }
         ty => match op {
             // The operand is read, so an undefined one stays undefined for whoever values it.
             cos::PrefixOperator::Not(_) => Ok(match ty.to_maybe_ty(env) {
