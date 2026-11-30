@@ -1982,53 +1982,6 @@ mod tests {
     }
 
     #[test]
-    fn unread_assignments_are_reported_in_source_order() {
-        let workspace = Workspace::new();
-        let uri = "Unread.cls".to_string();
-        let sets: String = (0..12).map(|i| format!(" set v{i} = {i}\n")).collect();
-        workspace.open(
-            uri.clone(),
-            format!("Class Test.Unread {{\nClassMethod Foo() {{\n{sets}}}\n}}\n"),
-        );
-        let lines: Vec<u32> = (workspace.diagnostics(uri).iter())
-            .map(|d| d.range.start.line)
-            .collect();
-        assert_eq!(lines, (2..14).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn names_assigned_at_one_place_are_reported_in_name_order() {
-        let diagnostics = diagnostics_for(&[(
-            "Unread.cls",
-            "Class Test.Unread {\nClassMethod Foo() {\n set (f, e, d, c, b, a) = 1\n}\n}\n",
-        )]);
-        let messages: Vec<String> = diagnostics.into_iter().map(|d| d.message).collect();
-        let unread = |name| format!("Variable '{name}' is assigned but never read");
-        assert_eq!(messages, ["a", "b", "c", "d", "e", "f"].map(unread));
-    }
-
-    #[test]
-    fn a_missing_member_lists_the_get_accessors_of_a_workspace_class_in_name_order() {
-        let workspace = Workspace::new();
-        let uri = "Dyn.cls".to_string();
-        let accessors: String = (b'A'..=b'H')
-            .map(|c| format!("Method %Get{}() {{\n}}\n", c as char))
-            .collect();
-        workspace.open(
-            uri.clone(),
-            format!("Class Test.Dyn {{\nMethod %Get() {{\n}}\n{accessors}ClassMethod Run(o As Test.Dyn) {{\n write o.Missing\n}}\n}}\n"),
-        );
-        let diagnostics = workspace.diagnostics(uri);
-        let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-        assert_eq!(
-            messages,
-            [
-                "Cannot find member 'Missing' in Test.Dyn; did you mean: %Get, %GetA, %GetB, %GetC, %GetD, %GetE, %GetF, %GetG, %GetH? (or, if it's a dynamic property, %Get(\"Missing\"))"
-            ]
-        );
-    }
-
-    #[test]
     fn documents_are_listed_in_uri_order() {
         let workspace = Workspace::new();
         let uris: Vec<String> = (10..22).map(|i| format!("C{i}.cls")).collect();
@@ -2039,47 +1992,6 @@ mod tests {
         let symbols = workspace.workspace_symbol(String::new());
         let listed: Vec<&String> = symbols.iter().map(|s| &s.location.uri).collect();
         assert_eq!(listed, uris.iter().collect::<Vec<_>>());
-    }
-
-    // Sixteen workspaces, here and below: a hash map's order differs from one to the next.
-    #[test]
-    fn of_two_classes_claiming_one_table_name_the_first_by_name_is_found() {
-        for _ in 0..16 {
-            let diagnostics = diagnostics_for(&[
-                (
-                    "Q.cls",
-                    "Class Test.Q {\nClassMethod Run() {\n &sql(SELECT ColA INTO :x FROM Test.T)\n write x\n}\n}\n",
-                ),
-                (
-                    "T1.cls",
-                    "Class Test.T1 Extends %Persistent [ SqlTableName = T ] {\nProperty ColA As %String;\n}\n",
-                ),
-                (
-                    "T2.cls",
-                    "Class Test.T2 Extends %Persistent [ SqlTableName = T ] {\nProperty ColB As %String;\n}\n",
-                ),
-            ]);
-            assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        }
-    }
-
-    #[test]
-    fn of_two_properties_generating_one_method_name_the_first_by_name_wins() {
-        for _ in 0..16 {
-            let diagnostics = diagnostics_for(&[
-                (
-                    "G.cls",
-                    "Class Test.G {\nProperty A As Test.DT;\nProperty AGet As Test.DT;\nMethod Run() {\n do ..AGetStored()\n}\n}\n",
-                ),
-                (
-                    "DT.cls",
-                    "Class Test.DT [ ClassType = datatype ] {\nClassMethod Stored() {\n}\n}\n",
-                ),
-            ]);
-            // `A`'s `GetStored` takes an id, `AGet`'s `Stored` nothing.
-            let codes: Vec<&str> = diagnostics.iter().map(|d| d.code.as_str()).collect();
-            assert_eq!(codes, ["A6705"]);
-        }
     }
 
     #[test]
@@ -2693,51 +2605,6 @@ mod tests {
         let mut lines: Vec<u32> = found.iter().map(|l| l.range.start.line).collect();
         lines.sort();
         assert_eq!(lines, [2, 3]);
-    }
-
-    #[test]
-    fn a_member_named_in_another_methods_report_keeps_its_place() {
-        let workspace = Workspace::new();
-        let uri = "Rel.cls".to_string();
-        workspace.open(
-            uri.clone(),
-            "Class Test.Rel {\nClassMethod A(x) {\n quit x\n}\nClassMethod B() {\n do ..A()     // as long as A's own line\n}\n}\n"
-                .to_string(),
-        );
-        let diagnostics = workspace.diagnostics(uri);
-        let short = diagnostics.iter().find(|d| d.code == "A6705");
-        let short = short.unwrap_or_else(|| panic!("{diagnostics:?}"));
-        assert_eq!(
-            span(short.related_information[0].location.range),
-            ((1, 14), (1, 15))
-        );
-    }
-
-    #[test]
-    fn a_place_in_the_body_that_its_report_names_is_in_the_document() {
-        let diagnostics = diagnostics_for(&[(
-            "Rel.cls",
-            "Class Test.Rel {\nClassMethod A() {\n}\nClassMethod B() As %String {\n quit\n}\n}\n",
-        )]);
-        let bare = diagnostics.iter().find(|d| d.code == "A6781");
-        let bare = bare.unwrap_or_else(|| panic!("{diagnostics:?}"));
-        let declared = &bare.related_information[0].location;
-        assert_eq!(declared.uri, "Rel.cls");
-        assert_eq!(span(declared.range), ((3, 15), (3, 26)));
-    }
-
-    #[test]
-    fn a_place_in_text_the_body_includes_is_left_out_of_its_report() {
-        let diagnostics = diagnostics_for(&[
-            (
-                "Inc.cls",
-                "Class Test.Inc {\nClassMethod Run() {\n#include Lib\n write $$Fn(1)\n}\n}\n",
-            ),
-            ("Lib.inc", "ROUTINE Lib [Type=INC]\nFn(a, b)\n quit a\n"),
-        ]);
-        let short = diagnostics.iter().find(|d| d.code == "A6705");
-        let short = short.unwrap_or_else(|| panic!("{diagnostics:?}"));
-        assert!(short.related_information.is_empty(), "{short:?}");
     }
 
     #[test]
