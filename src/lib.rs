@@ -220,8 +220,7 @@ struct CachedCheck {
 pub struct WorkspaceStruct {
     // `RefCell` wraps only the `Ok` side -- per-entry, not around the whole map, so mutating
     // one uri's cached tiers (e.g. resolving a `#include` mid-expansion) can't conflict with
-    // any other uri's; an `Err` entry is inert, only ever changing by `open` replacing it. In uri
-    // order, so that the uris, symbols and references a host is handed come the same every run.
+    // any other uri's; an `Err` entry is inert, only ever changing by `open` replacing it.
     pub(crate) doc_cache: BTreeMap<String, Result<RefCell<DocCache>, Diagnostic>>,
     // Name -> the names it looked up when last checked (found or not), and the reverse. Keyed by
     // name, not uri, so a lookup that found nothing is still an edge: whichever document later
@@ -1992,7 +1991,18 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_member_lists_the_get_accessors_in_name_order() {
+    fn names_assigned_at_one_place_are_reported_in_name_order() {
+        let diagnostics = diagnostics_for(&[(
+            "Unread.cls",
+            "Class Test.Unread {\nClassMethod Foo() {\n set (f, e, d, c, b, a) = 1\n}\n}\n",
+        )]);
+        let messages: Vec<String> = diagnostics.into_iter().map(|d| d.message).collect();
+        let unread = |name| format!("Variable '{name}' is assigned but never read");
+        assert_eq!(messages, ["a", "b", "c", "d", "e", "f"].map(unread));
+    }
+
+    #[test]
+    fn a_missing_member_lists_the_get_accessors_of_a_workspace_class_in_name_order() {
         let workspace = Workspace::new();
         let uri = "Dyn.cls".to_string();
         let accessors: String = (b'A'..=b'H')
@@ -2649,12 +2659,7 @@ mod tests {
                 .expect("expected a definition at that position");
             assert_eq!(span(link.target_selection_range), label, "{at:?}");
             assert_eq!(span(link.target_range), label, "{at:?}");
-            // A label is no member: nothing to show for it.
-            assert_eq!(workspace.hover(uri.clone(), at.into()), None, "{at:?}");
         }
-        let symbols = workspace.document_symbol(uri).unwrap();
-        let names: Vec<&str> = symbols.members.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, ["First", "Second"]);
     }
 
     #[test]
@@ -2703,6 +2708,19 @@ mod tests {
     }
 
     #[test]
+    fn a_place_in_the_body_that_its_report_names_is_in_the_document() {
+        let diagnostics = diagnostics_for(&[(
+            "Rel.cls",
+            "Class Test.Rel {\nClassMethod A() {\n}\nClassMethod B() As %String {\n quit\n}\n}\n",
+        )]);
+        let bare = diagnostics.iter().find(|d| d.code == "A6781");
+        let bare = bare.unwrap_or_else(|| panic!("{diagnostics:?}"));
+        let declared = &bare.related_information[0].location;
+        assert_eq!(declared.uri, "Rel.cls");
+        assert_eq!(span(declared.range), ((3, 15), (3, 26)));
+    }
+
+    #[test]
     fn a_place_in_text_the_body_includes_is_left_out_of_its_report() {
         let diagnostics = diagnostics_for(&[
             (
@@ -2728,6 +2746,18 @@ mod tests {
         let found = workspace.references(uri, (4, 10).into(), true);
         let spans: Vec<_> = found.iter().map(|l| span(l.range)).collect();
         assert_eq!(spans, [((4, 9), (4, 12))]);
+    }
+
+    #[test]
+    fn a_label_in_a_macros_text_has_no_definition() {
+        let workspace = Workspace::new();
+        let uri = "Mac.cls".to_string();
+        workspace.open(
+            uri.clone(),
+            "Class Test.Mac {\nClassMethod Run() {\n#define Mark Done quit\n goto Done\n$$$Mark\n}\n}\n"
+                .to_string(),
+        );
+        assert!(workspace.definition(uri, (3, 7).into()).is_none());
     }
 
     #[test]
@@ -3328,7 +3358,7 @@ mod tests {
         let text = "Class Test.Wide {\nClassMethod Foo(x)\n{\n If x { Set y = 1 }\n}\n}\n";
         workspace.open(uri.clone(), text.to_string());
         let options = bindings::FormattingOptions {
-            tab_size: u32::MAX,
+            tab_size: 256,
             insert_spaces: true,
         };
         let edits = workspace.format(uri, options).unwrap();

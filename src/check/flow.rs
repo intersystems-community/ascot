@@ -497,7 +497,7 @@ impl<'a> Flow<'a> {
         if !flow.shared.incomplete.get() {
             let list = flow.shared.reading_list.borrow();
             let mut unread: Vec<_> = list.iter().filter(|(_, read)| !**read).collect();
-            // In source order: the map's own order changes from run to run.
+            // By position, then name: the map's own order changes from run to run.
             unread.sort_by_key(|(w, _)| (w.range.start, w.range.end, &w.name));
             for (w, _) in unread {
                 flow.add_soft_diagnostic(flow.unread(w.name.clone(), w.range).into());

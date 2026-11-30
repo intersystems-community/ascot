@@ -654,9 +654,9 @@ impl<'a> WorkspaceEnv<'a> {
         let mut names = Vec::new();
         for (cls, resolved) in self.ancestry(cls) {
             // A hash map's names, sorted: a message lists them, the same on every run.
-            let mut hashed = Vec::new();
+            let mut keys = Vec::new();
             match &resolved {
-                Some(Class::Workspace(_, details)) => hashed.extend(details.names(N::NS).cloned()),
+                Some(Class::Workspace(_, details)) => keys.extend(details.names(N::NS).cloned()),
                 Some(Class::Iris(info)) => names.extend(
                     (info.members.iter())
                         .filter(|m| MemberNs::of_info(&m.kind) == N::NS)
@@ -668,10 +668,10 @@ impl<'a> WorkspaceEnv<'a> {
                 Some(Class::Unknown(_)) | None => continue,
             }
             if N::NS == MemberNs::Method {
-                hashed.extend(self.generated_members(&cls, &resolved).keys().cloned());
+                keys.extend(self.generated_members(&cls, &resolved).keys().cloned());
             }
-            hashed.sort();
-            names.extend(hashed);
+            keys.sort();
+            names.extend(keys);
         }
         names
     }

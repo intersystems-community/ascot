@@ -232,7 +232,7 @@ impl SourceMap {
             .map(|(span, name)| (self.source_olc.span(span.start, span.end), name.as_str()))
     }
 
-    // `None` past the expanded text, e.g. another member's declaration sharing this uri.
+    // `None` past the expanded text.
     fn offset(&self, position: Position) -> Option<usize> {
         let line_character = (position.line as usize, position.character as usize);
         OLC::line_character_to_offset(&self.expanded_olc, line_character).ok()
