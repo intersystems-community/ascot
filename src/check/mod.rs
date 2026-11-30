@@ -2302,8 +2302,20 @@ fn check_pc<'a>(
         let pc_ty = Ranged::new(pc.start, pc_ty, pc.end);
         let text = || pc.as_ref().map(Deref::deref).print();
         ranged_quasi_ty_to_ty(env, flow, &pc_ty, Some(&text)).map_err(QuasiTypeError::WithRange)?;
-        let old_flow = flow.split_on(pc_ty.into_inner(), true);
-        and_then(flow)?;
+        let range = env.range(&pc_ty);
+        let old_flow = flow.with_range(range, |flow| flow.split_on(pc_ty.into_inner(), true));
+        let skipped = old_flow.is_live() && !flow.is_live();
+        match and_then(flow) {
+            Err(err) if skipped => {
+                let err = err.into_error(|| flow.range());
+                // A1203 would claim every path has quit; IRIS runs what follows a skipped command.
+                if !matches!(err.kind, TypeErrorKind::Unreachable) {
+                    env.soft_diagnostic(err);
+                }
+                flow.mark_incomplete();
+            }
+            checked => checked?,
+        }
         flow.merge(old_flow)
     } else {
         and_then(flow)
