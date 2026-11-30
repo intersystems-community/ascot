@@ -94,9 +94,10 @@ values applied in order:
 const quiet = await createWorkspace(undefined, undefined, ["off:hint,information"]);
 ```
 
-`createWorkspace` and `setStyle` reject a style whose `version` names a format this package
-doesn't read, or whose `indent.unit` isn't spaces or a tab; `setStyle` then leaves the style in
-force.
+`createWorkspace` and `setStyle` reject a style whose `version` is of another major than `1`,
+such as `"2.0"`, or whose `indent.unit` isn't spaces or a tab; `setStyle` then leaves the style
+in force. A key that `Style` doesn't declare is ignored, where the command line refuses a style
+file that holds one, and a `version` that is a number, not a string, is a `TypeError`.
 
 Load every file of a project into one `Workspace` so cross-file references resolve, and
 call `open` again on each edit. `close(uri)` removes a document; a closed editor tab is
