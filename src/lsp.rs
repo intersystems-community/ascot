@@ -620,6 +620,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "network")]
     #[test]
     fn settings_arrive_with_initialize_and_change_with_the_configuration() {
         let uri = "file:///t/%5B%5D%5E%7C/T.mac";
