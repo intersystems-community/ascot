@@ -5,8 +5,9 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { Atelier, createWorkspace } from "../dist/index.js";
 
-// A server holding classes (their `TimeChanged` and class methods, `written` of them so far while a
-// compile writes them; without a row while one is `compiling`) and documents (their `ts` and text).
+// A server holding classes (their `TimeChanged`, their definition's as `defined`, and their class
+// methods, `written` of them so far while a compile writes them; without a row while one is
+// `compiling`) and documents (their `ts` and text).
 class FakeAtelier extends Atelier {
   classes = new Map();
   docs = new Map();
@@ -30,7 +31,8 @@ class FakeAtelier extends Atelier {
     if (sql.startsWith("SELECT TimeChanged,")) {
       this.request(`state ${name}`);
       const members = cls?.written ?? cls?.methods.length;
-      if (cls && !cls.compiling) rows = [{ TimeChanged: cls.version, Members: members }];
+      const state = { TimeChanged: cls?.version, Defined: cls?.defined ?? "", Members: members };
+      if (cls && !cls.compiling) rows = [{ ...state, ClassCompileError: "" }];
     } else if (sql.startsWith("SELECT Name, TimeChanged")) {
       this.request(`versions ${params.join()}`);
       rows = [...new Set(params)]
@@ -102,6 +104,19 @@ describe("2. whole classes", () => {
     assert.deepEqual(await messages(workspace, "Use.cls"), []);
     const twice = [...reading("Lib.A"), ...reading("Lib.A")];
     assert.deepEqual(server.asked(), ["doc %systemInclude.inc", ...twice]);
+  });
+
+  // The compile gives the class its definition's `TimeChanged` until its own members are written.
+  test("a class whose own members a compile is writing is not taken", async () => {
+    const server = new FakeAtelier();
+    server.classes.set("Lib.A", { version: "saved", defined: "saved", methods: [] });
+    const workspace = await createWorkspace(server);
+    await workspace.open("Use.cls", caller);
+    assert.deepEqual(await messages(workspace, "Use.cls"), [
+      "Cannot look up class 'Lib.A' on the IRIS instance (it kept changing while it was read), so it is taken on trust",
+    ]);
+    server.classes.set("Lib.A", { version: "v1", defined: "saved", methods: ["Foo"] });
+    assert.deepEqual(await messages(workspace, "Use.cls"), []);
   });
 });
 

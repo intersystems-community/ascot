@@ -201,14 +201,19 @@ impl Probe {
         self.docs.lock().unwrap().push(name.to_string());
     }
 
-    // Compiles also what is up to date.
-    fn compile(&self, name: &str) {
+    // Compiles also what is up to date; a compile that fails is its answer.
+    fn compiled(&self, name: &str) -> Result<(), String> {
         let url = format!("{}/v1/USER/action/compile?flags=ck", self.api);
         let request = self.agent.post(url).header("Authorization", &self.auth);
         let (status, answer) = Self::answer(request.send_json(json!([name])));
         let errors = &answer["status"]["errors"];
         let compiled = status == 200 && errors.as_array().is_some_and(Vec::is_empty);
-        assert!(compiled, "compiling {name}: {status} {answer}");
+        compiled.then_some(()).ok_or(format!("{status} {answer}"))
+    }
+
+    fn compile(&self, name: &str) {
+        let compiled = self.compiled(name);
+        compiled.unwrap_or_else(|err| panic!("compiling {name}: {err}"));
     }
 
     fn delete(&self, name: &str) {
@@ -301,8 +306,23 @@ mod guarantees {
         assert_eq!(log.len(), 6, "{log:?}");
         assert_eq!(log[0], log[5]);
         let state: Vec<Value> = serde_json::from_str(&log[0].1).unwrap();
-        assert!(state[0]["TimeChanged"].is_string(), "{state:?}");
+        let [changed, defined] = ["TimeChanged", "Defined"].map(|key| state[0][key].as_str());
+        assert!(changed.is_some() && defined.is_some(), "{state:?}");
+        assert_ne!(changed, defined);
+        assert_eq!(state[0]["ClassCompileError"], "", "{state:?}");
         assert!(state[0]["Members"].as_u64() >= Some(3), "{state:?}");
+    }
+
+    // 2, whole classes: a compile that failed on a method's code has written the class.
+    #[test]
+    fn a_class_whose_compile_failed_is_taken_as_the_compile_left_it() {
+        let Some(probe) = Probe::new() else { return };
+        let text = "Class AscotLive.Broken\n{\n\nClassMethod Foo()\n{\n Set\n}\n\n}\n";
+        probe.save("AscotLive.Broken.cls", text);
+        assert!(probe.compiled("AscotLive.Broken.cls").is_err());
+        let iris = AtelierContext::validating(probe.connect());
+        let cls = iris.get_cls("AscotLive.Broken").unwrap().unwrap();
+        assert_eq!(cls.members[0].name, "Foo");
     }
 
     // 3, followed changes: nobody edits the routine that uses them.
@@ -417,6 +437,21 @@ mod relies_on {
         rows(raw, &sql, names)
     }
 
+    // The query a class's state is read with, as a lookup sends it.
+    fn state_query(probe: &Probe) -> String {
+        let (recording, log) = probe.recording();
+        let _ = AtelierContext::validating(recording).get_cls("%Library.String");
+        let (sql, _) = log.lock().unwrap().swap_remove(0);
+        sql
+    }
+
+    fn methods(name: &str, body: &str) -> String {
+        let methods: String = (0..300)
+            .map(|i| format!("ClassMethod M{i}()\n{{\n{body}}}\n\n"))
+            .collect();
+        format!("Class {name}\n{{\n\n{methods}}}\n")
+    }
+
     // A class's version: every compile changes it, also one that changes nothing, and a save
     // without a compile does not.
     #[test]
@@ -443,12 +478,8 @@ mod relies_on {
     fn a_class_keeps_its_definition_while_it_compiles_and_without_a_compiled_row() {
         let Some(probe) = Probe::new() else { return };
         let raw = probe.connect();
-        let methods: String = (0..300)
-            .map(|i| format!("ClassMethod M{i}()\n{{\n}}\n\n"))
-            .collect();
-        let text = format!("Class AscotLive.Defined\n{{\n\n{methods}}}\n");
         probe.delete("AscotLive.Defined.cls");
-        probe.save("AscotLive.Defined.cls", &text);
+        probe.save("AscotLive.Defined.cls", &methods("AscotLive.Defined", ""));
         let defined = || rows(&raw, DEFINED, &["AscotLive.Defined"]).len();
         assert_eq!(defined(), 1);
         assert_eq!(versions(&raw, &["AscotLive.Defined"]).len(), 0);
@@ -463,6 +494,70 @@ mod relies_on {
             }
         });
         assert_eq!(versions(&raw, &["AscotLive.Defined"]).len(), 1);
+    }
+
+    // A class's state: while a compile writes the class's own members its `TimeChanged` is its
+    // definition's, without an error, which is met here within some compiles; once the compile
+    // has ended it is another, and the save of another text changes the definition's alone.
+    #[test]
+    fn a_class_has_its_definitions_time_changed_while_a_compile_writes_it() {
+        let Some(probe) = Probe::new() else { return };
+        let (raw, sql) = (probe.connect(), state_query(&probe));
+        let state = || rows(&raw, &sql, &["AscotLive.Written"]).pop();
+        let text = methods("AscotLive.Written", "");
+        probe.save("AscotLive.Written.cls", &text);
+        let mut written = false;
+        for _ in 0..100 {
+            std::thread::scope(|scope| {
+                let compile = scope.spawn(|| probe.compile("AscotLive.Written.cls"));
+                while !compile.is_finished() {
+                    written |= state().is_some_and(|state| {
+                        state["TimeChanged"] == state["Defined"] && state["ClassCompileError"] == ""
+                    });
+                }
+            });
+            if written {
+                break;
+            }
+        }
+        assert!(written);
+        let compiled = state().unwrap();
+        assert_ne!(compiled["TimeChanged"], compiled["Defined"]);
+        assert_eq!(compiled["ClassCompileError"], "");
+        let other = methods("AscotLive.Written", " Quit\n");
+        probe.save("AscotLive.Written.cls", &other);
+        let saved = state().unwrap();
+        assert_eq!(saved["TimeChanged"], compiled["TimeChanged"]);
+        assert_ne!(saved["Defined"], compiled["Defined"]);
+    }
+
+    // So no class of the system's is taken at rest for one a compile is writing.
+    #[test]
+    fn no_system_class_has_its_definitions_time_changed_without_a_compile_error() {
+        let Some(probe) = Probe::new() else { return };
+        let sql = "SELECT TOP 5 Name FROM %Dictionary.CompiledClass c WHERE Name %STARTSWITH '%' \
+                   AND ClassCompileError IS NULL AND TimeChanged = (SELECT TimeChanged FROM \
+                   %Dictionary.ClassDefinition WHERE Name = c.Name)";
+        assert_eq!(rows(&probe.connect(), sql, &[]), [Value::Null; 0]);
+    }
+
+    // A compile that fails on a method's code leaves the class's rows as it wrote them, its
+    // definition's `TimeChanged` and its error.
+    #[test]
+    fn a_compile_that_failed_leaves_the_definitions_time_changed_and_its_error() {
+        let Some(probe) = Probe::new() else { return };
+        let (raw, sql) = (probe.connect(), state_query(&probe));
+        let state = || rows(&raw, &sql, &["AscotLive.Failed"]).pop().unwrap();
+        probe.save("AscotLive.Failed.cls", &methods("AscotLive.Failed", ""));
+        probe.compile("AscotLive.Failed.cls");
+        let compiled = state();
+        let broken = methods("AscotLive.Failed", " Set\n");
+        probe.save("AscotLive.Failed.cls", &broken);
+        assert!(probe.compiled("AscotLive.Failed.cls").is_err());
+        let failed = state();
+        assert_eq!(failed["TimeChanged"], failed["Defined"]);
+        assert_ne!(failed["ClassCompileError"], "");
+        assert_eq!(failed["Members"], compiled["Members"]);
     }
 
     // A document's version: its `ts`, to which `If-None-Match` gets 304, and another after a

@@ -388,27 +388,34 @@ impl AtelierContext {
         Err("it kept changing while it was read".to_string())
     }
 
-    // `cls` as read between two readings of its state, or none if they differ.
+    // `cls` as read between two readings of its state, or none if they differ, or if a compile
+    // is writing the class's own members.
     fn class_once(&self, cls: &str) -> Result<Option<(Option<ClassInfo>, String)>, String> {
         let Some(state) = self.class_state(cls)? else {
             return Ok(Some((None, String::new())));
         };
+        let field = |key| state.get(key).and_then(Value::as_str).unwrap_or_default();
+        // A compile that failed leaves the definition's `TimeChanged` too, with its error.
+        if field("TimeChanged") == field("Defined") && field("ClassCompileError").is_empty() {
+            return Ok(None);
+        }
         let info = class_infos(self, "= ?", &[cls])?.into_values().next();
-        let version = state.get("TimeChanged").and_then(Value::as_str);
-        let version = version.unwrap_or_default().to_string();
+        let version = field("TimeChanged").to_string();
         Ok((self.class_state(cls)?.as_ref() == Some(&state)).then_some((info, version)))
     }
 
-    // `cls`'s `TimeChanged` and the number of its member rows. A compile sets the first before
-    // it writes the members and keeps it while it does (IRIS 2026.2): a class read meanwhile
-    // has a part of them under one `TimeChanged`, which the number tells.
+    // `cls`'s state (IRIS 2026.2). A compile gives the class its definition's `TimeChanged`
+    // while it writes the class's own members, then two of its own, the inherited members
+    // written under the first; a save changes the definition's, and what some columns answer.
     fn class_state(&self, cls: &str) -> Result<Option<Value>, String> {
         let rows = |table| {
             format!("(SELECT COUNT(*) FROM %Dictionary.Compiled{table} WHERE parent = c.Name)")
         };
         let members = ["Method", "Property", "Parameter", "Index", "Query"].map(rows);
         let sql = format!(
-            "SELECT TimeChanged, {} AS Members FROM %Dictionary.CompiledClass c WHERE c.Name = ?",
+            "SELECT TimeChanged, ClassCompileError, (SELECT TimeChanged FROM \
+             %Dictionary.ClassDefinition WHERE Name = c.Name) AS Defined, {} AS Members FROM \
+             %Dictionary.CompiledClass c WHERE c.Name = ?",
             members.join(" + ")
         );
         Ok(self.rows(&sql, &[cls])?.into_iter().next())

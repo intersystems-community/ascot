@@ -96,12 +96,15 @@ server:
    answer is given, and the document is checked again if it has changed. `documentSymbol` and
    `workspaceSymbol` do so for the include files of the routines they outline. No other call
    asks the server anything.
-2. **Whole classes.** A class comes from several queries. ascot makes them between two
-   readings of the class's `TimeChanged` and of the number of its member rows, takes the class
-   only if the two readings agree, and reads it again otherwise, three times at most; a class
-   that keeps changing keeps the copy ascot holds until the next call, and is a failed lookup
-   when ascot holds none. This sees a compile under way. It does not see the class being saved
-   meanwhile, since IRIS answers some columns of a compiled class from its definition: such a
+2. **Whole classes.** A class comes from several queries, and what ascot takes is of one
+   compile: it makes the queries between two readings of the class's state (when it was
+   compiled, when it was saved, how many members it has), takes the class only if the two
+   readings agree and no compile is writing the class, and reads it again otherwise, three
+   times at most. A class that keeps changing keeps what ascot holds of it until the next
+   call, a copy or that there is no such class, and is a failed lookup when ascot holds
+   nothing. A class whose compile failed is taken as that compile left it. Two things are not
+   seen: a save that the whole read falls within, and that a class was saved since its
+   compile, where IRIS answers some columns of the compiled class from its definition. Such a
    copy is replaced once the class is compiled.
 3. **Followed changes.** A document that used a class, routine, include file or SQL table or
    procedure that has changed on the server is checked again at its next call that reads a

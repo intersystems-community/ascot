@@ -5,8 +5,8 @@
 //!
 //! 1. `current_answers`: a call that reads a check answers from what the server holds during
 //!    that call: a copy ascot held from an earlier call is asked about first.
-//! 2. `whole_classes`: a class is read between two readings of its `TimeChanged` and of the
-//!    number of its member rows, and taken only if they agree.
+//! 2. `whole_classes`: a class is read between two readings of its state, and taken only if
+//!    they agree and no compile is writing the class's own members.
 //! 3. `followed_changes`: a document that used what has changed on the server is checked
 //!    again at its next call, unedited; so is one whose lookup failed, once the server answers.
 //! 4. `not_gone_while_compiling`: a class held is gone only if its definition is too, a
@@ -30,12 +30,15 @@ use crate::{DocDetails, Workspace, bindings, style};
 struct FakeServer {
     // By name: `TimeChanged` and the class methods.
     classes: Mutex<HashMap<String, (String, Vec<&'static str>)>>,
+    // By name: the definition's `TimeChanged`, and whether the class's last compile failed.
+    definitions: Mutex<HashMap<String, (String, bool)>>,
     // By document name: `ts` and the text.
     docs: Mutex<HashMap<String, (String, String)>>,
     // By `SCHEMA.NAME`: the class projected as the table, or declaring the procedure.
     tables: Mutex<HashMap<String, String>>,
-    // How many more readings of a class's members a compile of the class follows.
+    // How many more readings of a class's members a compile of the class follows, and a save.
     compiles: AtomicU64,
+    saves: AtomicU64,
     // By name: how many of the class's methods the compile under way has written so far.
     written: Mutex<HashMap<String, usize>>,
     // By name: how many more answers are right, and how many after them say there is no such
@@ -94,9 +97,21 @@ impl FakeServer {
         *self.failing.lock().unwrap() = failing.collect();
     }
 
+    // `name`'s definition was saved at `version`, and its last compile `failed` or not. A
+    // compile gives the class that `TimeChanged` until it has written the class's own members.
+    fn saved(&self, name: &str, version: &str, failed: bool) {
+        let mut definitions = self.definitions.lock().unwrap();
+        definitions.insert(name.to_string(), (version.to_string(), failed));
+    }
+
     // A compile of the class follows each of the next `readings` of a class's members.
     fn compile_during(&self, readings: u64) {
         self.compiles.store(readings, Ordering::Relaxed);
+    }
+
+    // A save of the class follows each of the next `readings` of a class's members.
+    fn save_during(&self, readings: u64) {
+        self.saves.store(readings, Ordering::Relaxed);
     }
 
     // A compile has written `methods` of the class's methods, and writes one more after each
@@ -139,12 +154,18 @@ impl Atelier for std::sync::Arc<FakeServer> {
         use serde_json::json;
         let name = params[0];
         let mut classes = self.classes.lock().unwrap();
+        let mut definitions = self.definitions.lock().unwrap();
         let mut written = self.written.lock().unwrap();
         let one = |row: Option<Value>| row.into_iter().collect::<Vec<_>>();
         let (request, rows) = if sql.starts_with("SELECT TimeChanged,") {
             let state = |(version, methods): &(String, Vec<&str>)| {
                 let members = written.get(name).map_or(methods.len(), |written| *written);
-                json!({"TimeChanged": version, "Members": members})
+                let (defined, failed) = definitions.get(name).cloned().unwrap_or_default();
+                let error = if failed { "0 failed" } else { "" };
+                json!({
+                    "TimeChanged": version, "Defined": defined, "ClassCompileError": error,
+                    "Members": members,
+                })
             };
             let class = classes.get(name).filter(|_| !self.is_gone(name));
             (format!("state {name}"), one(class.map(state)))
@@ -182,6 +203,11 @@ impl Atelier for std::sync::Arc<FakeServer> {
             if let (true, Some((version, _))) = (left > 0, classes.get_mut(name)) {
                 self.compiles.store(left - 1, Ordering::Relaxed);
                 version.push('+');
+            }
+            let left = self.saves.load(Ordering::Relaxed);
+            if left > 0 {
+                self.saves.store(left - 1, Ordering::Relaxed);
+                definitions.entry(name.to_string()).or_default().0.push('+');
             }
             (format!("members {name}"), methods.iter().map(row).collect())
         } else if sql.contains("%SQLUPPER(SqlTableName)") || sql.contains("m.SqlProc = 1") {
@@ -511,6 +537,50 @@ mod whole_classes {
         let kept_changing = "it kept changing while it was read";
         assert_eq!(iris.get_cls("Lib.B").unwrap_err(), kept_changing);
         assert_eq!(server.requests().len(), 3 * 6);
+    }
+
+    // The compile writes the class's own members under the definition's `TimeChanged`.
+    #[test]
+    fn a_class_whose_own_members_a_compile_is_writing_is_not_taken() {
+        let (server, iris) = lookups();
+        let name = [(DocKind::Cls, "Lib.A".to_string())];
+        server.saved("Lib.A", "saved", false);
+        server.class("Lib.A", "saved", &["Foo"]);
+        let kept_changing = "it kept changing while it was read";
+        assert_eq!(iris.get_cls("Lib.A").unwrap_err(), kept_changing);
+        assert_eq!(server.requests(), ["state Lib.A"; 3]);
+        server.class("Lib.A", "v1", &["Foo", "Bar"]);
+        iris.begin_request();
+        assert_eq!(iris.changed(&name), name);
+        assert_eq!(methods(&iris, "Lib.A"), ["Foo", "Bar"]);
+        // One held keeps its copy while the next compile writes it.
+        server.class("Lib.A", "saved", &["Foo"]);
+        server.requests();
+        iris.begin_request();
+        assert!(iris.changed(&name).is_empty());
+        assert_eq!(methods(&iris, "Lib.A"), ["Foo", "Bar"]);
+        assert_eq!(server.requests()[1..], ["state Lib.A"; 3]);
+    }
+
+    // It has its definition's `TimeChanged` too, and the compile's error.
+    #[test]
+    fn a_class_whose_compile_failed_is_taken_as_the_compile_left_it() {
+        let (server, iris) = lookups();
+        server.saved("Lib.A", "saved", true);
+        server.class("Lib.A", "saved", &["Foo"]);
+        assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
+        assert_eq!(server.requests(), reading("Lib.A"));
+    }
+
+    // The save changes the definition's `TimeChanged`, and what some columns answer.
+    #[test]
+    fn a_class_saved_while_it_is_read_is_read_again() {
+        let (server, iris) = lookups();
+        server.class("Lib.A", "v1", &["Foo"]);
+        server.save_during(1);
+        assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
+        let twice = [reading("Lib.A"), reading("Lib.A")].concat();
+        assert_eq!(server.requests(), twice);
     }
 }
 
