@@ -88,7 +88,14 @@ fn serve(connection: &Connection, mut settings: Settings, shared_fs: bool) -> Fa
             Err(err) => show_error(connection, format!("initializationOptions: {err}"))?,
         }
     }
-    let iris = applied(connection, settings.open_iris())?;
+    let iris = match settings.open_iris() {
+        Err(err) if settings.iris().is_some() || settings.iris_namespace().is_some() => {
+            show_error(connection, err)?;
+            (settings.iris, settings.iris_namespace) = (None, None);
+            applied(connection, settings.open_iris())?
+        }
+        iris => applied(connection, iris)?,
+    };
     let style = applied(connection, settings.style(shared_fs))?;
     let filter = applied(connection, settings.filter())?;
     let workspace = Workspace::native(iris, style);
@@ -616,12 +623,12 @@ mod tests {
     #[test]
     fn settings_arrive_with_initialize_and_change_with_the_configuration() {
         let uri = "file:///t/%5B%5D%5E%7C/T.mac";
-        let text = "ROUTINE T\nTest() {\n Write x\n}\n";
+        let text = "ROUTINE T\nTest() {\n Write ##class(%File).Exists(x)\n}\n";
         let document =
             json!({"uri": uri, "languageId": "objectscript", "version": 1, "text": text});
         let sent = session(
             json!({}),
-            json!({"iris": "none", "diagnostics": "off:A7095"}),
+            json!({"iris": "/no/such/app.decls", "diagnostics": "off:A7095"}),
             vec![
                 notification("textDocument/didOpen", json!({"textDocument": document})),
                 notification(
@@ -630,6 +637,8 @@ mod tests {
                 ),
             ],
         );
+        // An `iris` that can't be opened is reported and left at its default, where `%File` is.
+        assert_eq!(sent_as(&sent, "window/showMessage").len(), 1, "{sent:?}");
         let codes: Vec<Vec<Value>> = sent_as(&sent, "textDocument/publishDiagnostics")
             .iter()
             .map(|params| {
