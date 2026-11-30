@@ -1025,7 +1025,7 @@ fn never_returns(ty: &Ty, member: &str) -> bool {
 // (e.g. `$$$ISERR`/`If`), so silently dropping it here is usually a real mistake.
 // An override is reached through the superclass's signature, so it keeps it: no formal argument
 // dropped or required past the superclass's, each in the mode declared (A1841, a warning, IRIS
-// compiling it), each of the class declared,
+// compiling it), each of the class declared, or of a subclass where it is `Output`,
 // judged as an assignment is so the datatypes are interchangeable, and a return class the caller
 // can use as the declared one (A3604, an error: IRIS refuses all but the narrowed argument, which
 // fails when run). `args` and `out` carry the types qualified, `method` the ranges.
@@ -1102,6 +1102,8 @@ fn check_override(
                         };
                         refuse(difference, ranged.range);
                     }
+                    Some(true)
+                        if arg.it.mode == Some(RefMode::Output) && serves(&has, &declares) => {}
                     Some(true) if !(serves(&declares, &has) && serves(&has, &declares)) => {
                         let difference = OverrideDifference::Narrower {
                             arg: arg_name,
@@ -3489,8 +3491,9 @@ fn check_member<'a>(
     }
 }
 
+// `None`: no return type is declared, and IRIS hands back the `Quit`'s value or raises <COMMAND>.
 fn defined(ty: Option<Ty>) -> Result<PowerTy, QuasiTypeError> {
-    ty.map(PowerTy::from).ok_or_else(QuasiTypeError::undefined)
+    Ok(ty.map_or(MaybeTy::Maybe(Ty::Any).into(), PowerTy::from))
 }
 
 // `..P` where IRIS wants a variable (`$GET`, `MERGE`, `SET $LISTBUILD(...) =`): a MultiDimensional
