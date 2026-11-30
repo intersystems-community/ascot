@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use tygr_objectscript::cos::{KeywordKind, KeywordUse};
 
 /// The style format's version, semver: a style is readable while it is of this version's
-/// `series`. STYLE.md lists the versions, and CONTRIBUTING.md says which part a change steps.
+/// `series`. STYLE.md lists the versions, and CONTRIBUTING.md says which part a change bumps.
 const STYLE_VERSION: &str = "0.1.0";
 
 /// What a style without a version is: the format before it had versions, read as this one is.
@@ -197,7 +197,7 @@ fn check_version(version: &Value) -> Result<(), String> {
 }
 
 // A version's series, which one ascot reads whole: the major part and, while that is 0, the
-// minor part too, since before 1.0 a minor step may break.
+// minor part too, since before 1.0 a minor bump may break.
 fn series(version: &str) -> (&str, Option<&str>) {
     let mut parts = version.split('.');
     let major = parts.next().unwrap_or_default();

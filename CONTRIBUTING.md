@@ -134,14 +134,15 @@ re-upload every release's file after a major bump.
 
 The style format's version, `STYLE_VERSION` in `src/style.rs`, is semver too: a style is readable
 while its major part matches and, until 1.0, its minor part. A change to what a style may hold
-steps:
+bumps:
 
-- the patch part, if it is a key or value that an older ascot refuses but that changes nothing
+- the patch part, if it adds a key or value that an older ascot refuses but that changes nothing
   for existing files;
 - the minor part until 1.0, the major part after, if it makes an existing file mean something
-  else or no longer read.
+  else or no longer read. That bump also decides whether `"0.0.0"`, a style without a version,
+  is still read: `check_version` reads it whatever `STYLE_VERSION` is.
 
-Each step adds its row to the table in `STYLE.md` and writes the new version into `style.json`
+Each bump adds its row to the table in `STYLE.md` and writes the new version into `style.json`
 and `STYLE.md`'s example.
 
 ### npm package
