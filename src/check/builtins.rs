@@ -1354,7 +1354,7 @@ fn check_listnext<'a>(
         let range = env.range(value);
         if *list_ty == PowerTy::NullFreeList {
             let cases = |old_ty| vec![("0", old_ty)];
-            let value = Some(Some(Ty::from("%String")));
+            let value = Some(MaybeTy::Plain(Ty::from("%String")));
             return bind_out_var(env, flow, local, range, cases, value);
         }
         flow.handle_get(local.clone())?;
@@ -1364,16 +1364,16 @@ fn check_listnext<'a>(
 }
 
 // `local` is set by the call whose value `var` binds: in each of `cases` of that value it is of the
-// type given (`None` undefined; `old_ty` the type it had), `default` in any other case.
+// type given (`old_ty` the type it had), `default` in any other case.
 fn bind_out_var<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
     local: Local,
     range: bindings::Range,
-    cases: impl FnOnce(Option<Ty>) -> Vec<(&'static str, Option<Ty>)>,
-    default: Option<Option<Ty>>,
+    cases: impl FnOnce(MaybeTy) -> Vec<(&'static str, MaybeTy)>,
+    default: Option<MaybeTy>,
 ) -> Result<PowerTy, QuasiTypeError> {
-    let old_ty = flow.handle_get(local.clone())?.to_ty(env).ok();
+    let old_ty = flow.handle_get(local.clone())?.to_maybe_ty(env);
     let var = flow.fresh();
     flow.handle_set(local, PowerTy::case(var, cases(old_ty), default), range)?;
     Ok(PowerTy::bind(var))
@@ -1639,14 +1639,14 @@ fn check_is_object<'a>(
         && let Left(local) = variable.as_local(env, flow)?
         && local.subs.is_empty()
     {
-        let old_ty = flow.handle_get(local.clone())?.to_ty(env).ok();
+        let old_ty = flow.handle_get(local.clone())?.to_maybe_ty(env);
         // A value already known to be of an object class keeps that (more precise) class.
-        let object_ty = match &old_ty {
+        let object_ty = match old_ty.maybe_defined() {
             Some(ty @ Ty::OREF(cls)) if env.is_datatype(cls.name()) == Some(false) => ty.clone(),
             _ => Ty::Any,
         };
         let var = flow.fresh();
-        let cases = vec![("0", old_ty), ("1", Some(object_ty))];
+        let cases = vec![("0", old_ty), ("1", MaybeTy::Plain(object_ty))];
         flow.handle_refine(local, PowerTy::case(var, cases, None))?;
         return Ok(PowerTy::bind(var));
     }
@@ -1859,21 +1859,20 @@ fn check_data<'a>(
     let mut cases = vec![];
     for (undefined, defined) in once(("0", "1")).chain(maybe_subscript.then_some(("10", "11"))) {
         if new_ty.maybe_undefined() {
-            cases.push((undefined, None));
+            cases.push((undefined, MaybeTy::Undefined));
         }
         if let Some(ty) = new_ty.maybe_defined() {
-            cases.push((defined, Some(ty.clone())));
+            cases.push((defined, MaybeTy::Plain(ty.clone())));
         }
     }
     flow.handle_refine(variable, PowerTy::case(var, cases.clone(), None))?;
     if let Some(target) = target {
         let target_range = env.range(target);
         if let Left(target) = target.as_local(env, flow)? {
-            let old_ty = flow.handle_get(target.clone())?.to_ty(env).ok();
-            cases = cases
-                .into_iter()
-                .map(|(v, t)| (v, t.or_else(|| old_ty.clone())))
-                .collect();
+            let old_ty = flow.handle_get(target.clone())?.to_maybe_ty(env);
+            for (_, ty) in cases.iter_mut().filter(|(_, ty)| *ty == MaybeTy::Undefined) {
+                *ty = old_ty.clone();
+            }
             let refined = PowerTy::case(var, cases.clone(), None);
             if refined.to_maybe_ty(env).maybe_defined().is_some() {
                 flow.handle_set(target, refined, target_range)?;
@@ -1896,12 +1895,12 @@ fn check_data_opaque<'a>(
     if let Some(target) = target
         && let Left(local) = target.as_local(env, flow)?
     {
-        let cases = |old_ty: Option<Ty>| {
+        let cases = |old_ty: MaybeTy| {
             vec![
                 ("0", old_ty.clone()),
-                ("1", Some(Ty::Any)),
+                ("1", MaybeTy::Plain(Ty::Any)),
                 ("10", old_ty),
-                ("11", Some(Ty::Any)),
+                ("11", MaybeTy::Plain(Ty::Any)),
             ]
         };
         return bind_out_var(env, flow, local, env.range(target), cases, None);
@@ -1933,7 +1932,8 @@ fn check_order<'a>(
     {
         let target_range = env.range(target);
         let cases = |old_ty| vec![("", old_ty)];
-        return bind_out_var(env, flow, local, target_range, cases, Some(Some(new_ty)));
+        let new_ty = Some(MaybeTy::Plain(new_ty));
+        return bind_out_var(env, flow, local, target_range, cases, new_ty);
     }
     Ok(PowerTy::from("%DataType"))
 }

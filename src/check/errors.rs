@@ -2782,7 +2782,8 @@ type_error_kinds! {
     ByValueToByRef { name: String },
     /// The variable has a value on some branches that reach this use and none on others. This
     /// happens when it is assigned under a condition or killed on one branch. A `$Data`, `$Order`
-    /// or `$ListNext` call that found nothing to fetch also leaves its value argument undefined.
+    /// or `$ListNext` call that found nothing to fetch also leaves its value argument as it was,
+    /// and a `FETCH` that found no row leaves the variables of its own `INTO` list as they were.
     /// IRIS compiles the code and raises `<UNDEFINED>` when a branch without the value runs. Assign
     /// the variable on every branch, or read it through `$Get`. The value of a call to a method
     /// that declares no return type is reported too: the call gets what the method returns, and
