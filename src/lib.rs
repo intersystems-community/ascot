@@ -91,7 +91,7 @@ pub use tygr_objectscript::{cos, sql};
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     hash::Hash,
     sync::Arc,
 };
@@ -220,8 +220,9 @@ struct CachedCheck {
 pub struct WorkspaceStruct {
     // `RefCell` wraps only the `Ok` side -- per-entry, not around the whole map, so mutating
     // one uri's cached tiers (e.g. resolving a `#include` mid-expansion) can't conflict with
-    // any other uri's; an `Err` entry is inert, only ever changing by `open` replacing it.
-    pub(crate) doc_cache: HashMap<String, Result<RefCell<DocCache>, Diagnostic>>,
+    // any other uri's; an `Err` entry is inert, only ever changing by `open` replacing it. In uri
+    // order, so that the uris, symbols and references a host is handed come the same every run.
+    pub(crate) doc_cache: BTreeMap<String, Result<RefCell<DocCache>, Diagnostic>>,
     // Name -> the names it looked up when last checked (found or not), and the reverse. Keyed by
     // name, not uri, so a lookup that found nothing is still an edge: whichever document later
     // claims the name stales its dependents like any other change of owner (`invalidate_name`).
@@ -1968,6 +1969,55 @@ mod tests {
         // Re-checking after an unrelated no-op read shouldn't change the result.
         assert_eq!(diagnostics_of(&uri), diagnostics);
         assert_eq!(workspace.inlay_hint(uri, bindings::Range::default()), hints);
+    }
+
+    #[test]
+    fn unread_assignments_are_reported_in_source_order() {
+        let workspace = Workspace::new();
+        let uri = "Unread.cls".to_string();
+        let sets: String = (0..12).map(|i| format!(" set v{i} = {i}\n")).collect();
+        workspace.open(
+            uri.clone(),
+            format!("Class Test.Unread {{\nClassMethod Foo() {{\n{sets}}}\n}}\n"),
+        );
+        let lines: Vec<u32> = (workspace.diagnostics(uri).iter())
+            .map(|d| d.range.start.line)
+            .collect();
+        assert_eq!(lines, (2..14).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_missing_member_lists_the_get_accessors_in_name_order() {
+        let workspace = Workspace::new();
+        let uri = "Dyn.cls".to_string();
+        let accessors: String = (b'A'..=b'H')
+            .map(|c| format!("Method %Get{}() {{\n}}\n", c as char))
+            .collect();
+        workspace.open(
+            uri.clone(),
+            format!("Class Test.Dyn {{\nMethod %Get() {{\n}}\n{accessors}ClassMethod Run(o As Test.Dyn) {{\n write o.Missing\n}}\n}}\n"),
+        );
+        let diagnostics = workspace.diagnostics(uri);
+        let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "Cannot find member 'Missing' in Test.Dyn; did you mean: %Get, %GetA, %GetB, %GetC, %GetD, %GetE, %GetF, %GetG, %GetH? (or, if it's a dynamic property, %Get(\"Missing\"))"
+            ]
+        );
+    }
+
+    #[test]
+    fn documents_are_listed_in_uri_order() {
+        let workspace = Workspace::new();
+        let uris: Vec<String> = (10..22).map(|i| format!("C{i}.cls")).collect();
+        for (i, uri) in uris.iter().enumerate().rev() {
+            workspace.open(uri.clone(), format!("Class Test.C{i} {{\n}}\n"));
+        }
+        assert_eq!(workspace.set_style(None), uris);
+        let symbols = workspace.workspace_symbol(String::new());
+        let listed: Vec<&String> = symbols.iter().map(|s| &s.location.uri).collect();
+        assert_eq!(listed, uris.iter().collect::<Vec<_>>());
     }
 
     #[test]
