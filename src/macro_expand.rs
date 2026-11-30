@@ -1014,7 +1014,12 @@ impl WorkspaceStruct {
         }
     }
 
-    pub(crate) fn expand_rtn(&self, uri: &str, src: &str) -> Result<RtnDetails, Vec<Diagnostic>> {
+    // A failure comes with the names of the `#include`s asked for, as `SourceMap::include_names`.
+    pub(crate) fn expand_rtn(
+        &self,
+        uri: &str,
+        src: &str,
+    ) -> Result<RtnDetails, (Vec<Diagnostic>, HashSet<String>)> {
         let mut dones = DoneList::default();
         let result = self.expand_rtn_helper(src, &mut dones);
         let failed_include = !dones.failed_includes.is_empty();
@@ -1033,7 +1038,8 @@ impl WorkspaceStruct {
             Err(error) => {
                 let error =
                     (!failed_include).then(|| map.relocate_error(error, uri, SyntaxScope::Routine));
-                Err(map.unresolved.into_iter().chain(error).collect())
+                let diagnostics = map.unresolved.into_iter().chain(error).collect();
+                Err((diagnostics, map.include_names))
             }
         }
     }

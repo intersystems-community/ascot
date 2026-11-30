@@ -527,6 +527,11 @@ impl WorkspaceStruct {
         self.forget_changed(&names);
     }
 
+    // Whether `uri`'s parse or expansion is still to be made.
+    fn unmade(&self, uri: &str) -> bool {
+        (self.doc(uri)).is_some_and(|cell| cell.borrow().details.is_none())
+    }
+
     // `uri`'s expansion, the server's include files in it validated: before one kept is reused,
     // and after one is made, which may have met the workspace's own copy of one.
     fn expanded(&self, uri: &str) -> Result<Arc<RtnDetails>, Vec<Diagnostic>> {
@@ -744,15 +749,20 @@ impl WorkspaceStruct {
         let kind =
             DocKind::from_uri(uri).expect("a uri in doc_cache always has a recognized extension");
         let syntax_error = |err| vec![tygr_error_to_diagnostics(err, text, kind.syntax_scope())];
+        let mut failed = HashSet::new();
         let details = doc
             .details
             .get_or_insert_with(|| match kind {
                 DocKind::Cls => ClassDetails::try_from(text)
                     .map(|details| DocDetails::Cls(Arc::new(details), None))
                     .map_err(syntax_error),
-                DocKind::Rtn => self
-                    .expand_rtn(uri, text)
-                    .map(|rtn| DocDetails::Rtn(Arc::new(rtn), None)),
+                DocKind::Rtn => match self.expand_rtn(uri, text) {
+                    Ok(rtn) => Ok(DocDetails::Rtn(Arc::new(rtn), None)),
+                    Err((diagnostics, includes)) => {
+                        failed = includes;
+                        Err(diagnostics)
+                    }
+                },
                 DocKind::Inc => cos::RoutineWithMacro::parse(text)
                     .map(|parsed| DocDetails::Inc(Arc::new(parsed)))
                     .map_err(syntax_error),
@@ -760,10 +770,14 @@ impl WorkspaceStruct {
             .clone();
         // `rtn_details` (symbols, another routine's label lookup) may get here before
         // `ensure_checked` records the full dependency set; the `#include`s just resolved must
-        // invalidate this expansion either way.
+        // invalidate this expansion either way, one that failed for want of them too.
         drop(entry); // `record_deps` reads this cell
-        if fresh && let Ok(DocDetails::Rtn(rtn, _)) = &details {
-            self.record_deps(uri, include_names(&rtn.map));
+        if fresh && kind == DocKind::Rtn {
+            let includes = match &details {
+                Ok(DocDetails::Rtn(rtn, _)) => &rtn.map.include_names,
+                _ => &failed,
+            };
+            self.record_deps(uri, include_names(includes));
         }
         details
     }
@@ -826,6 +840,11 @@ impl WorkspaceStruct {
             // diagnostics are cheap to recompute from `cls_details`/`rtn_details`'s own cached
             // `Err` on every call, so there's no need to also cache them as a `CachedCheck`.
             Err(diagnostics) => {
+                // An expansion that failed just now took its includes as they were held.
+                self.refresh([uri], false);
+                if self.unmade(uri) {
+                    return self.ensure_checked(uri);
+                }
                 return CachedCheck {
                     diagnostics,
                     ..Default::default()
@@ -925,7 +944,7 @@ impl WorkspaceStruct {
                     .filter_map(|(range, filter)| Some((rtn.map.map_lsp_range(range)?.0, filter)))
                     .collect();
                 let mut deps = env.touched_names();
-                deps.extend(include_names(&rtn.map));
+                deps.extend(include_names(&rtn.map.include_names));
                 self.record_deps(uri, deps);
                 CachedCheck {
                     diagnostics,
@@ -992,13 +1011,13 @@ pub(crate) fn routine_info(text: &str, uri: Option<String>) -> bindings::Routine
 }
 
 // Drops what `cell` built on other documents: its check, and with `expansion` its expansion too
-// (a routine's inlines its `#include`s) -- never a class's own parse, which only its own edit
-// changes, nor an `.inc`'s, which is substituted in whoever includes it, not here.
+// (a routine's inlines its `#include`s, or failed for want of them) -- never a class's own parse,
+// which only its own edit changes, nor an `.inc`'s, which is substituted in whoever includes it.
 fn drop_derived(cell: &RefCell<DocCache>, expansion: bool) {
     let mut cache = cell.borrow_mut();
     let details = &mut cache.details;
     match details {
-        Some(Ok(DocDetails::Rtn(..))) if expansion => *details = None,
+        Some(Ok(DocDetails::Rtn(..)) | Err(_)) if expansion => *details = None,
         Some(Ok(DocDetails::Rtn(_, check) | DocDetails::Cls(_, check))) => *check = None,
         _ => {}
     }
@@ -1578,8 +1597,8 @@ impl Workspace {
     }
 }
 
-fn include_names(map: &SourceMap) -> HashSet<Name> {
-    map.include_names
+fn include_names(names: &HashSet<String>) -> HashSet<Name> {
+    names
         .iter()
         .map(|name| (DocKind::Inc, name.clone()))
         .collect()
@@ -4041,6 +4060,54 @@ mod tests {
         inc("t3", "GREETING \"hi\"");
         for uri in ["Main.mac", "Use.cls"] {
             assert_clean(&workspace, uri);
+        }
+    }
+
+    // Without what the include defines the routine does not parse, and has no expansion.
+    #[test]
+    fn a_routine_whose_expansion_failed_is_expanded_again_once_its_include_changes() {
+        let main = [(
+            "Main.mac",
+            "ROUTINE Main\n#include Macros\n\t$$$SAY \"hi\"\n\tQuit\n",
+        )];
+        let inc = |server: &atelier::FakeServer, version: &str, say: &str| {
+            let text = format!("ROUTINE Macros [Type=INC]\n#define SAY {say}\n");
+            server.doc("Macros.inc", version, &text);
+        };
+        // The include is not there, then is; breaks the routine, then is mended.
+        let (server, workspace) = served(&main);
+        let missing = messages(&workspace, "Main.mac");
+        assert!(missing[0].starts_with("Cannot find include"), "{missing:?}");
+        inc(&server, "t1", "Write");
+        assert_clean(&workspace, "Main.mac");
+        inc(&server, "t2", ")))(");
+        assert!(workspace.document_symbol("Main.mac".to_string()).is_none());
+        assert_eq!(messages(&workspace, "Main.mac").len(), 1);
+        inc(&server, "t3", "Write");
+        assert!(workspace.document_symbol("Main.mac".to_string()).is_some());
+        assert_clean(&workspace, "Main.mac");
+        // The server fails at the first call, then answers.
+        let (server, workspace) = served(&main);
+        inc(&server, "t1", "Write");
+        server.down(true);
+        let on_trust = messages(&workspace, "Main.mac");
+        assert!(on_trust[0].contains("taken on trust"), "{on_trust:?}");
+        server.down(false);
+        assert_clean(&workspace, "Main.mac");
+        // A first expansion meets the text held for another routine, mended since.
+        let (server, workspace) = served(&[("One.mac", "ROUTINE One\n#include Macros\n\tQuit\n")]);
+        inc(&server, "t1", ")))(");
+        assert_clean(&workspace, "One.mac");
+        inc(&server, "t2", "Write");
+        workspace.open("Main.mac".to_string(), main[0].1.to_string());
+        assert_clean(&workspace, "Main.mac");
+        // The workspace's own include, broken and mended.
+        let workspace = Workspace::native(None, None);
+        workspace.open("Main.mac".to_string(), main[0].1.to_string());
+        for (say, clean) in [(")))(", false), ("Write", true)] {
+            let text = format!("ROUTINE Macros [Type=INC]\n#define SAY {say}\n");
+            workspace.open("Macros.inc".to_string(), text);
+            assert_eq!(messages(&workspace, "Main.mac").is_empty(), clean);
         }
     }
 
