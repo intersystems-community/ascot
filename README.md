@@ -279,6 +279,7 @@ IRIS; `iris` says which:
   and `%SYS` when left out; `latest` serves as the tag there too.
 - `--iris http://user:password@host:port[/prefix]` with `--iris-namespace`
   (default `%SYS`): a live connection to IRIS through the Atelier REST API.
+  `ascot lsp` and `ascot mcp` hold what it answers for an hour.
 - `--iris path/to/declarations.ascot.decls`: a declaration file, a released
   one or one you [built yourself](#build-your-own-declaration-files). No REST
   requests, and no instance needed.

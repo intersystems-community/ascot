@@ -337,9 +337,11 @@ mod guarantees {
             let text = format!("ROUTINE AscotLiveFollowed\n{label}()\n\tQuit\n");
             probe.save("AscotLiveFollowed.mac", &text);
         };
+        let compile = || probe.compile("AscotLiveFollowed.mac");
         probe.class("AscotLive.Followed", "Foo");
         include("FOLLOWED");
         routine("Foo");
+        compile();
         let (workspace, _) = probe.workspace();
         let text = "ROUTINE Use\n#include AscotLiveFollowed\n\tDo ##class(AscotLive.Followed).Foo()\n\tDo Foo^AscotLiveFollowed()\n\tWrite $$$FOLLOWED\n\tQuit\n";
         workspace.open("Use.mac".to_string(), text.to_string());
@@ -348,7 +350,10 @@ mod guarantees {
         let no_method =
             "Cannot find member 'Foo' in Class 'AscotLive.Followed'; did you mean: Bar?";
         assert_eq!(messages(&workspace, "Use.mac"), [no_method]);
+        // A routine that was compiled is read from what the compile made of it.
         routine("Bar");
+        assert_eq!(messages(&workspace, "Use.mac"), [no_method]);
+        compile();
         let no_label = "Cannot find label 'Foo' in routine 'AscotLiveFollowed'";
         assert_eq!(messages(&workspace, "Use.mac"), [no_method, no_label]);
         include("OTHER");
