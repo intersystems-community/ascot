@@ -117,12 +117,10 @@ pub enum DocKind {
     Rtn,
 }
 
-// A header name qualified by kind: `#include X` and `$$^X` are different lookups. A class looked
-// up by a SQL name is a `Cls` under its `sql_key`.
+// A header name qualified by kind: `#include X` and `$$^X` are different lookups.
 pub(crate) type Name = (DocKind, String);
 
-// The lookup of a class by the SQL name of its `kind`, a table or a procedure, as a name: no class
-// is named with a space, and SQL doesn't mind case.
+// The `Cls` name a lookup by SQL name goes under: its space keeps it from being a class's.
 pub(crate) fn sql_key(kind: &str, schema: &str, name: &str) -> String {
     format!("{kind} {schema}.{name}").to_ascii_uppercase()
 }
@@ -286,12 +284,11 @@ pub trait IrisContext: Send + Sync {
     fn find_sql_proc(&self, _schema: &str, _name: &str) -> Result<Option<String>, String> {
         Err("the context does not answer SQL names".to_string())
     }
-    /// Tells that a call of the workspace that reads a check or an expansion begins: a request,
-    /// in which a context that validates what it holds against a server asks about a name once.
+    /// A workspace call that reads a check or an expansion begins: a request, in which
+    /// `changed` asks about a name once.
     fn begin_request(&self) {}
-    /// Validates those of `names` it holds an answer for from an earlier request, and returns
-    /// the names whose answer has changed. A context whose answers never change, as a
-    /// declaration file's, returns none.
+    /// Asks again about those of `names` answered in an earlier request, and returns the ones
+    /// whose answer has changed.
     fn changed(&self, _names: &[(DocKind, String)]) -> Vec<(DocKind, String)> {
         Vec::new()
     }
@@ -497,8 +494,6 @@ impl WorkspaceStruct {
         self.implicit_definitions.take();
     }
 
-    // The environment validates what it holds of `names`; what it finds changed stales what was
-    // built on it as a document of that name does.
     fn forget_changed(&self, names: &[Name]) {
         let Some(iris) = &self.iris else {
             return;
@@ -512,9 +507,7 @@ impl WorkspaceStruct {
         }
     }
 
-    // The names the checks of `uris` took from outside the workspace are validated, in one call.
-    // A workspace routine's labels come from its expansion, so that routine's includes count
-    // too; an `expansion` itself took include files alone.
+    // One `changed` for all of `uris`, so that one query asks about all their classes.
     fn refresh<'a>(&self, uris: impl IntoIterator<Item = &'a str>, expansion: bool) {
         if self.iris.is_none() {
             return;
@@ -530,6 +523,7 @@ impl WorkspaceStruct {
                 continue;
             }
             names.extend(deps(&name).filter(outside));
+            // A workspace routine's labels come from its expansion: its server includes count too.
             let routines = deps(&name).filter(|dep| dep.0 == DocKind::Rtn && !outside(dep));
             names.extend(routines.flat_map(includes));
         }
@@ -538,13 +532,11 @@ impl WorkspaceStruct {
         self.forget_changed(&names);
     }
 
-    // Whether `uri`'s parse or expansion is still to be made.
     fn unmade(&self, uri: &str) -> bool {
         (self.doc(uri)).is_some_and(|cell| cell.borrow().details.is_none())
     }
 
-    // `uri`'s expansion, the server's include files in it validated before it is reused. One
-    // made here met them as they were held, so it goes through the same pass again.
+    // `uri`'s expansion, its server includes validated. One made here took them as held: once more.
     fn expanded(&self, uri: &str) -> Result<Arc<RtnDetails>, Vec<Diagnostic>> {
         self.refresh([uri], true);
         let made = self.unmade(uri);
@@ -978,8 +970,7 @@ impl WorkspaceStruct {
         {
             *slot = Some(result);
         }
-        // The check just made is returned the way a cached one is: what it took from outside
-        // the workspace is validated first, and it is made again if that has changed.
+        // Made from answers as held: validated like a cached one, and made again if one changed.
         self.ensure_checked(uri)
     }
 }
@@ -1163,8 +1154,6 @@ impl Workspace {
         self.borrow_mut().diagnostic_filter = filter;
     }
 
-    // A call that reads an analysis is one request to the environment, which validates what it
-    // holds once in it.
     fn begin_request(&self) {
         if let Some(iris) = &self.borrow().iris {
             iris.begin_request();

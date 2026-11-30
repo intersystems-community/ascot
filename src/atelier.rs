@@ -2,10 +2,9 @@
 //! `IrisContext` ascot makes out of them: the `%Dictionary` queries behind `get_cls`, and the
 //! parsing behind `get_rtn`. ascot's own `Atelier` is `RawAtelier` (native only).
 //!
-//! A native build (`ascot analyze`, `lsp`, `mcp`) holds an answer for `CACHE_TTL` and validates
-//! nothing. The wasm build has no clock: each call that reads a check is one request, in which
-//! `IrisContext::changed` asks the server, once, whether what the check took of it has changed.
-//! `server_tests` lists what that guarantees about a server, and tests it.
+//! A native build (`ascot analyze`, `lsp`, `mcp`) uses an answer for `CACHE_TTL`. The wasm build
+//! has no clock: there each call that reads a check has `IrisContext::changed` ask the server
+//! again about what the check took. `server_tests` lists what that guarantees, and tests it.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
@@ -30,20 +29,15 @@ use crate::{DocKind, Name};
 
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 
-// The classes one query asks the `TimeChanged` of. `/action/query` takes 380 `?` arguments and
-// fails with <STACK> at 381: measured on IRIS 2026.2 only.
+// `/action/query` fails with <STACK> at 381 `?` arguments: measured on IRIS 2026.2 only.
 const CLASSES_PER_QUERY: usize = 300;
 
-// When an answer was given or confirmed: natively the time, from which it stands for
-// `CACHE_TTL`; where what is held is validated, the request, which asks about it no more.
 #[derive(Clone, Copy)]
 enum Asked {
     At(Instant),
     In(u64),
 }
 
-// An answer, and the version the server gave with it, if it gives one. Where what is held is
-// validated, a lookup that failed is held as its answer too, to be asked about again.
 #[derive(Clone)]
 struct Held<A> {
     answer: A,
@@ -53,7 +47,6 @@ struct Held<A> {
 
 type Cache<A> = Mutex<HashMap<String, Held<A>>>;
 
-// A SQL name's class, with the question that is asked again to validate it.
 #[derive(Clone)]
 struct SqlClass {
     class: Result<Option<String>, String>,
@@ -62,14 +55,13 @@ struct SqlClass {
     name: String,
 }
 
-// The same answer, however the question spelled the name's case.
+// Only `class` is the answer: the rest is the question, kept for `changed` to ask it again.
 impl PartialEq for SqlClass {
     fn eq(&self, other: &Self) -> bool {
         self.class == other.class
     }
 }
 
-// A document's name and the version of its text.
 type DocVersion = (String, String);
 
 // The document a routine's labels were read from, and the labels.
@@ -82,13 +74,12 @@ fn doc_basename(doc: &str) -> String {
 }
 
 /// The two Atelier REST API requests the lookups are made of, for a host with its own connection.
-/// Each answer is the server's at the time of the call: `AtelierContext` holds what it learned.
+/// An implementation caches nothing: `AtelierContext` does.
 pub trait Atelier: Send + Sync {
     /// The rows of `/action/query` as a JSON array, each an object keyed by column name.
     fn query(&self, sql: &str, params: &[&str]) -> Result<String, String>;
-    /// The document `/doc/{name}`: its text and Atelier's `ts` as its version; `Doc::Unchanged`
-    /// when it still is `version`, what `Doc::Content` last answered for it; `Doc::Absent` when
-    /// there is no such document, or no longer.
+    /// The document `/doc/{name}`: its text, and Atelier's `ts` as its version; `Doc::Unchanged`
+    /// if `version` is still that; `Doc::Absent` if there is no such document.
     fn get_doc(&self, name: &str, version: Option<&str>) -> Result<Doc, String>;
     /// The uri the host opens the document under, if it has one.
     fn doc_uri(&self, _name: &str) -> Option<String> {
@@ -112,30 +103,23 @@ impl Atelier for crate::bindings::Atelier {
     }
 }
 
-/// The `IrisContext` that looks code up through an `Atelier`, caching what it finds: for an hour
-/// natively, and in the wasm build to the next call that reads a check, which validates it. It
-/// reports a change once, so it serves one workspace.
+/// The `IrisContext` that looks code up through an `Atelier`, caching what it finds.
+/// It serves one workspace: `changed` reports a change once.
 pub struct AtelierContext {
     atelier: Box<dyn Atelier>,
     // Set once the instance has answered that `%Dictionary.CompiledIndex` has no `_Deferred`
     // column. For IRIS 2025.1, the last release without deferred indexes: when 2025.1 retires,
     // drop this and the retry in `all_mem_rows`, and ask for `_Deferred` directly.
     no_deferred_column: AtomicBool,
-    // Whether what is held is validated at each request, as the wasm build does.
     validates: bool,
-    // The request under way, and how many requests to the server have failed in it.
     request: AtomicU64,
     failures: AtomicU64,
-    // Each class with its `TimeChanged` as the version.
     cls_cache: Cache<Result<Option<ClassInfo>, String>>,
-    // By document name, each with Atelier's `ts` as the version.
     routine_cache: Cache<Result<Option<Source>, String>>,
     rtn_cache: Mutex<HashMap<String, ReadRoutine>>,
-    // Whether a routine without source has an OBJ.
     obj_cache: Cache<Result<bool, String>>,
-    // By `sql_key`, tables and procedures apart.
+    // By `schema.name` in upper case, tables and procedures apart.
     sql_cache: Cache<SqlClass>,
-    // The names whose answer `changed` has found changed, until it hands them on.
     changed: Mutex<Vec<Name>>,
 }
 
@@ -206,7 +190,6 @@ impl IrisContext for AtelierContext {
             .filter(|(kind, name)| *kind == DocKind::Cls && self.unvalidated(&self.cls_cache, name))
             .map(|(_, name)| name.as_str())
             .collect();
-        // The classes in one query; a document, or what has no version, by a request of its own.
         let versions = self.class_versions(&classes);
         for cls in classes {
             let _ = self.class_held(cls, Some(&versions));
@@ -233,8 +216,7 @@ impl IrisContext for AtelierContext {
 }
 
 impl AtelierContext {
-    /// One that validates what it holds at each request, as the wasm build's does: for the
-    /// tests of that on a native target.
+    /// The context the wasm build makes, for tests on a native target.
     #[doc(hidden)]
     pub fn validating(atelier: impl Atelier + 'static) -> Self {
         Self {
@@ -243,9 +225,9 @@ impl AtelierContext {
         }
     }
 
-    // Whether an answer is used as it is: natively for its hour; where it is validated, by a
-    // lookup always, and by `changed` in the request that has asked about it, or in which two
-    // requests have failed.
+    // A lookup asks nothing about what is held: `changed` does, for the names of a check
+    // together. It stops at a request's second failure: one may be a single document's, two
+    // are a server that is down.
     fn stands(&self, asked: Asked, validate: bool) -> bool {
         match asked {
             Asked::At(at) => at.elapsed() < CACHE_TTL,
@@ -257,7 +239,6 @@ impl AtelierContext {
         }
     }
 
-    // Whether an answer is held under `key` that `changed` is still to ask about in this request.
     fn unvalidated<A>(&self, cache: &Cache<A>, key: &str) -> bool {
         let asked = cache.lock().unwrap().get(key).map(|held| held.asked);
         asked.is_some_and(|asked| matches!(asked, Asked::In(_)) && !self.stands(asked, true))
@@ -267,7 +248,7 @@ impl AtelierContext {
         self.failures.fetch_add(1, Ordering::Relaxed);
     }
 
-    // Natively nothing is validated, so nothing is found changed.
+    // Natively no change is reported, though an answer read again after its hour may differ.
     fn note(&self, kind: DocKind, name: &str, changed: bool) {
         if changed && self.validates {
             let mut names = self.changed.lock().unwrap();
@@ -275,9 +256,6 @@ impl AtelierContext {
         }
     }
 
-    // The answer held under `key`, and whether it replaced a different one. A lookup takes it as
-    // it is; with none held, or to `validate` it, `ask` answers with the server's and its version.
-    // If `ask` fails, what is held stands; with none held where one is validated, `failed` is.
     fn held<A: Clone + PartialEq>(
         &self,
         cache: &Cache<A>,
@@ -295,6 +273,7 @@ impl AtelierContext {
         let (answer, version) = match (ask(known), known) {
             (Ok(asked), _) => asked,
             (Err(_), Some(held)) => (held.answer.clone(), held.version.clone()),
+            // The failure is the answer held: what the server answers once it is back is a change.
             (Err(err), None) if self.validates => (failed(err), String::new()),
             (Err(err), None) => return Err(err),
         };
@@ -314,8 +293,6 @@ impl AtelierContext {
         Ok((held, changed))
     }
 
-    // `cls` as it is held, read where it is not; for `changed`, validated against `versions`,
-    // what one query answered for the classes it asked about.
     fn class_held(
         &self,
         cls: &str,
@@ -334,9 +311,8 @@ impl AtelierContext {
                 Some(version) if found && *version == held.version => kept(),
                 Some(_) => read()?,
             };
-            // A compile removes the row of each class it compiles until it ends (IRIS 2026.2:
-            // 40 ms for 150 small classes): one found before is gone only if its definition
-            // is, and keeps its copy to the next request otherwise.
+            // A compile takes a class's compiled row away for a time and leaves its definition
+            // (IRIS 2026.2): a class found before is gone only if its definition is.
             let compiling = found && matches!(answer.0, Ok(None)) && self.defined(cls)?;
             Ok(if compiling { kept() } else { answer })
         };
@@ -345,18 +321,16 @@ impl AtelierContext {
         held.answer
     }
 
-    // Whether `cls` has a definition, which a compile of it leaves in place.
     fn defined(&self, cls: &str) -> Result<bool, String> {
         let sql = "SELECT Name FROM %Dictionary.ClassDefinition WHERE Name = ?";
         Ok(!self.rows(sql, &[cls])?.is_empty())
     }
 
-    // The `TimeChanged` of each of `classes` there is: every compile of a class changes it.
+    // A class's version: IRIS gives it another `TimeChanged` at every compile.
     fn class_versions(&self, classes: &[&str]) -> Result<HashMap<String, String>, String> {
         let mut versions = HashMap::new();
         for classes in classes.chunks(CLASSES_PER_QUERY) {
-            // The first name again fills the list to a power of two: the server compiles a
-            // statement for each length it meets.
+            // The first name pads the list to a power of two: IRIS compiles a statement per length.
             let asked = (classes.len().next_power_of_two()).min(CLASSES_PER_QUERY);
             let mut names = classes.to_vec();
             names.resize(asked, classes[0]);
@@ -372,9 +346,6 @@ impl AtelierContext {
         Ok(versions)
     }
 
-    // `cls` and its `TimeChanged`. Where what is held is validated, the rows of a class, which
-    // several queries read, must be of one compile of it: they are read between two readings of
-    // its state, and again while those differ, three times at most.
     fn class(&self, cls: &str) -> Result<(Option<ClassInfo>, String), String> {
         if !self.validates {
             let info = class_infos(self, "= ?", &[cls])?.into_values().next();
@@ -388,14 +359,13 @@ impl AtelierContext {
         Err("it kept changing while it was read".to_string())
     }
 
-    // `cls` as read between two readings of its state, or none if they differ, or if a compile
-    // is writing the class's own members.
     fn class_once(&self, cls: &str) -> Result<Option<(Option<ClassInfo>, String)>, String> {
         let Some(state) = self.class_state(cls)? else {
             return Ok(Some((None, String::new())));
         };
         let field = |key| state.get(key).and_then(Value::as_str).unwrap_or_default();
-        // A compile that failed leaves the definition's `TimeChanged` too, with its error.
+        // IRIS 2026.2: a class has its definition's `TimeChanged` while a compile writes its own
+        // members, and after a compile that failed, with its error.
         if field("TimeChanged") == field("Defined") && field("ClassCompileError").is_empty() {
             return Ok(None);
         }
@@ -404,8 +374,8 @@ impl AtelierContext {
         Ok((self.class_state(cls)?.as_ref() == Some(&state)).then_some((info, version)))
     }
 
-    // `cls`'s state (IRIS 2026.2). A compile gives the class its definition's `TimeChanged`
-    // while it writes the class's own members, then two of its own, the inherited members
+    // What moves when a compile or a save falls between the queries of `class_infos` (IRIS
+    // 2026.2): a compile gives the class two `TimeChanged` of its own, inherited members still
     // written under the first; a save changes the definition's, and what some columns answer.
     fn class_state(&self, cls: &str) -> Result<Option<Value>, String> {
         let rows = |table| {
@@ -421,8 +391,6 @@ impl AtelierContext {
         Ok(self.rows(&sql, &[cls])?.into_iter().next())
     }
 
-    // The class the first of `queries` names for a SQL name, held under `key` with the question:
-    // there being no version, validating it is asking again.
     fn sql_class(
         &self,
         key: &str,
@@ -440,8 +408,7 @@ impl AtelierContext {
         let ask = |held: Option<&Held<SqlClass>>| {
             let mut class = self.first_name(&queries, &[schema, name])?;
             let old = held.and_then(|held| held.answer.class.clone().ok()?);
-            // The class a name stood for has no row while it compiles, and the name none: it
-            // stands while that class has a definition, and is asked again once the row is back.
+            // While a class's row is away (see `class_held`), its SQL names answer no class.
             if let (None, Some(old)) = (&class, old) {
                 class = match self.class_versions(&[&old])?.is_empty() {
                     true => self.defined(&old)?.then_some(old),
@@ -478,7 +445,7 @@ impl AtelierContext {
             .map_err(|err| format!("query answered with other than rows: {err}"))
     }
 
-    // The document `name`: one without content is as good as none, whatever the host says.
+    // An existing document with no content is as good as none.
     fn doc(&self, name: &str, version: Option<&str>) -> Result<Doc, String> {
         let doc = self.atelier.get_doc(name, version);
         Ok(match doc.inspect_err(|_| self.fail())? {
@@ -497,7 +464,7 @@ impl AtelierContext {
     // (or include resolution) is needed on our side.
     fn routine(&self, name: &str, validate: bool) -> Result<Option<RoutineInfo>, String> {
         let held = self.rtn_cache.lock().unwrap().get(name).cloned();
-        // Where they are validated, a lookup takes the labels held as they are.
+        // Not natively: the labels have no hour of their own, their document does.
         if let (Some((_, info)), true, false) = (&held, self.validates, validate) {
             return Ok(info.clone());
         }
@@ -505,10 +472,9 @@ impl AtelierContext {
         let (source, mut changed) = self.fetch_routine(&docs, validate)?;
         let (read, source) = source.unzip();
         let info = match (source, &held) {
-            // The labels of this document at this version are read already.
             (Some(_), Some((from, info))) if *from == read && !changed => info.clone(),
             (Some(source), _) => Some(crate::routine_info(&source.text, source.uri)),
-            // Without source, its OBJ says whether it exists; that has no version.
+            // Without source, its OBJ says whether it exists.
             (None, _) => {
                 let obj = |_: Option<&Held<Result<bool, String>>>| {
                     let names = routine_names(self, &format!("{name}.obj"))?;
@@ -519,8 +485,7 @@ impl AtelierContext {
                 exists.answer?.then(RoutineInfo::default)
             }
         };
-        // Another text under the same labels is no change to who calls them; with no labels
-        // held, the lookup had failed, and its answer is one.
+        // By the labels: a caller sees no other change. None held means the lookup had failed.
         let relabeled = held.map_or(changed, |(_, old)| old != info);
         self.note(DocKind::Rtn, name, relabeled);
         let read = (read, info.clone());
@@ -531,8 +496,6 @@ impl AtelierContext {
         Ok(info)
     }
 
-    // The first of `docs` that exists, with its name and version, and whether a document asked
-    // on the way is no longer what it was held to be. Each is held under its own name.
     fn fetch_routine(
         &self,
         docs: &[String],
@@ -547,8 +510,7 @@ impl AtelierContext {
                     .map(|held| held.version.as_str())
                     .filter(|version| !version.is_empty());
                 let mut answer = self.doc(doc, known)?;
-                // IRIS answers 404 for a document during part of every save: a text held is
-                // gone only if a second request has none either.
+                // IRIS answers 404 for a document during part of every save: asked once more.
                 if held.is_some() && matches!(answer, Doc::Absent) {
                     answer = self.doc(doc, known)?;
                 }
@@ -573,7 +535,7 @@ impl AtelierContext {
         Ok((None, changed))
     }
 
-    // The first of `docs` that exists, asked of the server and not held.
+    // The first of `docs` that exists.
     #[cfg(feature = "declare")]
     pub(crate) fn first_doc(
         &self,

@@ -183,7 +183,7 @@ impl Atelier for RawAtelier {
 
     fn get_doc(&self, name: &str, version: Option<&str>) -> Result<Doc, String> {
         let mut request = self.get(&format!("{}/doc/{}", self.base_url, percent_encode(name)))?;
-        // IRIS answers 304 without a body to the `ts` the document still has.
+        // IRIS answers 304 to the `ts` the document still has.
         if let Some(version) = version {
             request = request.header("If-None-Match", version);
         }
@@ -199,7 +199,6 @@ impl Atelier for RawAtelier {
             .and_then(Value::as_array)
             .map(|lines| lines.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
-        // Without a `ts` the version is empty, which is none.
         let version = result.and_then(|result| result.get("ts")?.as_str());
         Ok(Doc::Content(DocText {
             text: lines.join("\n"),
