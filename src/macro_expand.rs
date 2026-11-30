@@ -351,7 +351,9 @@ impl SourceMap {
             };
             // A body can paste a later argument before an earlier one.
             if start > end {
-                (start, end) = (last.1.range.start, first.1.range.end);
+                let pieces = (self.vec[i..=j].iter()).filter(|piece| piece.1.uri == first.1.uri);
+                start = pieces.clone().map(|piece| piece.1.range.start).min()?;
+                end = pieces.map(|piece| piece.1.range.end).max()?;
             }
             return Some((&first.1, start..end, Fidelity::Inexact));
         }
