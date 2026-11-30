@@ -1188,12 +1188,12 @@ pub trait CommandLike {
 
 #[derive(Grammar)]
 pub enum CatchTarget {
-    NoWrap(Variable),
-    Wrap(Paren<Variable>),
+    NoWrap(Ranged<Variable>),
+    Wrap(Paren<Ranged<Variable>>),
 }
 
 impl Deref for CatchTarget {
-    type Target = Variable;
+    type Target = Ranged<Variable>;
 
     fn deref(&self) -> &Self::Target {
         match self {
@@ -1507,7 +1507,7 @@ pub enum DimType {
 
 #[derive(Grammar)]
 pub struct ForIterator {
-    pub var: Variable,
+    pub var: Ranged<Variable>,
     pub eq: SGapXMGap<StringEq!("=")>,
     pub specs: VecSep<ForSpec, CommaSep<SGap, MGap>>,
 }
