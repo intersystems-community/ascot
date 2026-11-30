@@ -44,7 +44,7 @@ ascot reads `"0.0.0"` and every version whose first two numbers are those of its
 
 The versions below `1.0.0` are drafts: the format becomes `1.0.0` when ascot does, and ascot 1.0.0 may stop reading them, `"0.0.0"` included.
 
-A style file with a key this ascot doesn't know is refused whatever its version. When the file states a later version, such as `"0.1.4"`, the message names both versions: the key is probably new, and a newer ascot reads it.
+A style file with a key or value this ascot doesn't know is refused whatever its version. If that version is neither `"0.0.0"` nor ascot's own, as with `"0.1.4"`, the message names both versions: the key or value is probably new, and a newer ascot reads it.
 
 | Version | Since ascot | What it holds |
 |---|---|---|

@@ -153,19 +153,20 @@ pub fn parse(json: &str) -> Result<Style, String> {
 pub fn from_value(input: Value) -> Result<Style, String> {
     // Before the keys are read: a style of another format may hold some this ascot doesn't know.
     check_version(&input["version"])?;
-    let style: Style = serde_json::from_value(input.clone()).map_err(|err| err.to_string())?;
+    let unknown = |what: String| match input["version"].as_str() {
+        None | Some(UNVERSIONED | STYLE_VERSION) => what,
+        // Likely new in the stated format, not a typo: the versions say to upgrade ascot.
+        Some(version) => {
+            format!("{what} in a style of format {version:?}; this ascot reads \"{STYLE_VERSION}\"")
+        }
+    };
+    let style: Style =
+        serde_json::from_value(input.clone()).map_err(|err| unknown(err.to_string()))?;
     // The generated types ignore keys they don't know; a misspelled one must not silently do
     // nothing, so compare against what was actually understood.
     let known = serde_json::to_value(&style).map_err(|err| err.to_string())?;
     if let Some(key) = unknown_key(&input, &known, "") {
-        return Err(match style.version.as_deref() {
-            None | Some(UNVERSIONED | STYLE_VERSION) => format!("unknown field `{key}`"),
-            // Likely a key of the stated format, not a typo: the versions say to upgrade ascot.
-            Some(version) => format!(
-                "unknown field `{key}` in a style of format {version:?}; this ascot reads \
-                 \"{STYLE_VERSION}\""
-            ),
-        });
+        return Err(unknown(format!("unknown field `{key}`")));
     }
     validate(&style)?;
     Ok(style)
@@ -455,21 +456,28 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_key_names_both_versions_if_the_style_states_another() {
-        let refused =
-            |version: &str| parse(&format!(r#"{{{version}"newRule": true}}"#)).unwrap_err();
-        assert_eq!(
-            refused(r#""version": "0.1.4", "#),
-            format!(
-                r#"unknown field `newRule` in a style of format "0.1.4"; this ascot reads "{STYLE_VERSION}""#
-            )
-        );
-        // A line break in the stated version is printed escaped.
-        assert!(refused(r#""version": "0.1.\n", "#).contains(r#"format "0.1.\n";"#));
-        let own = format!(r#""version": "{STYLE_VERSION}", "#);
-        let unversioned = format!(r#""version": "{UNVERSIONED}", "#);
-        for version in ["", r#""version": null, "#, &unversioned, &own] {
-            assert_eq!(refused(version), "unknown field `newRule`", "{version}");
+    fn an_unknown_key_or_value_names_both_versions_if_the_style_states_another() {
+        for (rest, unknown) in [
+            (r#""newRule": true"#, "unknown field `newRule`"),
+            (
+                r#""command": {"form": "medium"}"#,
+                "unknown variant `medium`, expected `long` or `short`",
+            ),
+        ] {
+            let refused = |version: &str| parse(&format!("{{{version}{rest}}}")).unwrap_err();
+            assert_eq!(
+                refused(r#""version": "0.1.4", "#),
+                format!(
+                    r#"{unknown} in a style of format "0.1.4"; this ascot reads "{STYLE_VERSION}""#
+                )
+            );
+            // A line break in the stated version is printed escaped.
+            assert!(refused(r#""version": "0.1.\n", "#).contains(r#"format "0.1.\n";"#));
+            let own = format!(r#""version": "{STYLE_VERSION}", "#);
+            let unversioned = format!(r#""version": "{UNVERSIONED}", "#);
+            for version in ["", r#""version": null, "#, &unversioned, &own] {
+                assert_eq!(refused(version), unknown, "{version}");
+            }
         }
     }
 
