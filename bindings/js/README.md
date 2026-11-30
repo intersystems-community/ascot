@@ -143,7 +143,8 @@ every later call waits behind it; and one that fails leaves what it was for take
 in any call, until `setEnv` or an edit stales that check.
 
 Dispose of a workspace that is no longer needed, `workspace[Symbol.dispose]()`: one that is
-only dropped is checked to the end first.
+only dropped is checked to the end first. Waiting for the 300 ms never keeps a Node process
+alive, but checking that has begun can, until it is done.
 
 ## License
 

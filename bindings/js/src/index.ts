@@ -82,7 +82,9 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 function arm(ms: number) {
 	clearTimeout(timer);
 	timer = setTimeout(checkOne, ms);
-	// A document left to check never keeps a Node process alive; a browser's timer is a number.
+	// The quiet time never keeps a Node process alive. A pass under way can, to its end: a check
+	// that suspended on a lookup leaves jco's timers referenced for some 10 ms, and the next
+	// begins within them. A browser's timer is a number.
 	timer.unref?.();
 }
 

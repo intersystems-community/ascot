@@ -139,7 +139,7 @@ test("a workspace checked to the end, disposed, or whose check fails is left alo
 });
 
 // With nothing else to do, the process ends before the documents are checked.
-test("a document left to check does not keep the process alive", () => {
+test("the wait for the quiet time does not keep the process alive", () => {
   const script = `
     import { createWorkspace, IrisContext } from ${JSON.stringify(new URL("../dist/index.js", import.meta.url).href)};
     let lookups = 0;
