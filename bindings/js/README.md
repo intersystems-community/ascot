@@ -62,7 +62,9 @@ const connected = await createWorkspace(new MyIris());
 
 Or extend `Atelier` with the two Atelier REST API requests, `query` (the rows of
 `/action/query` as a JSON array) and `getDoc` (the document `/doc/{name}`), and let ascot make
-the lookups itself:
+the lookups itself. Put `"latest"` or a declaration file ahead of it: a list of sources is asked
+in order, the first that holds a document answering for it, and what the declarations answer
+is never asked of the server.
 
 ```ts
 import { Atelier, type Doc } from "@intersystems-community/ascot";
@@ -73,25 +75,33 @@ class MyAtelier extends Atelier {
   }
 }
 
-const connected = await createWorkspace(new MyAtelier());
+// The system classes and include files from the bundled declarations, your own from the server.
+const connected = await createWorkspace(["latest", new MyAtelier()]);
 ```
 
 `getDoc` gives one of three answers. `{ tag: "content", val: { text, version } }` is the
 document: its lines joined with `\n`, and Atelier's `ts` as its version. `{ tag: "unchanged" }`
 says the document still is the `version` passed in, the one `content` last answered for it:
-send it as `If-None-Match`, and IRIS answers 304 when it is. `{ tag: "absent" }` says there is
-no such document, or no longer.
+send it as `If-None-Match`, and IRIS answers 304 when it is. A host may always answer `content`
+instead; `unchanged` only saves the transfer. `{ tag: "absent" }` says there is no such
+document, or no longer.
 
-Answer every request from the server, never from a cache. ascot keeps what it learned and, at
-each call of the workspace, asks whether what the call uses has changed: a class by one query
-for all the classes of a document, a routine or include file by `getDoc` with its version. A
-document that used something that changed is checked again at that call, without being edited,
-so a host needs no cache or timer of its own.
+Answer every request from the server, never from a cache: ascot keeps what it learned. A call
+that reads a document's check (`diagnostics`, `inlayHint`, `hover`, `definition`, `references`,
+`codeActions`) asks the server whether what the check took from it has changed, and checks the
+document again if it has, without the document being edited; `documentSymbol` and
+`workspaceSymbol` ask about the include files of the routines they outline. So a host needs no
+cache or timer of its own. The other documents that used what changed are checked again at
+their own next call, and no call returns their uris: a host that shows diagnostics asks for
+them again for the documents it shows.
 
-A list of these is asked in order, the first source that holds a document answering for it, so
-`createWorkspace([fs.readFileSync(".ascot/iris-community-2026.2.ascot.decls"), new MyAtelier()])`
-reads the system classes from the file and your own from the server. `setEnv` takes the same, and
-rejects a declaration file that doesn't read, the sources in force staying.
+Such a call waits for the server's answer, so a request must fail quickly when the server is
+unreachable. With an `Atelier` alone, every system include file is asked about at every such
+call: 46 requests on IRIS 2026.2.
+
+`setEnv` takes what `createWorkspace` takes, a declaration file's bytes among them, as in
+`[fs.readFileSync(".ascot/iris-community-2026.2.ascot.decls"), new MyAtelier()]`, and rejects a
+declaration file that doesn't read, the sources in force staying.
 
 `createWorkspace` takes an optional second argument, a `Style` applied to every document:
 
