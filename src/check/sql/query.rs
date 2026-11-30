@@ -85,7 +85,7 @@ impl Walk for QuerySpecificationCore {
 impl Walk for SelectOptionCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            SelectOptionCore::RowLimit(_, value) | SelectOptionCore::RowOffset(_, value) => {
+            SelectOptionCore::RowLimit(_, _, value) | SelectOptionCore::RowOffset(_, _, value) => {
                 value.walk(w)
             }
             _ => {}
@@ -110,20 +110,20 @@ impl Walk for FromClauseCore {
     }
 }
 
-impl<B: tygr::Grammar + Default + Sugar> Walk for TableReferenceListCore<B> {
+impl Walk for TableReferenceListCore {
     fn walk(&self, w: &mut Walker) {
         self.first.walk(w)
     }
 }
 
-impl<B: tygr::Grammar + Default + Sugar> Walk for TableReferenceCore<B> {
+impl Walk for TableReferenceCore {
     fn walk(&self, w: &mut Walker) {
         let TableReferenceCore::Join(table) = self;
         table.walk(w)
     }
 }
 
-impl<B: tygr::Grammar + Default + Sugar> Walk for JoinedTableCore<B> {
+impl Walk for JoinedTableCore {
     fn walk(&self, w: &mut Walker) {
         self.primary.walk(w);
         for (_, join) in &self.joins {
@@ -142,15 +142,6 @@ impl Walk for JoinCore {
                     condition.walk(w)
                 }
             }
-        }
-    }
-}
-
-impl<B: tygr::Grammar + Default + Sugar> Walk for TablePrimaryCore<B> {
-    fn walk(&self, w: &mut Walker) {
-        match self {
-            TablePrimaryCore::Plain(_, table) => table.walk(w),
-            TablePrimaryCore::Paren(_, table) => table.walk(w),
         }
     }
 }
