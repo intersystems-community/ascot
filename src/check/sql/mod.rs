@@ -14,7 +14,7 @@ use tygr_objectscript::cos::VecSep;
 use tygr_objectscript::sql::desugar::Sugar;
 use tygr_objectscript::sql::*;
 use tygr_objectscript::sql::{
-    DottedIdent, Host, HostVariable, Ident, Integer, SQLIdentNonKeyword, Space, Space1, Subscript,
+    DottedIdent, Host, HostVariable, Ident, Integer, SQLIdentNonKeyword, Space, Subscript,
     SubscriptedHost, TargetSpecification, VariableReference,
 };
 
@@ -478,12 +478,6 @@ impl<T: Walk> Walk for (Space, T) {
 impl<T: Walk> Walk for (T, Space) {
     fn walk(&self, w: &mut Walker) {
         self.0.walk(w)
-    }
-}
-
-impl<T: Walk> Walk for (Space1, T) {
-    fn walk(&self, w: &mut Walker) {
-        self.1.walk(w)
     }
 }
 

@@ -11,8 +11,9 @@
 use either::Either;
 use tygr::bnf::{Expr, Rules};
 use tygr::*;
-/// A keyword, `Kw!("READ ONLY", "READONLY")`: its words a blank apart, none the start of a longer word (IRIS
-/// reads `NOTBETWEEN`, `BETWEEN1`, `TOP1` and `%NOINDEXa` as names), in its canonical spelling or others.
+/// A keyword, `Kw!("READ ONLY", "READONLY")`, in its canonical spelling or others. Each word ends itself, none the
+/// start of a longer word (IRIS reads `NOTBETWEEN`, `BETWEEN1`, `TOP1` and `%NOINDEXa` as names), so it needs a
+/// blank only before another word: 2026.2 runs `SELECT*FROM"t"`, `DEFAULT'x'` and `COLLATE%EXACT`.
 pub use tygr_objectscript_macros::Kw;
 
 use crate::convert::VecSep;
@@ -129,23 +130,22 @@ pub enum SpaceUnit {
     MC(BracketedComment),
 }
 
-/// Blanks and comments, possibly none: around punctuation.
-#[derive(Grammar, Clone, Default)]
+/// Blanks and comments, possibly none. Two words stay apart by themselves: a keyword and a number end where no
+/// word goes on (`WordEnd`, `NumberEnd`) and a name takes every letter. A rewrite places one blank, the default,
+/// or `none` beside punctuation.
+#[derive(Grammar, Clone)]
 #[tygr(hidden)]
 pub struct Space(Vec<SpaceUnit>);
 
-/// Blanks and comments, at least one: between two words, which would otherwise fuse.
-#[derive(Grammar, Clone)]
-#[tygr(hidden)]
-pub struct Space1(Vec1<SpaceUnit>);
+impl Space {
+    fn none() -> Self {
+        Space(Vec::new())
+    }
+}
 
-impl Default for Space1 {
+impl Default for Space {
     fn default() -> Self {
-        Space1(
-            Vec1::try_from(vec![SpaceUnit::Raw(Hidden(Raw::new(" ")))])
-                .ok()
-                .expect("one unit"),
-        )
+        Space(vec![SpaceUnit::Raw(Hidden(Raw::new(" ")))])
     }
 }
 
@@ -513,6 +513,12 @@ pub enum IdentifierPart {
 #[tygr(hidden)]
 pub struct WordEnd(IdentifierPart);
 
+/// What a number must not run into, a name's start or a lone `_`: 2026.2 refuses `1AND`, `2ELSE`, `1%a` and
+/// `1_'a'`, and takes `5#3`.
+#[derive(Grammar, Clone)]
+#[tygr(hidden)]
+pub struct NumberEnd(Either<IdentifierStart, StringEq!("_")>);
+
 #[derive(Grammar, Clone)]
 pub struct Identifier(Raw<(IdentifierStart, Vec<IdentifierPart>)>);
 
@@ -580,6 +586,7 @@ pub struct Exponent {
 pub struct Number {
     base: NumberBase,
     exponent: Option<Exponent>,
+    end: NotFollowedBy<NumberEnd>,
 }
 
 #[derive(Grammar, Clone)]
@@ -699,7 +706,7 @@ pub enum ColumnReference {
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
-pub struct UnsignedInteger(pub StringOf1<IsDigit>);
+pub struct UnsignedInteger(pub StringOf1<IsDigit>, NotFollowedBy<NumberEnd>);
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum OrderingOperator {
@@ -738,7 +745,7 @@ pub enum ValueExpressionPrimary {
     #[sugar(percent_call)]
     PercentUnary {
         op: PercentOperator,
-        term: Box<Operand<Space1>>,
+        term: Box<Operand<Space>>,
     },
     #[sugar(position)]
     Position(Kw!("POSITION"), Args<Box<PositionArgs>>),
@@ -804,7 +811,7 @@ fn cast(value: ODBCDateTimeLiteral) -> ValueExpressionPrimaryCore {
     };
     ValueExpressionPrimaryCore::Builtin(Box::new(BuiltinCore::Cast(
         Default::default(),
-        (Default::default(), parenthesized(Box::new(cast))),
+        (Space::none(), parenthesized(Box::new(cast))),
     )))
 }
 
@@ -815,7 +822,7 @@ fn odbc_escape(escape: Box<ODBCEscape>) -> ValueExpressionPrimaryCore {
     }
 }
 
-fn percent_call(op: PercentOperator, term: Box<Operand<Space1>>) -> ValueExpressionPrimaryCore {
+fn percent_call(op: PercentOperator, term: Box<Operand<Space>>) -> ValueExpressionPrimaryCore {
     let arg = match *term {
         Operand::Paren(_, parens) => (*parens.wrapped).desugar(),
         Operand::Plain(_, term) => ValueExpressionCore::one(term.desugar()),
@@ -879,7 +886,7 @@ pub enum BinaryOperator {
     IntDiv(StringEq!("\\")),
 }
 
-/// Terms joined by operators, the first after the blank `B` its place gives it: `Space1` after a keyword,
+/// Terms joined by operators, the first after the blank `B` its place gives it: `Space` after a keyword,
 /// nothing inside parentheses or after an operator.
 #[derive(Grammar, Cloned, Sugar, Desugar)]
 pub struct ValueExpression<B: Grammar + Default = ()> {
@@ -916,8 +923,8 @@ where
     }
 }
 
-/// An operand after the blank `B` its place gives it: `P`, parenthesized, which may do without the blank, or
-/// the plain `T`.
+/// An operand after the blank `B` its place gives it: `P`, parenthesized, which a rewrite places without the
+/// blank, or the plain `T`.
 #[derive(Grammar, Cloned, Sugar, Desugar)]
 #[tygr(inline)]
 pub enum Gapped<B: Grammar + Default, T: Grammar, P: Grammar> {
@@ -945,18 +952,18 @@ pub type OperandCore<B = ()> =
 pub struct Case {
     pub case_kw: Kw!("CASE"),
     pub body: CaseBody,
-    pub else_clause: Option<(Space1, ElseClause)>,
-    pub end_kw: (Space1, Kw!("END")),
+    pub else_clause: Option<(Space, ElseClause)>,
+    pub end_kw: (Space, Kw!("END")),
 }
 
 /// Searched, each WHEN a condition, or simple, each WHEN a value the operand is compared to; 2026.2
 /// rejects a searched CASE without WHEN and takes a simple one.
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum CaseBody {
-    Searched(Vec1<(Space1, When<BooleanValueExpression<Space1>>)>),
+    Searched(Vec1<(Space, When<BooleanValueExpression<Space>>)>),
     Simple(
-        ValueExpression<Space1>,
-        Vec<(Space1, When<ValueExpression<Space1>>)>,
+        ValueExpression<Space>,
+        Vec<(Space, When<ValueExpression<Space>>)>,
     ),
 }
 
@@ -965,22 +972,22 @@ pub enum CaseBody {
 pub struct When<T: Grammar> {
     pub when_kw: Kw!("WHEN"),
     pub operand: T,
-    pub then_kw: (Space1, Kw!("THEN")),
-    pub result: ValueExpression<Space1>,
+    pub then_kw: (Space, Kw!("THEN")),
+    pub result: ValueExpression<Space>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 #[tygr(inline)]
 pub struct ElseClause {
     pub else_kw: Kw!("ELSE"),
-    pub result: ValueExpression<Space1>,
+    pub result: ValueExpression<Space>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 #[tygr(inline)]
 pub struct CastArgs {
     pub expr: ValueExpression,
-    pub as_kw: (Space1, Kw!("AS"), Space1),
+    pub as_kw: (Space, Kw!("AS"), Space),
     pub cast_type: CastTarget,
 }
 
@@ -1098,41 +1105,36 @@ pub enum OptionallyWrapped<T: Grammar> {
 pub enum TrimArgs {
     Full(
         TrimSpecification,
-        ValueExpression<Space1>,
-        Space1,
+        ValueExpression<Space>,
+        Space,
         Kw!("FROM"),
-        ValueExpression<Space1>,
+        ValueExpression<Space>,
     ),
     #[sugar(trim_space)]
     Space(
         TrimSpecification,
-        Option<(Space1, Kw!("FROM"))>,
-        ValueExpression<Space1>,
+        Option<(Space, Kw!("FROM"))>,
+        ValueExpression<Space>,
     ),
     #[sugar(trim_both)]
-    Both(
-        ValueExpression,
-        Space1,
-        Kw!("FROM"),
-        ValueExpression<Space1>,
-    ),
+    Both(ValueExpression, Space, Kw!("FROM"), ValueExpression<Space>),
     #[sugar(trim_both_space)]
     BothSpace(ValueExpression),
 }
 
 fn trim_space(
     spec: TrimSpecification,
-    _: Option<(Space1, Kw!("FROM"))>,
-    expr: ValueExpression<Space1>,
+    _: Option<(Space, Kw!("FROM"))>,
+    expr: ValueExpression<Space>,
 ) -> TrimArgsCore {
     trim(spec.desugar(), string(" "), expr.desugar())
 }
 
 fn trim_both(
     chars: ValueExpression,
-    _: Space1,
+    _: Space,
     _: Kw!("FROM"),
-    expr: ValueExpression<Space1>,
+    expr: ValueExpression<Space>,
 ) -> TrimArgsCore {
     let both = TrimSpecificationCore::Both(Default::default());
     trim(both, chars.after().desugar(), expr.desugar())
@@ -1145,8 +1147,8 @@ fn trim_both_space(expr: ValueExpression) -> TrimArgsCore {
 
 fn trim(
     spec: TrimSpecificationCore,
-    chars: ValueExpressionCore<Space1>,
-    expr: ValueExpressionCore<Space1>,
+    chars: ValueExpressionCore<Space>,
+    expr: ValueExpressionCore<Space>,
 ) -> TrimArgsCore {
     TrimArgsCore::Full(spec, chars, Default::default(), Default::default(), expr)
 }
@@ -1174,7 +1176,7 @@ pub struct PredictArgs {
     pub with_clause: Option<((Space, Kw!("WITH"), Space), PredictWith)>,
 }
 
-pub type PredictProbabilityUse = Prefix<(Kw!("USE"), Space1), Ident>;
+pub type PredictProbabilityUse = Prefix<(Kw!("USE"), Space), Ident>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum PredictWith {
@@ -1195,7 +1197,7 @@ pub struct PredictAssignment {
 pub struct ProbabilityArgs {
     pub model: Ident,
     pub use_clause: Option<(Space, PredictProbabilityUse)>,
-    pub for_clause: Option<(Space1, Prefix<Kw!("FOR"), ValueExpression<Space1>>)>,
+    pub for_clause: Option<(Space, Prefix<Kw!("FOR"), ValueExpression<Space>>)>,
     pub with_clause: Option<((Space, Kw!("WITH"), Space), PredictWith)>,
 }
 
@@ -1224,9 +1226,9 @@ pub struct JSONKeyValuePairs(
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct JSONNullClause(
     pub Either<Kw!("NULL"), Kw!("ABSENT")>,
-    pub Space1,
+    pub Space,
     pub Kw!("ON"),
-    pub Space1,
+    pub Space,
     pub Kw!("NULL"),
 );
 
@@ -1269,7 +1271,7 @@ pub struct XMLAttributes {
 #[tygr(inline)]
 pub struct XMLAttribute {
     pub expr: ValueExpression,
-    pub alias: Option<((Space1, Kw!("AS"), Space1), Ident)>,
+    pub alias: Option<((Space, Kw!("AS"), Space), Ident)>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -1294,7 +1296,7 @@ pub struct ExtrinsicFunction {
 /// CONVERT takes `SQL_TYPE` for a column, IFNULL(x, y) is NULL when x is not), and `{fn USER}`; `fn` is declared
 /// as ODBC spells it, so the core prints `{fn`.
 pub type ODBCOnlyFunctionEscape =
-    Wrap<(StringEq!("{"), Space, Kw!("fn"), Space1), ODBCOnlyFunction, (Space, StringEq!("}"))>;
+    Wrap<(StringEq!("{"), Space, Kw!("fn"), Space), ODBCOnlyFunction, (Space, StringEq!("}"))>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum ODBCOnlyFunction {
@@ -1456,8 +1458,8 @@ pub enum SetFunctionType {
 pub struct AggregateFunctionArgs {
     pub quantifier: SetQuantifier,
     pub expr: ValueExpression,
-    pub foreach: Option<(Space1, Prefix<(Kw!("%FOREACH"), Space), List>)>,
-    pub afterhaving: Option<(Space1, Kw!("%AFTERHAVING"))>,
+    pub foreach: Option<(Space, Prefix<(Kw!("%FOREACH"), Space), List>)>,
+    pub afterhaving: Option<(Space, Kw!("%AFTERHAVING"))>,
 }
 
 /// DISTINCT, DISTINCT BY (…), or ALL, what a SELECT or an aggregate does without a word; 2026.2 refuses
@@ -1466,10 +1468,10 @@ pub struct AggregateFunctionArgs {
 pub enum SetQuantifier {
     Distinct {
         kw: Kw!("DISTINCT"),
-        by: Option<(Space1, Prefix<(Kw!("BY"), Space), List>)>,
-        space: Space1,
+        by: Option<(Space, Prefix<(Kw!("BY"), Space), List>)>,
+        space: Space,
     },
-    All(#[sugar] Option<(Kw!("ALL"), Space1)>),
+    All(#[sugar] Option<(Kw!("ALL"), Space)>),
 }
 
 pub type List = Parenthesized<VecSep<ValueExpression, ArgSep>>;
@@ -1477,11 +1479,11 @@ pub type List = Parenthesized<VecSep<ValueExpression, ArgSep>>;
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct WindowFunction {
     pub call: WindowFunctionType,
-    pub over_kw: (Space1, Kw!("OVER"), Space),
+    pub over_kw: (Space, Kw!("OVER"), Space),
     pub spec: Parenthesized<(
         Option<WindowPartitionClause>,
         Option<(Space, OrderByClause)>,
-        Option<(Space, Kw!("ROWS"), Space1, WindowFrameExtent)>,
+        Option<(Space, Kw!("ROWS"), Space, WindowFrameExtent)>,
     )>,
 }
 
@@ -1511,7 +1513,7 @@ pub enum WindowFunctionType {
 }
 
 pub type WindowPartitionClause =
-    Prefix<(Kw!("PARTITION BY"), Space1), VecSep<ValueExpression, ArgSep>>;
+    Prefix<(Kw!("PARTITION BY"), Space), VecSep<ValueExpression, ArgSep>>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum WindowFrameExtent {
@@ -1519,8 +1521,8 @@ pub enum WindowFrameExtent {
     Single(WindowFrameBound),
     Between {
         between_kw: Kw!("BETWEEN"),
-        start: (Space1, WindowFrameBound),
-        end: (Space1, Kw!("AND"), Space1, WindowFrameBound),
+        start: (Space, WindowFrameBound),
+        end: (Space, Kw!("AND"), Space, WindowFrameBound),
     },
 }
 
@@ -1545,12 +1547,12 @@ pub enum WindowFrameBound {
     UnboundedFollowing(Kw!("UNBOUNDED FOLLOWING")),
     Preceding(
         Either<UnsignedInteger, StringLiteral>,
-        Space1,
+        Space,
         Kw!("PRECEDING"),
     ),
     Following(
         Either<UnsignedInteger, StringLiteral>,
-        Space1,
+        Space,
         Kw!("FOLLOWING"),
     ),
     CurrentRow(Kw!("CURRENT ROW", "CURRENT ROWS")),
@@ -1587,11 +1589,11 @@ impl<B: Grammar + Default + Sugar> BooleanValueExpressionCore<B> {
     }
 }
 
-/// `OR` and the conditions it joins, or `!`, which needs no blanks.
+/// `OR` and the conditions it joins, or `!`, which the core spells `OR` between blanks.
 #[derive(Grammar, Clone, Sugar, Desugar)]
 #[tygr(inline)]
 pub enum OrBooleanTerm {
-    Or(Space1, Kw!("OR"), BooleanTerm<Space1>),
+    Or(Space, Kw!("OR"), BooleanTerm<Space>),
     #[sugar(bang)]
     Bang(Space, StringEq!("!"), BooleanTerm<Space>),
 }
@@ -1619,11 +1621,11 @@ impl<B: Grammar + Default> BooleanTerm<B> {
     }
 }
 
-/// `AND` and the condition it joins, or `&`, which needs no blanks.
+/// `AND` and the condition it joins, or `&`, which the core spells `AND` between blanks.
 #[derive(Grammar, Clone, Sugar, Desugar)]
 #[tygr(inline)]
 pub enum AndBooleanFactor {
-    And(Space1, Kw!("AND"), BooleanFactor<Space1>),
+    And(Space, Kw!("AND"), BooleanFactor<Space>),
     #[sugar(ampersand)]
     Ampersand(Space, StringEq!("&"), BooleanFactor<Space>),
 }
@@ -1636,7 +1638,7 @@ fn ampersand(_: Space, _: StringEq!("&"), factor: BooleanFactor<Space>) -> AndBo
     )
 }
 
-pub type NoIndex = Option<(Kw!("%NOINDEX"), Space1)>;
+pub type NoIndex = Option<(Kw!("%NOINDEX"), Space)>;
 
 pub type BooleanFactor<B = ()> =
     Gapped<B, Ranged<Factor>, Parenthesized<Box<BooleanValueExpression>>>;
@@ -1649,7 +1651,7 @@ pub type BooleanFactorCore<B = ()> =
 /// form measured on 2026.2 with NULL rows; under a quantifier it negates each comparison, so the quantifier flips.
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum Factor {
-    Not(Kw!("NOT"), Box<BooleanFactor<Space1>>),
+    Not(Kw!("NOT"), Box<BooleanFactor<Space>>),
     Exists(NoIndex, Kw!("EXISTS"), Space, Subquery),
     ForSomeElement {
         noindex: NoIndex,
@@ -1684,9 +1686,9 @@ pub enum Factor {
     IsNull(
         NoIndex,
         ValueExpression,
-        Space1,
+        Space,
         Kw!("IS"),
-        Space1,
+        Space,
         #[sugar] Not,
         Kw!("NULL"),
     ),
@@ -1694,29 +1696,29 @@ pub enum Factor {
     Between(
         NoIndex,
         ValueExpression,
-        Space1,
+        Space,
         #[sugar] Not,
         Kw!("BETWEEN"),
-        ValueExpression<Space1>,
-        Space1,
+        ValueExpression<Space>,
+        Space,
         Kw!("AND"),
-        ValueExpression<Space1>,
+        ValueExpression<Space>,
     ),
     #[sugar(negated)]
     Like(
         NoIndex,
         ValueExpression,
-        Space1,
+        Space,
         #[sugar] Not,
         LikeOperator,
-        ValueExpression<Space1>,
-        Option<(Space1, EscapeClause)>,
+        ValueExpression<Space>,
+        Option<(Space, EscapeClause)>,
     ),
     #[sugar(in_query)]
     InQuery(
         NoIndex,
         ValueExpression,
-        Space1,
+        Space,
         Not,
         Kw!("IN"),
         Space,
@@ -1726,7 +1728,7 @@ pub enum Factor {
     In(
         NoIndex,
         ValueExpression,
-        Space1,
+        Space,
         #[sugar] Not,
         Kw!("IN"),
         Space,
@@ -1736,43 +1738,43 @@ pub enum Factor {
     InList(
         NoIndex,
         ValueExpression,
-        Space1,
+        Space,
         #[sugar] Not,
         Kw!("%INLIST"),
-        ValueExpression<Space1>,
-        Option<(Space1, SizeHint)>,
+        ValueExpression<Space>,
+        Option<(Space, SizeHint)>,
     ),
     Find(
         NoIndex,
         ValueExpression,
-        Space1,
+        Space,
         Kw!("%FIND"),
-        ValueExpression<Space1>,
-        Option<(Space1, SizeHint)>,
+        ValueExpression<Space>,
+        Option<(Space, SizeHint)>,
     ),
     Pattern(
         NoIndex,
         ValueExpression,
-        Space1,
+        Space,
         Kw!("%PATTERN"),
-        ValueExpression<Space1>,
+        ValueExpression<Space>,
     ),
     #[sugar(negated)]
     IsJSON(
         NoIndex,
         ValueExpression,
-        Space1,
-        Option<(Kw!("FORMAT JSON"), Space1)>,
+        Space,
+        Option<(Kw!("FORMAT JSON"), Space)>,
         Kw!("IS"),
-        Space1,
+        Space,
         #[sugar] Not,
         Kw!("JSON"),
-        Option<(Space1, JSONPredicateTypeConstraint)>,
+        Option<(Space, JSONPredicateTypeConstraint)>,
     ),
     Contains(
         NoIndex,
         ValueExpression,
-        Space1,
+        Space,
         Either<Kw!("%CONTAINSTERM"), Kw!("%CONTAINS")>,
         Args1Plus,
     ),
@@ -1801,7 +1803,7 @@ pub enum Factor {
 }
 
 /// `NOT` before a predicate's keyword.
-pub type Not = Option<(Kw!("NOT"), Space1)>;
+pub type Not = Option<(Kw!("NOT"), Space)>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum LikeOperator {
@@ -1842,7 +1844,7 @@ fn negated_quantified(not: BracketNot, plain: FactorCore) -> FactorCore {
 fn in_query(
     noindex: NoIndex,
     lhs: ValueExpression,
-    _: Space1,
+    _: Space,
     not: Not,
     _: Kw!("IN"),
     sp: Space,
@@ -1855,9 +1857,9 @@ fn in_query(
     let plain = FactorCore::Quantified(
         noindex.desugar(),
         lhs.desugar(),
-        Default::default(),
+        Space::none(),
         eq,
-        Default::default(),
+        Space::none(),
         any,
         sp.desugar(),
         query.desugar(),
@@ -1878,10 +1880,10 @@ fn negation(factor: FactorCore) -> FactorCore {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum ForSomeCondition {
     BooleanValueExpression(BooleanValueExpression),
-    GroupHaving(Option<(GroupByClause, Space1)>, HavingClause),
+    GroupHaving(Option<(GroupByClause, Space)>, HavingClause),
 }
 
-pub type EscapeClause = Prefix<Kw!("ESCAPE"), ValueExpression<Space1>>;
+pub type EscapeClause = Prefix<Kw!("ESCAPE"), ValueExpression<Space>>;
 
 pub type Subquery = Parenthesized<Box<QueryExpressionBody>>;
 
@@ -1895,7 +1897,7 @@ pub enum Quantifier {
 pub struct SizeHint {
     pub kw: Kw!("SIZE"),
     /// 2026.2 takes `SIZE 10` and `SIZE (10)` in embedded SQL; only dynamic SQL needs `SIZE ((10))`.
-    pub size: Nested<Ranged<Literal>, Space1>,
+    pub size: Nested<Ranged<Literal>, Space>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -1906,13 +1908,13 @@ pub enum JSONPredicateTypeConstraint {
     Scalar(Kw!("SCALAR")),
 }
 
-pub type WithClause = Prefix<(Kw!("WITH"), Space1), VecSep<Ranged<WithListElement>, ArgSep>>;
+pub type WithClause = Prefix<(Kw!("WITH"), Space), VecSep<Ranged<WithListElement>, ArgSep>>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct WithListElement {
     pub name: Ident,
     pub columns: Option<(Space, ColumnNameList)>,
-    pub as_kw: (Space1, Kw!("AS"), Space),
+    pub as_kw: (Space, Kw!("AS"), Space),
     pub query: Subquery,
 }
 
@@ -1925,8 +1927,8 @@ pub struct WithListElement {
 #[derive(Grammar, Clone, Sugar)]
 pub struct QuerySpecification {
     pub kw: Kw!("SELECT"),
-    pub options: Vec<(Space1, SelectOption)>,
-    pub space: Space1,
+    pub options: Vec<(Space, SelectOption)>,
+    pub space: Space,
     pub quantifier: SetQuantifier,
     pub top_or_limit: TopOrLimit,
 }
@@ -1936,7 +1938,7 @@ pub enum TopOrLimit {
     Top {
         top: Ranged<Kw!("TOP")>,
         count: TopCount,
-        space: Space1,
+        space: Space,
         clauses: SelectClauses,
         order: TopOrder,
     },
@@ -1948,16 +1950,16 @@ pub enum TopOrLimit {
 
 #[derive(Grammar, Clone, Sugar)]
 pub enum TopOrder {
-    By(Space1, Ranged<OrderByClause>),
+    By(Space, Ranged<OrderByClause>),
     #[sugar]
     Unordered,
 }
 
 #[derive(Grammar, Clone, Sugar)]
 pub enum TopCount {
-    All(Space1, Kw!("ALL")),
+    All(Space, Kw!("ALL")),
     #[sugar]
-    Num(Nested<Count, Space1>),
+    Num(Nested<Count, Space>),
 }
 
 impl Desugar for QuerySpecification {
@@ -2069,7 +2071,7 @@ impl Desugar for QuerySpecification {
 }
 
 /// ` FETCH n` for TOP n, none for TOP ALL.
-fn top_fetch(top: &Ranged<Kw!("TOP")>, count: TopCount) -> Option<(Space1, FetchFirstClauseCore)> {
+fn top_fetch(top: &Ranged<Kw!("TOP")>, count: TopCount) -> Option<(Space, FetchFirstClauseCore)> {
     match count {
         TopCount::All(..) => None,
         TopCount::Num(count) => Some((Default::default(), fetch(top, count.desugar()))),
@@ -2079,11 +2081,11 @@ fn top_fetch(top: &Ranged<Kw!("TOP")>, count: TopCount) -> Option<(Space1, Fetch
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct SelectClauses {
     pub select_list: VecSep<Ranged<SelectItem>, ArgSep>,
-    pub into: Option<(Space1, IntoClause)>,
-    pub from: Option<(Space1, FromClause)>,
-    pub where_clause: Option<(Space1, WhereClause)>,
-    pub group: Option<(Space1, GroupByClause)>,
-    pub having: Option<(Space1, HavingClause)>,
+    pub into: Option<(Space, IntoClause)>,
+    pub from: Option<(Space, FromClause)>,
+    pub where_clause: Option<(Space, WhereClause)>,
+    pub group: Option<(Space, GroupByClause)>,
+    pub having: Option<(Space, HavingClause)>,
 }
 
 /// The query an INSERT or a CREATE TABLE AS reads, ordered once, last (2026.2 takes LIMIT 1 ORDER BY a, not
@@ -2091,7 +2093,7 @@ pub struct SelectClauses {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct SourceQuery {
     pub query: QueryExpressionBody,
-    pub order: Option<(Space1, OrderByClause)>,
+    pub order: Option<(Space, OrderByClause)>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -2102,8 +2104,8 @@ pub enum SelectOption {
     ProfileAll(Kw!("%PROFILE_ALL")),
     NoRuntime(Kw!("%NORUNTIME")),
     DoRuntime(Kw!("%DORUNTIME")),
-    RowLimit(Kw!("%ROWLIMIT"), Nested<Count, Space1>),
-    RowOffset(Kw!("%ROWOFFSET"), Nested<Count, Space1>),
+    RowLimit(Kw!("%ROWLIMIT"), Nested<Count, Space>),
+    RowOffset(Kw!("%ROWOFFSET"), Nested<Count, Space>),
 }
 
 /// A count: a literal, a host variable with its colon or `?`; 2026.2 takes `OFFSET (:n)`, `FETCH NEXT 'x' ROWS
@@ -2129,8 +2131,8 @@ pub enum SelectItem {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct Alias {
     #[sugar]
-    pub as_kw: Option<(Space1, Kw!("AS"))>,
-    pub space: Space1,
+    pub as_kw: Option<(Space, Kw!("AS"))>,
+    pub space: Space,
     pub name: Ranged<SQLIdentNonKeyword>,
 }
 
@@ -2147,8 +2149,8 @@ pub type IntoList = Prefix<Kw!("%INTOLIST"), (Space, Ranged<TargetSpecification>
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct FromClause {
     pub keyword: Kw!("FROM"),
-    pub options: Vec<(Space1, FromOption)>,
-    pub tables: TableReferenceList<Space1>,
+    pub options: Vec<(Space, FromOption)>,
+    pub tables: TableReferenceList<Space>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -2169,7 +2171,7 @@ pub enum FromOption {
     StartTable(Kw!("%STARTTABLE")),
     AllIndex(Kw!("%ALLINDEX")),
     NoUnionOrOpt(Kw!("%NOUNIONOROPT")),
-    FirstTable(Kw!("%FIRSTTABLE"), Space1, Ident),
+    FirstTable(Kw!("%FIRSTTABLE"), Space, Ident),
     Parallel(Kw!("%PARALLEL")),
     NoParallel(Kw!("%NOPARALLEL")),
 }
@@ -2241,7 +2243,7 @@ pub enum TableReference<B: Grammar + Default = ()> {
     OJSyntax(
         Option<B>,
         OuterJoinEscapeOpen,
-        JoinedTable<Space1>,
+        JoinedTable<Space>,
         OuterJoinEscapeClose,
     ),
 }
@@ -2253,7 +2255,7 @@ pub type OuterJoinEscapeClose = (Space, StringEq!("}"));
 fn outer_join_escape<B: Grammar + Default + Desugar>(
     _: Option<B>,
     _: OuterJoinEscapeOpen,
-    table: JoinedTable<Space1>,
+    table: JoinedTable<Space>,
     _: OuterJoinEscapeClose,
 ) -> TableReferenceCore<B>
 where
@@ -2265,7 +2267,7 @@ where
 #[derive(Grammar, Cloned, Sugar, Desugar)]
 pub struct JoinedTable<B: Grammar + Default = ()> {
     pub primary: TablePrimary<B>,
-    pub joins: Vec<(Space1, Ranged<Join>)>,
+    pub joins: Vec<(Space, Ranged<Join>)>,
 }
 
 impl<B: Grammar + Default> JoinedTable<B> {
@@ -2281,31 +2283,27 @@ impl<B: Grammar + Default> JoinedTable<B> {
 pub enum Join {
     Cross {
         cross_kw: Kw!("CROSS JOIN"),
-        table: Box<JoinedTable<Space1>>,
+        table: Box<JoinedTable<Space>>,
     },
     Natural {
-        natural_kw: (Kw!("NATURAL"), Space1),
+        natural_kw: (Kw!("NATURAL"), Space),
         join_type: JoinType,
         join_kw: Kw!("JOIN"),
-        table: Box<JoinedTable<Space1>>,
+        table: Box<JoinedTable<Space>>,
     },
     Qualified {
         join_type: JoinType,
         join_kw: Kw!("JOIN"),
-        table: Box<JoinedTable<Space1>>,
-        spec: (Space1, JoinSpecification),
+        table: Box<JoinedTable<Space>>,
+        spec: (Space, JoinSpecification),
     },
 }
 
 /// LEFT, RIGHT or FULL, OUTER implied, or INNER, the join without a word.
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum JoinType {
-    Outer(
-        OuterJoinType,
-        #[sugar] Option<(Space1, Kw!("OUTER"))>,
-        Space1,
-    ),
-    Inner(#[sugar] Option<(Kw!("INNER"), Space1)>),
+    Outer(OuterJoinType, #[sugar] Option<(Space, Kw!("OUTER"))>, Space),
+    Inner(#[sugar] Option<(Kw!("INNER"), Space)>),
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -2319,7 +2317,7 @@ pub enum OuterJoinType {
 pub enum JoinSpecification {
     On {
         on_kw: Kw!("ON"),
-        condition: BooleanValueExpression<Space1>,
+        condition: BooleanValueExpression<Space>,
     },
     Using {
         using_kw: (Kw!("USING"), Space),
@@ -2375,9 +2373,9 @@ pub struct JSONTableColumnsClause {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct JSONTableRegularColumnDefinition {
     pub name: Ident,
-    pub sp1: Space1,
+    pub sp1: Space,
     pub data_type: DataType,
-    pub path_clause: Option<(Space1, Kw!("PATH"), Space, StringLiteral)>,
+    pub path_clause: Option<(Space, Kw!("PATH"), Space, StringLiteral)>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -2398,14 +2396,14 @@ pub struct TableValuedFunction {
     >,
 }
 
-pub type WhereClause = Prefix<Ranged<Kw!("WHERE")>, BooleanValueExpression<Space1>>;
+pub type WhereClause = Prefix<Ranged<Kw!("WHERE")>, BooleanValueExpression<Space>>;
 
-pub type GroupByClause = Prefix<(Ranged<Kw!("GROUP BY")>, Space1), VecSep<ValueExpression, ArgSep>>;
+pub type GroupByClause = Prefix<(Ranged<Kw!("GROUP BY")>, Space), VecSep<ValueExpression, ArgSep>>;
 
-pub type HavingClause = Prefix<Ranged<Kw!("HAVING")>, BooleanValueExpression<Space1>>;
+pub type HavingClause = Prefix<Ranged<Kw!("HAVING")>, BooleanValueExpression<Space>>;
 
 pub type OrderByClause =
-    Prefix<(Ranged<Kw!("ORDER BY")>, Space1), VecSep<Ranged<SortSpecification>, ArgSep>>;
+    Prefix<(Ranged<Kw!("ORDER BY")>, Space), VecSep<Ranged<SortSpecification>, ArgSep>>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct SortSpecification {
@@ -2416,8 +2414,8 @@ pub struct SortSpecification {
 /// DESC, or ASC, the order without a word.
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum OrderingSpecification {
-    Desc(Space1, Kw!("DESC")),
-    Asc(#[sugar] Option<(Space1, Kw!("ASC"))>),
+    Desc(Space, Kw!("DESC")),
+    Asc(#[sugar] Option<(Space, Kw!("ASC"))>),
 }
 
 /// The row limit a query may take, in the order it applies: skip OFFSET's rows, then take FETCH's. Both are
@@ -2427,22 +2425,22 @@ pub enum OrderingSpecification {
 pub enum RowLimit {
     #[sugar(limit)]
     Limit(
-        Space1,
+        Space,
         Ranged<Kw!("LIMIT")>,
         LimitCount,
-        Option<(Space1, ResultOffsetClause)>,
+        Option<(Space, ResultOffsetClause)>,
     ),
     OffsetFetch {
-        offset: Option<(Space1, ResultOffsetClause)>,
-        fetch: Option<(Space1, FetchFirstClause)>,
+        offset: Option<(Space, ResultOffsetClause)>,
+        fetch: Option<(Space, FetchFirstClause)>,
     },
 }
 
 fn limit(
-    _: Space1,
+    _: Space,
     kw: Ranged<Kw!("LIMIT")>,
     count: LimitCount,
-    offset: Option<(Space1, ResultOffsetClause)>,
+    offset: Option<(Space, ResultOffsetClause)>,
 ) -> RowLimitCore {
     let fetch = match count {
         LimitCount::All(..) => None,
@@ -2455,7 +2453,7 @@ fn limit(
 }
 
 /// `FETCH n`, the FETCH standing at the keyword it replaces.
-fn fetch<K>(kw: &Ranged<K>, count: NestedCore<Count, Space1>) -> FetchFirstClauseCore {
+fn fetch<K>(kw: &Ranged<K>, count: NestedCore<Count, Space>) -> FetchFirstClauseCore {
     FetchFirstClauseCore {
         keyword: Ranged::new(kw.start, Default::default(), kw.end),
         count,
@@ -2465,21 +2463,21 @@ fn fetch<K>(kw: &Ranged<K>, count: NestedCore<Count, Space1>) -> FetchFirstClaus
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct ResultOffsetClause {
     pub kw: Ranged<Kw!("OFFSET")>,
-    pub count: Nested<Count, Space1>,
+    pub count: Nested<Count, Space>,
     #[sugar]
-    pub rows: Option<(Space1, RowOrRows)>,
+    pub rows: Option<(Space, RowOrRows)>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct FetchFirstClause {
     pub keyword: Ranged<Kw!("FETCH")>,
     #[sugar]
-    pub direction: Option<(Space1, Either<Kw!("FIRST"), Kw!("NEXT")>)>,
-    pub count: Nested<Count, Space1>,
+    pub direction: Option<(Space, Either<Kw!("FIRST"), Kw!("NEXT")>)>,
+    pub count: Nested<Count, Space>,
     #[sugar]
-    pub rows: Option<(Space1, RowOrRows)>,
+    pub rows: Option<(Space, RowOrRows)>,
     #[sugar]
-    pub only: Option<(Space1, Kw!("ONLY"))>,
+    pub only: Option<(Space, Kw!("ONLY"))>,
 }
 
 /// ISO's query expression body: the operands and the set operators between them.
@@ -2490,8 +2488,8 @@ pub struct QueryExpressionBody(pub VecSep<QueryTerm, (Space, QueryOperator, Spac
 pub enum QueryOperator {
     Union {
         union_kw: Kw!("UNION"),
-        all: Option<(Space1, Kw!("ALL"))>,
-        parallel: Option<(Space1, Kw!("%PARALLEL"))>,
+        all: Option<(Space, Kw!("ALL"))>,
+        parallel: Option<(Space, Kw!("%PARALLEL"))>,
     },
     Intersect(Kw!("INTERSECT")),
     Except(Kw!("EXCEPT")),
@@ -2505,10 +2503,10 @@ pub enum QueryTerm {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct InsertStatement {
     pub insert_kw: Kw!("INSERT"),
-    pub or_update: Option<(Space1, Kw!("OR UPDATE"))>,
-    pub options: Vec<(Space1, InsertOption)>,
+    pub or_update: Option<(Space, Kw!("OR UPDATE"))>,
+    pub options: Vec<(Space, InsertOption)>,
     #[sugar]
-    pub into_kw: Option<(Space1, Kw!("INTO"))>,
+    pub into_kw: Option<(Space, Kw!("INTO"))>,
     pub target: (Space, TargetTable),
     pub values: (Space, InsertColumnsAndSource),
 }
@@ -2588,7 +2586,7 @@ pub enum ColumnList {
     #[sugar(set_clause_list)]
     SetClauseList {
         set_kw: Kw!("SET"),
-        assignments: (Space1, VecSep<Ranged<SetClause>, ArgSep>),
+        assignments: (Space, VecSep<Ranged<SetClause>, ArgSep>),
     },
     Columns {
         columns: Option<ColumnReferenceList>,
@@ -2599,19 +2597,19 @@ pub enum ColumnList {
 /// `SET a = 1, b = 2` reads as `(a,b)VALUES(1,2)`.
 fn set_clause_list(
     _: Kw!("SET"),
-    (_, list): (Space1, VecSep<Ranged<SetClause>, ArgSep>),
+    (_, list): (Space, VecSep<Ranged<SetClause>, ArgSep>),
 ) -> ColumnListCore {
     let (columns, values) = (list.items.into_iter())
         .map(|a| (a.ranged.column.desugar(), a.ranged.value.desugar()))
         .unzip();
     let values = ValuesClauseCore {
         values_kw: Default::default(),
-        space: Default::default(),
+        space: Space::none(),
         spec: ValuesSpecificationCore::ValueExpression(parenthesized(commas(values))),
     };
     ColumnListCore::Columns {
-        columns: Some((Default::default(), parenthesized(commas(columns)))),
-        values: (Default::default(), values),
+        columns: Some((Space::none(), parenthesized(commas(columns)))),
+        values: (Space::none(), values),
     }
 }
 
@@ -2654,15 +2652,15 @@ pub struct UpdateStatement {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum UpdateStatementBody {
     UpdateStats {
-        stats_kw: (Space1, Kw!("STATISTICS"), Space1),
+        stats_kw: (Space, Kw!("STATISTICS"), Space),
         table: TableName,
     },
     Update {
-        options: Vec<(Space1, UpdateOption)>,
+        options: Vec<(Space, UpdateOption)>,
         target: (Space, TargetTable),
         assignment: (Space, ColumnList),
-        from: Option<(Space1, FromClause)>,
-        where_clause: Option<(Space1, DmlWhereClause)>,
+        from: Option<(Space, FromClause)>,
+        where_clause: Option<(Space, DmlWhereClause)>,
     },
 }
 
@@ -2670,31 +2668,31 @@ pub type DmlWhereClause = Prefix<Ranged<Kw!("WHERE")>, WhereCondition>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum WhereCondition {
-    BooleanValueExpression(BooleanValueExpression<Space1>),
+    BooleanValueExpression(BooleanValueExpression<Space>),
     CurrentOf {
-        current_of: (Space1, Kw!("CURRENT OF"), Space1),
+        current_of: (Space, Kw!("CURRENT OF"), Space),
         ident: Ident,
-        condition: Option<(Space1, Prefix<Kw!("AND"), BooleanValueExpression<Space1>>)>,
+        condition: Option<(Space, Prefix<Kw!("AND"), BooleanValueExpression<Space>>)>,
     },
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct DeleteStatement {
     pub delete_kw: Kw!("DELETE"),
-    pub options: Vec<(Space1, DmlOption)>,
+    pub options: Vec<(Space, DmlOption)>,
     #[sugar]
-    pub from_kw: Option<(Space1, Kw!("FROM"))>,
+    pub from_kw: Option<(Space, Kw!("FROM"))>,
     pub target: (Space, TargetTable),
-    pub from: Option<(Space1, FromClause)>,
-    pub where_clause: Option<(Space1, DmlWhereClause)>,
+    pub from: Option<(Space, FromClause)>,
+    pub where_clause: Option<(Space, DmlWhereClause)>,
 }
 
 /// The options in any order; each once is the check's rule (A3825).
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct Truncate {
     pub kw: Kw!("TRUNCATE TABLE"),
-    pub options: Vec<(Space1, Ranged<TruncateOption>)>,
-    pub table: (Space1, NotFollowedBy<OptionWord>, TableName),
+    pub options: Vec<(Space, Ranged<TruncateOption>)>,
+    pub table: (Space, NotFollowedBy<OptionWord>, TableName),
     pub alias: Option<Alias>,
 }
 
@@ -2712,22 +2710,22 @@ pub enum TransactionStatement {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct StartTransactionStatement {
     pub kw: Kw!("START TRANSACTION"),
-    pub commit_mode: Option<(Space1, CommitModeClause)>,
+    pub commit_mode: Option<(Space, CommitModeClause)>,
     pub modes: TransactionModes,
 }
 
 /// `[START] SET TRANSACTION`, as START TRANSACTION (2026.2 takes START SET TRANSACTION).
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct SetTransactionStatement {
-    pub start_kw: Option<(Kw!("START"), Space1)>,
+    pub start_kw: Option<(Kw!("START"), Space)>,
     pub kw: Kw!("SET TRANSACTION"),
-    pub commit_mode: Option<(Space1, CommitModeClause)>,
+    pub commit_mode: Option<(Space, CommitModeClause)>,
     pub modes: TransactionModes,
 }
 
-pub type CommitModeClause = Prefix<Kw!("%COMMITMODE"), (Space1, CommitMode)>;
+pub type CommitModeClause = Prefix<Kw!("%COMMITMODE"), (Space, CommitMode)>;
 
-pub type TransactionModes = Option<(Either<ArgSep, Space1>, VecSep<TransactionMode, ArgSep>)>;
+pub type TransactionModes = Option<(Either<ArgSep, Space>, VecSep<TransactionMode, ArgSep>)>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum CommitMode {
@@ -2739,14 +2737,14 @@ pub enum CommitMode {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum TransactionMode {
     IsolationLevel {
-        kw: (Kw!("ISOLATION LEVEL"), Space1),
+        kw: (Kw!("ISOLATION LEVEL"), Space),
         level: LevelOfIsolation,
     },
     ReadOnly(Kw!("READ ONLY")),
     ReadWrite(Kw!("READ WRITE")),
     DiagnosticsSize {
         kw: Kw!("DIAGNOSTICS SIZE"),
-        size: Nested<Count, Space1>,
+        size: Nested<Count, Space>,
     },
 }
 
@@ -2761,13 +2759,13 @@ pub enum LevelOfIsolation {
 /// ROLLBACK [WORK] or ROLLBACK TO SAVEPOINT name; 2026.2 rejects ROLLBACK WORK TO SAVEPOINT.
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum RollbackStatement {
-    Savepoint(Kw!("ROLLBACK TO SAVEPOINT"), Space1, Ident),
-    Bare(Kw!("ROLLBACK"), #[sugar] Option<(Space1, Kw!("WORK"))>),
+    Savepoint(Kw!("ROLLBACK TO SAVEPOINT"), Space, Ident),
+    Bare(Kw!("ROLLBACK"), #[sugar] Option<(Space, Kw!("WORK"))>),
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct Savepoint {
-    pub kw: (Kw!("SAVEPOINT"), Space1),
+    pub kw: (Kw!("SAVEPOINT"), Space),
     pub name: Ident,
 }
 
@@ -2775,17 +2773,17 @@ pub struct Savepoint {
 #[derive(Grammar, Cloned, Sugar, Desugar)]
 pub struct LockTable<Verb: Grammar, Tail: Grammar> {
     pub kw: Verb,
-    pub table_kw: Option<(Space1, Kw!("TABLE"))>,
+    pub table_kw: Option<(Space, Kw!("TABLE"))>,
     pub table: (Space, TableName),
     pub mode: (
         Space,
         Kw!("IN"),
-        Space1,
+        Space,
         Either<Kw!("SHARE"), Kw!("EXCLUSIVE")>,
-        Space1,
+        Space,
         Kw!("MODE"),
     ),
-    pub tail: Option<(Space1, Tail)>,
+    pub tail: Option<(Space, Tail)>,
 }
 
 pub type Wait = (Kw!("WAIT"), Space, Ranged<Literal>);
@@ -2797,23 +2795,23 @@ pub enum TransactionOption {
     Commit {
         commit_kw: Kw!("COMMIT"),
         #[sugar]
-        work: Option<(Space1, Kw!("WORK"))>,
+        work: Option<(Space, Kw!("WORK"))>,
     },
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum CursorStatement {
     Open {
-        open_kw: (Kw!("OPEN"), Space1),
+        open_kw: (Kw!("OPEN"), Space),
         cursor: Ident,
     },
     Fetch {
-        fetch_kw: (Kw!("FETCH"), Space1),
+        fetch_kw: (Kw!("FETCH"), Space),
         cursor: Ident,
         into: Option<(Space, IntoClause)>,
     },
     Close {
-        close_kw: (Kw!("CLOSE"), Space1),
+        close_kw: (Kw!("CLOSE"), Space),
         cursor: Ident,
     },
 }
@@ -2821,10 +2819,10 @@ pub enum CursorStatement {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct DeclareCursor {
     pub declare_kw: Kw!("DECLARE"),
-    pub cursor_name: (Space1, Ident),
-    pub cursor_kw: (Space1, Kw!("CURSOR FOR"), Space1),
+    pub cursor_name: (Space, Ident),
+    pub cursor_kw: (Space, Kw!("CURSOR FOR"), Space),
     pub statement: DeclaredStatement,
-    pub for_clause: Option<(Space1, Prefix<(Kw!("FOR"), Space1), UpdatabilityClause>)>,
+    pub for_clause: Option<(Space, Prefix<(Kw!("FOR"), Space), UpdatabilityClause>)>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -2848,10 +2846,10 @@ pub struct CallStatement {
         Space,
     )>,
     pub call_kw: Kw!("CALL"),
-    pub routine: (Space1, Ranged<DottedIdent>),
+    pub routine: (Space, Ranged<DottedIdent>),
     pub args: ArgsN,
     pub using: Option<(
-        Space1,
+        Space,
         Kw!("USING"),
         Space,
         VecSep<Either<Ranged<HostVariable>, Ranged<StringEq!("?")>>, ArgSep>,
@@ -2861,7 +2859,7 @@ pub struct CallStatement {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct ExplainStatement {
     pub explain_kw: Kw!("EXPLAIN"),
-    pub options: Vec<(Space1, ExplainOption)>,
+    pub options: Vec<(Space, ExplainOption)>,
     pub statement: (Space, Box<Ranged<Statement>>),
 }
 
@@ -2887,13 +2885,13 @@ pub enum ExplainOption {
 pub struct QueryExpression {
     pub with_clause: Option<(WithClause, Space)>,
     pub query: QueryExpressionBody,
-    pub order: Option<(Space1, OrderByClause)>,
+    pub order: Option<(Space, OrderByClause)>,
     pub limit: RowLimit,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct SetOptionStatement {
-    pub kw: (Kw!("SET OPTION"), Space1),
+    pub kw: (Kw!("SET OPTION"), Space),
     pub setting: OptionSetting,
 }
 
@@ -2993,7 +2991,7 @@ pub enum LocaleSetting {
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct SetMlConfigurationStatement {
-    pub kw: (Kw!("SET ML CONFIGURATION"), Space1),
+    pub kw: (Kw!("SET ML CONFIGURATION"), Space),
     pub name: Ident,
 }
 
@@ -3010,7 +3008,7 @@ pub enum GrantCommand {
 #[derive(Grammar, Cloned, Sugar, Desugar)]
 pub struct Granting<What: Grammar, With: Grammar> {
     pub what: What,
-    pub to_kw: (Space1, Kw!("TO"), Space),
+    pub to_kw: (Space, Kw!("TO"), Space),
     pub grantees: GranteeList,
     pub with: WithOption<With>,
 }
@@ -3019,7 +3017,7 @@ pub struct Granting<What: Grammar, With: Grammar> {
 pub struct CubeGranted {
     pub select_kw: Kw!("SELECT"),
     pub columns: Option<(Space, ColumnNameList)>,
-    pub on_kw: (Space, Kw!("ON"), Space1),
+    pub on_kw: (Space, Kw!("ON"), Space),
     pub cube_kw: Kw!("CUBE", "CUBES"),
     pub cubes: (Space, VecSep<Ident, ArgSep>),
 }
@@ -3028,12 +3026,12 @@ pub struct CubeGranted {
 pub enum ObjectGranted {
     Privileges {
         privileges: ObjectPrivileges,
-        on_kw: (Space1, Kw!("ON"), Space),
+        on_kw: (Space, Kw!("ON"), Space),
         objects: Objects,
     },
     Actions {
         actions: VecSep<Action, ArgSep>,
-        on_kw: (Space1, Kw!("ON"), Space1),
+        on_kw: (Space, Kw!("ON"), Space),
         object: TableName,
     },
 }
@@ -3045,7 +3043,7 @@ pub enum AdminGranted {
     Roles(VecSep<Ident, ArgSep>),
 }
 
-pub type WithOption<K> = Option<(Space1, Kw!("WITH"), Space1, K, Space1, Kw!("OPTION"))>;
+pub type WithOption<K> = Option<(Space, Kw!("WITH"), Space, K, Space, Kw!("OPTION"))>;
 
 pub type GrantOptionFor = Option<(Kw!("GRANT OPTION FOR"), Space)>;
 
@@ -3064,18 +3062,18 @@ pub enum RevokeCommand {
 pub struct Revoking<Before: Grammar, What: Grammar, After: Grammar> {
     pub grant_option: Before,
     pub what: What,
-    pub from_kw: (Space1, Kw!("FROM"), Space),
+    pub from_kw: (Space, Kw!("FROM"), Space),
     pub grantees: GranteeList,
     pub tail: After,
 }
 
-pub type AsGrantor = Option<(Space1, Kw!("AS"), Space, GranteeList)>;
+pub type AsGrantor = Option<(Space, Kw!("AS"), Space, GranteeList)>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum ObjectPrivileges {
     All {
         all_kw: Kw!("ALL"),
-        privileges_kw: Option<(Space1, Kw!("PRIVILEGES"))>,
+        privileges_kw: Option<(Space, Kw!("PRIVILEGES"))>,
     },
     Star(StringEq!("*")),
     List(VecSep<SimplePrivilege, ArgSep>),
@@ -3159,7 +3157,7 @@ pub enum User {
 pub enum Objects {
     Star(StringEq!("*")),
     Schemas {
-        schema_kw: (Kw!("SCHEMA"), Space1),
+        schema_kw: (Kw!("SCHEMA"), Space),
         schemas: VecSep<Ident, ArgSep>,
     },
     ForeignServers(ForeignServerPrivilegeClause),
@@ -3174,12 +3172,12 @@ pub enum ForeignServerPrivilegeList {
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct ForeignServerPrivilegeClause {
-    pub foreign_kw: Option<(Kw!("FOREIGN"), Space1)>,
+    pub foreign_kw: Option<(Kw!("FOREIGN"), Space)>,
     pub server_kw: Kw!("SERVER", "SERVERS"),
     // A table named Servers: GRANT SELECT ON Servers TO u1 is a table grant on IRIS.
     pub servers: (
-        Space1,
-        NotFollowedBy<(Either<Kw!("TO"), Kw!("FROM")>, Space1)>,
+        Space,
+        NotFollowedBy<(Either<Kw!("TO"), Kw!("FROM")>, Space)>,
         ForeignServerPrivilegeList,
     ),
 }
@@ -3187,14 +3185,14 @@ pub struct ForeignServerPrivilegeClause {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct CheckPrivilegeStatement {
     pub checkpriv_kw: Kw!("%CHECKPRIV"),
-    pub grant_option: Option<(Space1, GrantOrAdminOptionFor)>,
-    pub command: (Space1, CheckPrivilegeCommand),
+    pub grant_option: Option<(Space, GrantOrAdminOptionFor)>,
+    pub command: (Space, CheckPrivilegeCommand),
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct GrantOrAdminOptionFor {
     pub kind: Either<Kw!("GRANT"), Kw!("ADMIN")>,
-    pub option_for: (Space1, Kw!("OPTION FOR")),
+    pub option_for: (Space, Kw!("OPTION FOR")),
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -3202,7 +3200,7 @@ pub enum CheckPrivilegeCommand {
     Admin(VecSep<AdminPrivilege, ArgSep>),
     PrivilegeSpecification {
         privilege: PrivilegeSpecification,
-        on_kw: (Space1, Kw!("ON"), Space1),
+        on_kw: (Space, Kw!("ON"), Space),
         object: TableName,
     },
 }
@@ -3252,104 +3250,104 @@ pub enum CastTarget {
     Tinyint(Kw!("TINYINT")),
 }
 
-pub type IfExists = Option<(Kw!("IF EXISTS"), Space1)>;
-pub type IfNotExists = Option<(Kw!("IF NOT EXISTS"), Space1)>;
-pub type OrReplace = Option<(Kw!("OR REPLACE"), Space1)>;
+pub type IfExists = Option<(Kw!("IF EXISTS"), Space)>;
+pub type IfNotExists = Option<(Kw!("IF NOT EXISTS"), Space)>;
+pub type OrReplace = Option<(Kw!("OR REPLACE"), Space)>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 #[tygr(inline)]
 pub struct UserSpecification {
     pub name: Ident,
     pub password: Option<(Space, PasswordKeyword, Space, Password)>,
-    pub default: Option<((Space1, Kw!("DEFAULT"), Space1), Ident, (Space1, Ident))>,
-    pub temporary: Option<((Space1, Kw!("TEMPORARY"), Space1), Ident, (Space1, Ident))>,
+    pub default: Option<((Space, Kw!("DEFAULT"), Space), Ident, (Space, Ident))>,
+    pub temporary: Option<((Space, Kw!("TEMPORARY"), Space), Ident, (Space, Ident))>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 #[tygr(inline)]
 pub struct ServerKw {
-    pub foreign: Option<(Kw!("FOREIGN"), Space1)>,
-    pub server_kw: (Kw!("SERVER"), Space1),
+    pub foreign: Option<(Kw!("FOREIGN"), Space)>,
+    pub server_kw: (Kw!("SERVER"), Space),
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum DDL {
     Create {
-        kw: (Kw!("CREATE"), Space1),
+        kw: (Kw!("CREATE"), Space),
         what: Created,
     },
     Alter {
-        kw: (Kw!("ALTER"), Space1),
+        kw: (Kw!("ALTER"), Space),
         what: Altered,
     },
     Drop {
-        kw: (Kw!("DROP"), Space1),
+        kw: (Kw!("DROP"), Space),
         what: Dropped,
     },
     BuildIndex {
-        kw: (Kw!("BUILD INDEX"), Space1),
-        options: Vec<(BuildOption, Space1)>,
-        for_kw: (Kw!("FOR"), Space1),
+        kw: (Kw!("BUILD INDEX"), Space),
+        options: Vec<(BuildOption, Space)>,
+        for_kw: (Kw!("FOR"), Space),
         scope: BuildScope,
     },
     CancelQuery {
         kw: Kw!("CANCEL QUERY"),
-        id: Nested<Count, Space1>,
-        cancel_scope: Option<(Space1, CancelQueryScope)>,
-        timeout: Option<(Space1, Kw!("TIMEOUT"), Nested<Count, Space1>)>,
+        id: Nested<Count, Space>,
+        cancel_scope: Option<(Space, CancelQueryScope)>,
+        timeout: Option<(Space, Kw!("TIMEOUT"), Nested<Count, Space>)>,
     },
     Collect {
-        kw: (Kw!("COLLECT"), Space1),
+        kw: (Kw!("COLLECT"), Space),
         clause: StatisticsKeyword,
-        target: (Space1, Kw!("FOR"), Space1, StatisticsScope),
-        sample: Option<((Space1, Kw!("%SAMPLE_PERCENT"), Space1), Ranged<Literal>)>,
+        target: (Space, Kw!("FOR"), Space, StatisticsScope),
+        sample: Option<((Space, Kw!("%SAMPLE_PERCENT"), Space), Ranged<Literal>)>,
     },
     FreezePlans {
         kw: Kw!("FREEZE PLANS"),
-        by: Option<((Space1, Kw!("BY"), Space1), FreezeScope)>,
+        by: Option<((Space, Kw!("BY"), Space), FreezeScope)>,
     },
     Load {
-        kw: (Kw!("LOAD"), Space1),
+        kw: (Kw!("LOAD"), Space),
         spec: LoadSpecification,
     },
     PurgeQueries {
-        kw: (Kw!("PURGE"), Space1),
-        cached: Option<(Kw!("CACHED"), Space1)>,
+        kw: (Kw!("PURGE"), Space),
+        cached: Option<(Kw!("CACHED"), Space)>,
         queries: Kw!("QUERIES"),
-        by: Option<((Space1, Kw!("BY"), Space1), PurgeScope)>,
+        by: Option<((Space, Kw!("BY"), Space), PurgeScope)>,
     },
     TrainModel {
-        kw: (Kw!("TRAIN MODEL"), Space1),
+        kw: (Kw!("TRAIN MODEL"), Space),
         name: Ident,
-        as_name: Option<((Space1, Kw!("AS"), Space1), Ident)>,
-        not_default: Option<(Space1, Kw!("NOT DEFAULT"))>,
-        for_col: Option<((Space1, Kw!("FOR"), Space1), DottedIdent)>,
-        with_clause: Option<(Space1, TrainWithClause)>,
-        source: Option<(Space1, ModelSource)>,
-        using_clause: Option<(Space1, UsingClause)>,
+        as_name: Option<((Space, Kw!("AS"), Space), Ident)>,
+        not_default: Option<(Space, Kw!("NOT DEFAULT"))>,
+        for_col: Option<((Space, Kw!("FOR"), Space), DottedIdent)>,
+        with_clause: Option<(Space, TrainWithClause)>,
+        source: Option<(Space, ModelSource)>,
+        using_clause: Option<(Space, UsingClause)>,
     },
     TuneTable {
-        kw: (Kw!("TUNE TABLE"), Space1),
+        kw: (Kw!("TUNE TABLE"), Space),
         table_name: TableName,
-        options: Vec<(Space1, TuneOption)>,
+        options: Vec<(Space, TuneOption)>,
     },
     UnfreezePlans {
         kw: Kw!("UNFREEZE PLANS"),
-        from_upgrade: Option<(Space1, Option<(Kw!("FROM"), Space1)>, Kw!("UPGRADE"))>,
-        by: Option<((Space1, Kw!("BY"), Space1), FreezeScope)>,
+        from_upgrade: Option<(Space, Option<(Kw!("FROM"), Space)>, Kw!("UPGRADE"))>,
+        by: Option<((Space, Kw!("BY"), Space), FreezeScope)>,
     },
     UseDatabase {
-        kw: (Kw!("USE"), Space1),
-        database: Option<(Kw!("DATABASE"), Space1)>,
+        kw: (Kw!("USE"), Space),
+        database: Option<(Kw!("DATABASE"), Space)>,
         name: Ident,
     },
     ValidateModel {
-        kw: (Kw!("VALIDATE MODEL"), Space1),
+        kw: (Kw!("VALIDATE MODEL"), Space),
         name: Ident,
-        as_name: Option<((Space1, Kw!("AS"), Space1), Ident)>,
-        use_name: Option<((Space1, Kw!("USE"), Space1), Ident)>,
-        with_clause: Option<(Space1, TrainWithClause)>,
-        source: Option<(Space1, ModelSource)>,
+        as_name: Option<((Space, Kw!("AS"), Space), Ident)>,
+        use_name: Option<((Space, Kw!("USE"), Space), Ident)>,
+        with_clause: Option<(Space, TrainWithClause)>,
+        source: Option<(Space, ModelSource)>,
     },
 }
 
@@ -3358,93 +3356,93 @@ pub enum DDL {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum Created {
     BitmapextentIndex {
-        kw: (Kw!("BITMAPEXTENT INDEX"), Space1),
+        kw: (Kw!("BITMAPEXTENT INDEX"), Space),
         name: Ident,
-        on_kw: (Space1, Kw!("ON"), Space1),
-        table_kw: Option<(Kw!("TABLE"), Space1)>,
+        on_kw: (Space, Kw!("ON"), Space),
+        table_kw: Option<(Kw!("TABLE"), Space)>,
         table_name: TableName,
     },
     Database {
-        kw: (Kw!("DATABASE"), Space1),
-        file: Option<(Kw!("FILE"), Space1)>,
+        kw: (Kw!("DATABASE"), Space),
+        file: Option<(Kw!("FILE"), Space)>,
         name: Ident,
         on_dir: Option<OnDirectory>,
     },
     ForeignTable {
-        kw: (Kw!("FOREIGN TABLE"), Space1),
+        kw: (Kw!("FOREIGN TABLE"), Space),
         if_not_exists: IfNotExists,
         table_name: TableName,
         columns: Option<Args<VecSep<(Ident, (Space, DataType)), ArgSep>>>,
-        server: (Space1, Kw!("SERVER"), Space1),
+        server: (Space, Kw!("SERVER"), Space),
         server_name: TableName,
         options: Option<(Space, ForeignTableOptions)>,
-        values: Option<(Space1, Kw!("VALUES"), Space, ColumnNameList)>,
-        using_json: Option<((Space1, Kw!("USING"), Space), JSONString)>,
-        novalidate: Option<(Space1, Kw!("NOVALIDATE"))>,
+        values: Option<(Space, Kw!("VALUES"), Space, ColumnNameList)>,
+        using_json: Option<((Space, Kw!("USING"), Space), JSONString)>,
+        novalidate: Option<(Space, Kw!("NOVALIDATE"))>,
     },
     Model {
-        kw: (Kw!("MODEL"), Space1),
+        kw: (Kw!("MODEL"), Space),
         if_not_exists: IfNotExists,
         name: Ident,
-        predicting: (Space1, Kw!("PREDICTING"), Space),
-        predicted: Parenthesized<(Ident, Option<(Space1, DataType)>)>,
-        source: Option<(Space1, ModelSource)>,
+        predicting: (Space, Kw!("PREDICTING"), Space),
+        predicted: Parenthesized<(Ident, Option<(Space, DataType)>)>,
+        source: Option<(Space, ModelSource)>,
         with_clause: Option<(Space, ModelWithClause)>,
-        using_clause: Option<(Space1, UsingClause)>,
+        using_clause: Option<(Space, UsingClause)>,
     },
     Role {
-        kw: (Kw!("ROLE"), Space1),
+        kw: (Kw!("ROLE"), Space),
         name: Ident,
     },
     Schema {
-        kw: (Kw!("SCHEMA"), Space1),
+        kw: (Kw!("SCHEMA"), Space),
         if_not_exists: IfNotExists,
         name: Ident,
     },
     TableAs {
-        kw: (Kw!("TABLE"), Space1),
+        kw: (Kw!("TABLE"), Space),
         if_not_exists: IfNotExists,
-        nojourn: Option<(Kw!("%NOJOURN"), Space1)>,
+        nojourn: Option<(Kw!("%NOJOURN"), Space)>,
         table_name: TableName,
-        as_kw: (Space1, Kw!("AS"), Space1),
-        with_clause: Option<(WithClause, Space1)>,
+        as_kw: (Space, Kw!("AS"), Space),
+        with_clause: Option<(WithClause, Space)>,
         query: SourceQuery,
-        options: Option<(Space1, TableOptionList)>,
+        options: Option<(Space, TableOptionList)>,
     },
     User {
-        kw: (Kw!("USER"), Space1),
+        kw: (Kw!("USER"), Space),
         user: UserSpecification,
     },
     Server {
         server_kw: ServerKw,
         if_not_exists: IfNotExists,
         table_name: TableName,
-        type_clause: Option<((Space1, Kw!("TYPE"), Space), ServerType)>,
-        fdw: (Space1, Kw!("FOREIGN DATA WRAPPER"), Space1),
+        type_clause: Option<((Space, Kw!("TYPE"), Space), ServerType)>,
+        fdw: (Space, Kw!("FOREIGN DATA WRAPPER"), Space),
         fdw_name: Ident,
-        connection: (Space1, CreateServerConnection),
-        delimited: Option<(Space1, CreateServerDelimitedIds)>,
-        passthrough: Option<(Space1, EnableDisable, Space1, Kw!("PASSTHROUGH"))>,
-        pushdown: Option<(Space1, PushdownClause)>,
-        using_json: Option<((Space1, Kw!("USING"), Space), JSONString)>,
+        connection: (Space, CreateServerConnection),
+        delimited: Option<(Space, CreateServerDelimitedIds)>,
+        passthrough: Option<(Space, EnableDisable, Space, Kw!("PASSTHROUGH"))>,
+        pushdown: Option<(Space, PushdownClause)>,
+        using_json: Option<((Space, Kw!("USING"), Space), JSONString)>,
     },
     Index {
-        partitioned: Option<(CreateIndexPartitioned, Space1)>,
+        partitioned: Option<(CreateIndexPartitioned, Space)>,
         qualifiers: Option<(IndexQualifiers, Space)>,
-        index_kw: (Kw!("INDEX"), Space1),
+        index_kw: (Kw!("INDEX"), Space),
         name: Ident,
-        on_kw: (Space1, Kw!("ON"), Space1),
-        table_kw: Option<(Kw!("TABLE"), Space1)>,
+        on_kw: (Space, Kw!("ON"), Space),
+        table_kw: Option<(Kw!("TABLE"), Space)>,
         table_name: TableName,
         components: Args<VecSep<ComponentSpecification, ArgSep>>,
         as_clause: Option<(
-            (Space1, Kw!("AS"), Space1),
+            (Space, Kw!("AS"), Space),
             DottedIdent,
             Option<(Space, CreateIndexAsParameters)>,
         )>,
-        with_clause: Option<(Space1, CreateIndexWithClause)>,
-        in_on: Option<(Space1, InOrOn, (Space, NameOrLiteral))>,
-        defer_immediate: Option<(Space1, ImmediateOrDefer, Option<(Space1, Kw!("BUILD"))>)>,
+        with_clause: Option<(Space, CreateIndexWithClause)>,
+        in_on: Option<(Space, InOrOn, (Space, NameOrLiteral))>,
+        defer_immediate: Option<(Space, ImmediateOrDefer, Option<(Space, Kw!("BUILD"))>)>,
     },
     View {
         or_replace: OrReplace,
@@ -3455,53 +3453,49 @@ pub enum Created {
     Routine(CreateRoutine<OrReplace, Either<Kw!("FUNCTION"), ProcedureKw>, CodeBody>),
     Aggregate {
         or_replace: OrReplace,
-        agg_kw: (Kw!("AGGREGATE"), Space1),
+        agg_kw: (Kw!("AGGREGATE"), Space),
         name: DottedIdent,
-        params: Args<VecSep<(Ident, Space1, DataType), ArgSep>>,
-        returns: Option<((Space1, Kw!("RETURNS"), Space1), DataType)>,
-        initialize: Option<((Space1, Kw!("INITIALIZE WITH"), Space1), DottedIdent)>,
-        iterate: ((Space1, Kw!("ITERATE WITH"), Space1), DottedIdent),
-        merge: Option<((Space1, Kw!("MERGE WITH"), Space1), DottedIdent)>,
-        finalize: Option<((Space1, Kw!("FINALIZE WITH"), Space1), DottedIdent)>,
+        params: Args<VecSep<(Ident, Space, DataType), ArgSep>>,
+        returns: Option<((Space, Kw!("RETURNS"), Space), DataType)>,
+        initialize: Option<((Space, Kw!("INITIALIZE WITH"), Space), DottedIdent)>,
+        iterate: ((Space, Kw!("ITERATE WITH"), Space), DottedIdent),
+        merge: Option<((Space, Kw!("MERGE WITH"), Space), DottedIdent)>,
+        finalize: Option<((Space, Kw!("FINALIZE WITH"), Space), DottedIdent)>,
     },
     MlConfiguration {
         or_replace: OrReplace,
-        ml_kw: (Kw!("ML CONFIGURATION"), Space1),
+        ml_kw: (Kw!("ML CONFIGURATION"), Space),
         name: Ident,
-        provider: ((Space1, Kw!("PROVIDER"), Space1), ProviderName),
-        desc: Option<((Space1, Kw!("%DESCRIPTION"), Space), LiteralOrNull)>,
-        using_clause: Option<(Space1, MlConfigUsingClause)>,
-        settings: Option<(Space1, ProviderSpecificSettings)>,
+        provider: ((Space, Kw!("PROVIDER"), Space), ProviderName),
+        desc: Option<((Space, Kw!("%DESCRIPTION"), Space), LiteralOrNull)>,
+        using_clause: Option<(Space, MlConfigUsingClause)>,
+        settings: Option<(Space, ProviderSpecificSettings)>,
     },
     Trigger {
         or_replace: OrReplace,
-        trigger_kw: (Kw!("TRIGGER"), Space1),
+        trigger_kw: (Kw!("TRIGGER"), Space),
         name: TableName,
-        time: (Space1, TriggerActionTime, Space1),
+        time: (Space, TriggerActionTime, Space),
         events: VecSep<TriggerEvent, ArgSep>,
-        order: Option<(Space1, Kw!("ORDER"), Space, Ranged<Literal>)>,
-        on: (Space1, Kw!("ON"), Space1, TableName),
-        referencing: Option<(
-            Space1,
-            Kw!("REFERENCING"),
-            Vec1<(Space1, TriggerReferencing)>,
-        )>,
-        for_each: Option<(Space1, Kw!("FOR EACH"), Space1, TriggerOrientation)>,
+        order: Option<(Space, Kw!("ORDER"), Space, Ranged<Literal>)>,
+        on: (Space, Kw!("ON"), Space, TableName),
+        referencing: Option<(Space, Kw!("REFERENCING"), Vec1<(Space, TriggerReferencing)>)>,
+        for_each: Option<(Space, Kw!("FOR EACH"), Space, TriggerOrientation)>,
         when: Option<(
-            Space1,
+            Space,
             Kw!("WHEN"),
             Space,
             Parenthesized<BooleanValueExpression>,
         )>,
-        body: (Space1, TriggerBody),
+        body: (Space, TriggerBody),
     },
     Table {
-        scope: Option<(TableScope, Space1)>,
-        table_kw: (Kw!("TABLE"), Space1),
+        scope: Option<(TableScope, Space)>,
+        table_kw: (Kw!("TABLE"), Space),
         if_not_exists: IfNotExists,
         table_name: TableName,
         elements: Args<VecSep<TableElement, ArgSep>>,
-        options: Option<(Space1, TableOptionList)>,
+        options: Option<(Space, TableOptionList)>,
     },
 }
 
@@ -3510,36 +3504,36 @@ pub enum Created {
 pub enum Altered {
     Stats {
         scope: StatisticsScope,
-        action: (Space1, StatisticsAction),
+        action: (Space, StatisticsAction),
     },
     ForeignTable {
-        kw: (Kw!("FOREIGN TABLE"), Space1),
+        kw: (Kw!("FOREIGN TABLE"), Space),
         table_name: TableName,
     },
     MlConfiguration {
-        kw: (Kw!("ML CONFIGURATION"), Space1),
+        kw: (Kw!("ML CONFIGURATION"), Space),
         name: Ident,
-        clauses: Vec1<(Space1, MlConfigClause)>,
+        clauses: Vec1<(Space, MlConfigClause)>,
     },
     Model {
-        kw: (Kw!("MODEL"), Space1),
+        kw: (Kw!("MODEL"), Space),
         name: Ident,
-        action: (Space1, AlterModelAction),
+        action: (Space, AlterModelAction),
     },
     Table {
-        kw: (Kw!("TABLE"), Space1),
+        kw: (Kw!("TABLE"), Space),
         table_name: TableName,
-        with_check: Option<((Space1, Kw!("WITH"), Space1), CheckOrNoCheck)>,
-        action: Option<(Space1, AlterAction)>,
+        with_check: Option<((Space, Kw!("WITH"), Space), CheckOrNoCheck)>,
+        action: Option<(Space, AlterAction)>,
     },
     User {
-        kw: (Kw!("USER"), Space1),
+        kw: (Kw!("USER"), Space),
         user: UserSpecification,
     },
     Server {
         server_kw: ServerKw,
         table_name: TableName,
-        action: (Space1, AlterServerAction),
+        action: (Space, AlterServerAction),
     },
     View(ViewDefinition),
 }
@@ -3547,15 +3541,15 @@ pub enum Altered {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum StatisticsAction {
     DropFixed {
-        kw: (Kw!("DROP FIXED"), Space1),
+        kw: (Kw!("DROP FIXED"), Space),
         clause: StatisticsKeyword,
     },
     Fix {
-        kw: (Kw!("FIX"), Space1),
+        kw: (Kw!("FIX"), Space),
         clause: StatisticsKeyword,
     },
     SetRuntime {
-        kw: (Kw!("SET RUNTIME"), Space1),
+        kw: (Kw!("SET RUNTIME"), Space),
         property: StatisticsProperty,
         eq: (Space, StringEq!("="), Space),
         value: TrueFalse,
@@ -3566,89 +3560,89 @@ pub enum StatisticsAction {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum Dropped {
     Trigger {
-        kw: (Kw!("TRIGGER"), Space1),
+        kw: (Kw!("TRIGGER"), Space),
         if_exists: IfExists,
         name: TableName,
-        from: Option<((Space1, Kw!("FROM"), Space1), TableName)>,
+        from: Option<((Space, Kw!("FROM"), Space), TableName)>,
     },
     Database {
-        kw: (Kw!("DATABASE"), Space1),
+        kw: (Kw!("DATABASE"), Space),
         if_exists: IfExists,
         name: Ident,
-        retain: Option<(Space1, Kw!("RETAIN_FILES"))>,
+        retain: Option<(Space, Kw!("RETAIN_FILES"))>,
     },
     ForeignTable {
-        kw: (Kw!("FOREIGN TABLE"), Space1),
+        kw: (Kw!("FOREIGN TABLE"), Space),
         if_exists: IfExists,
         table_name: TableName,
-        cascade: Option<(Space1, DropBehavior)>,
+        cascade: Option<(Space, DropBehavior)>,
     },
     Routine {
         kind: (RoutineKind, Space),
         if_exists: IfExists,
         name: DottedIdent,
-        from: Option<((Space1, Kw!("FROM"), Space1), DottedIdent)>,
+        from: Option<((Space, Kw!("FROM"), Space), DottedIdent)>,
     },
     Index {
-        kw: (Kw!("INDEX"), Space1),
+        kw: (Kw!("INDEX"), Space),
         if_exists: IfExists,
-        nojourn: Option<(Kw!("%NOJOURN"), Space1)>,
+        nojourn: Option<(Kw!("%NOJOURN"), Space)>,
         name: VecSep<Ident, (Space, StringEq!("."), Space)>,
         on: Option<(
-            (Space1, Kw!("ON"), Space1),
-            Option<(Kw!("TABLE"), Space1)>,
+            (Space, Kw!("ON"), Space),
+            Option<(Kw!("TABLE"), Space)>,
             TableName,
         )>,
     },
     MlConfiguration {
-        kw: (Kw!("ML CONFIGURATION"), Space1),
+        kw: (Kw!("ML CONFIGURATION"), Space),
         if_exists: IfExists,
         name: Ident,
     },
     Model {
-        kw: (Kw!("MODEL"), Space1),
+        kw: (Kw!("MODEL"), Space),
         if_exists: IfExists,
         name: Ident,
     },
     Role {
-        kw: (Kw!("ROLE"), Space1),
+        kw: (Kw!("ROLE"), Space),
         if_exists: IfExists,
         name: Ident,
     },
     Schema {
-        kw: (Kw!("SCHEMA"), Space1),
+        kw: (Kw!("SCHEMA"), Space),
         if_exists: IfExists,
         name: Ident,
-        behavior: Option<(Space1, DropBehavior)>,
+        behavior: Option<(Space, DropBehavior)>,
     },
     Table {
-        kw: (Kw!("TABLE"), Space1),
+        kw: (Kw!("TABLE"), Space),
         if_exists: IfExists,
-        nojourn: Option<(Kw!("%NOJOURN"), Space1)>,
+        nojourn: Option<(Kw!("%NOJOURN"), Space)>,
         table_name: TableName,
-        cascade: Option<(Space1, DropBehavior)>,
-        data: Option<(Space1, DataOption)>,
+        cascade: Option<(Space, DropBehavior)>,
+        data: Option<(Space, DataOption)>,
     },
     User {
-        kw: (Kw!("USER"), Space1),
+        kw: (Kw!("USER"), Space),
         if_exists: IfExists,
         name: Ident,
-        cascade: Option<(Space1, Kw!("CASCADE"))>,
+        cascade: Option<(Space, Kw!("CASCADE"))>,
     },
     View {
-        kw: (Kw!("VIEW"), Space1),
+        kw: (Kw!("VIEW"), Space),
         if_exists: IfExists,
         table_name: TableName,
-        cascade: Option<(Space1, DropBehavior)>,
+        cascade: Option<(Space, DropBehavior)>,
     },
     Server {
         server_kw: ServerKw,
         if_exists: IfExists,
         table_name: TableName,
-        cascade: Option<(Space1, DropBehavior)>,
+        cascade: Option<(Space, DropBehavior)>,
     },
     Aggregate {
-        kw: (Kw!("AGGREGATE"), Space1),
+        kw: (Kw!("AGGREGATE"), Space),
         if_exists: IfExists,
         name: DottedIdent,
     },
@@ -3656,7 +3650,7 @@ pub enum Dropped {
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct OnDirectory {
-    pub kw: (Space1, Kw!("ON DIRECTORY")),
+    pub kw: (Space, Kw!("ON DIRECTORY")),
     #[sugar]
     pub eq: Option<(Space, StringEq!("="))>,
     pub dir: (Space, Ranged<Literal>),
@@ -3664,13 +3658,13 @@ pub struct OnDirectory {
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct ViewDefinition {
-    pub kw: (Kw!("VIEW"), Space1),
+    pub kw: (Kw!("VIEW"), Space),
     pub table_name: TableName,
     pub col_list: Option<(Space, ColumnNameList)>,
-    pub as_kw: (Space1, Kw!("AS"), Space),
-    pub with_clause: Option<(WithClause, Space1)>,
+    pub as_kw: (Space, Kw!("AS"), Space),
+    pub with_clause: Option<(WithClause, Space)>,
     pub query: QueryExpressionBody,
-    pub view_with: Option<((Space1, Kw!("WITH"), Space1), ViewWithOption)>,
+    pub view_with: Option<((Space, Kw!("WITH"), Space), ViewWithOption)>,
 }
 
 /// 2026.2 takes STATIC before METHOD alone and not with OR REPLACE (-51), an external language for a FUNCTION
@@ -3683,7 +3677,7 @@ pub struct CreateRoutine<Before: Grammar, Kind: Grammar, Body: Grammar> {
     pub spec: (Space, CodeSpecification<Body>),
 }
 
-pub type MethodPrefix = Option<Either<(Kw!("OR REPLACE"), Space), (Kw!("STATIC"), Space1)>>;
+pub type MethodPrefix = Option<Either<(Kw!("OR REPLACE"), Space), (Kw!("STATIC"), Space)>>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum RoutineKind {
@@ -3699,7 +3693,7 @@ pub type ProcedureKw = Kw!("PROCEDURE", "PROC");
 #[tygr(inline)]
 pub struct TableScope {
     pub private_global: GlobalOrPrivate,
-    pub space: Space1,
+    pub space: Space,
     pub temporary: Kw!("TEMPORARY"),
 }
 
@@ -3740,7 +3734,7 @@ pub enum EnableDisable {
 pub enum CreateIndexAsParameters {
     Parens(Parenthesized<Option<VecSep<IndexParameterSpecification, ArgSep>>>),
     With {
-        kw: (Kw!("WITH"), Space1),
+        kw: (Kw!("WITH"), Space),
         params: VecSep<IndexParameterSpecification, ArgSep>,
     },
 }
@@ -3751,8 +3745,8 @@ pub enum CreateIndexAsParameters {
 #[tygr(inline)]
 pub struct CreateIndexWithClause {
     pub kw: Kw!("WITH"),
-    pub data: Option<(Space1, Kw!("DATA"), Space, ColumnNameList)>,
-    pub options: Option<(Space1, VecSep<Ranged<IndexOption>, Either<ArgSep, Space1>>)>,
+    pub data: Option<(Space, Kw!("DATA"), Space, ColumnNameList)>,
+    pub options: Option<(Space, VecSep<Ranged<IndexOption>, Either<ArgSep, Space>>)>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -3787,11 +3781,11 @@ pub type PasswordKeyword = Kw!("IDENTIFY BY", "IDENTIFIED BY", "WITH PASSWORD", 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum BuildScope {
     All(Kw!("ALL")),
-    Schema((Kw!("SCHEMA"), Space1), Ident),
+    Schema((Kw!("SCHEMA"), Space), Ident),
     Table {
-        table_kw: (Kw!("TABLE"), Space1),
+        table_kw: (Kw!("TABLE"), Space),
         name: VecSep<Ident, (Space, StringEq!("."), Space)>,
-        index: Option<((Space1, Kw!("INDEX"), Space1), VecSep<Ident, ArgSep>)>,
+        index: Option<((Space, Kw!("INDEX"), Space), VecSep<Ident, ArgSep>)>,
     },
 }
 
@@ -3808,7 +3802,7 @@ pub enum PurgeScope {
         name_kw: (Kw!("NAME"), Space),
         names: VecSep<PurgeName, ArgSep>,
     },
-    Table((Kw!("TABLE"), Space1), TableName),
+    Table((Kw!("TABLE"), Space), TableName),
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -3823,7 +3817,7 @@ pub enum FreezeScope {
     Scope(StatisticsScope),
 }
 
-pub type CancelQueryScope = Prefix<Kw!("IDENTIFIED BY"), Nested<Count, Space1>>;
+pub type CancelQueryScope = Prefix<Kw!("IDENTIFIED BY"), Nested<Count, Space>>;
 
 pub type ModelWithClause = Prefix<(Kw!("WITH"), Space), Parenthesized<ColumnNameAndTypeList>>;
 
@@ -3869,13 +3863,13 @@ pub enum AlterModelAction {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct DefaultTrainedModel {
     pub kw: Kw!("DEFAULT"),
-    pub trained_model: Option<(Space1, Kw!("TRAINED MODEL"))>,
+    pub trained_model: Option<(Space, Kw!("TRAINED MODEL"))>,
     pub name: (Space, Ident),
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum Scope {
-    Days(UnsignedInteger, Space1, Kw!("DAYS")),
+    Days(UnsignedInteger, Space, Kw!("DAYS")),
     All(Kw!("ALL")),
 }
 
@@ -3898,7 +3892,7 @@ pub type MlConfigUsingClause = Prefix<(Kw!("USING"), Space), MlConfigUsing>;
 /// What ALTER ML CONFIGURATION changes, in any order; 2026.2 rejects the statement without a clause.
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum MlConfigClause {
-    Provider(Kw!("PROVIDER"), Space1, ProviderName),
+    Provider(Kw!("PROVIDER"), Space, ProviderName),
     Description(Kw!("%DESCRIPTION"), Space, LiteralOrNull),
     Using(MlConfigUsingClause),
     Settings(ProviderSpecificSettings),
@@ -3953,7 +3947,7 @@ pub enum ServerType {
     FILE(StringEqCI!("'FILE'")),
 }
 
-pub type PushdownClause = Prefix<Kw!("PUSHDOWN"), (Space1, PushdownType)>;
+pub type PushdownClause = Prefix<Kw!("PUSHDOWN"), (Space, PushdownType)>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum PushdownType {
@@ -3976,7 +3970,7 @@ pub enum TriggerEvent {
     Delete(Kw!("DELETE")),
     Update {
         kw: Kw!("UPDATE"),
-        of: Option<(Space1, Kw!("OF"), Space, VecSep<Ident, ArgSep>)>,
+        of: Option<(Space, Kw!("OF"), Space, VecSep<Ident, ArgSep>)>,
     },
 }
 
@@ -3985,9 +3979,9 @@ pub enum TriggerEvent {
 pub struct TriggerReferencing {
     pub old_new: Either<Kw!("OLD"), Kw!("NEW")>,
     pub kind: Option<(
-        Space1,
+        Space,
         Either<Kw!("ROW"), Kw!("TABLE")>,
-        Option<(Space1, Kw!("AS"))>,
+        Option<(Space, Kw!("AS"))>,
     )>,
     pub alias: (Space, Ident),
 }
@@ -4003,7 +3997,7 @@ pub enum TriggerOrientation {
 pub enum TriggerBody {
     Code(CodeBody),
     Statement {
-        lang: Option<(Kw!("LANGUAGE SQL"), Space1)>,
+        lang: Option<(Kw!("LANGUAGE SQL"), Space)>,
         statement: Box<Ranged<Statement>>,
     },
 }
@@ -4030,27 +4024,27 @@ pub enum DataOption {
 pub struct MoveSpecification {
     pub partition_range: Option<(PartitionRangeSpecification, Space)>,
     pub to_kw: Kw!("TO"),
-    pub database: (Space1, Ident),
-    pub activate: Option<(Space1, ActivateSpecification)>,
+    pub database: (Space, Ident),
+    pub activate: Option<(Space, ActivateSpecification)>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct ActivateSpecification {
-    pub force_or_defer: Option<(Either<Kw!("FORCE"), Kw!("DEFER")>, Space1)>,
+    pub force_or_defer: Option<(Either<Kw!("FORCE"), Kw!("DEFER")>, Space)>,
     pub activate_kw: Kw!("ACTIVATE"),
-    pub mappings_kw: Option<(Space1, Kw!("MAPPINGS"))>,
+    pub mappings_kw: Option<(Space, Kw!("MAPPINGS"))>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum ViewWithOption {
     ReadOnly(Kw!("READ ONLY")),
     LeveledCheck {
-        levels: (LevelsClause, Space1),
+        levels: (LevelsClause, Space),
         kw: Kw!("CHECK OPTION"),
     },
     Check {
         kw: Kw!("CHECK OPTION"),
-        constraint: Option<(Space1, Kw!("CONSTRAINT"), Space, Ident)>,
+        constraint: Option<(Space, Kw!("CONSTRAINT"), Space, Ident)>,
     },
 }
 
@@ -4072,8 +4066,8 @@ pub struct SQL {
 pub struct ThroughStatement {
     pub kw: (
         Kw!("THROUGH"),
-        Space1,
-        Option<(Kw!("FOREIGN"), Space1)>,
+        Space,
+        Option<(Kw!("FOREIGN"), Space)>,
         Kw!("SERVER"),
         Space,
     ),
@@ -4123,7 +4117,7 @@ pub struct CodeSpecification<Body: Grammar = CodeBody> {
 pub struct ParameterDeclaration {
     pub direction: Option<(ParameterMode, Space)>,
     pub name: Ident,
-    pub data_type: (Space1, DataType),
+    pub data_type: (Space, DataType),
     pub default: Option<(Space, DefaultClause)>,
 }
 
@@ -4156,7 +4150,7 @@ pub enum RoutineCharacteristic {
     },
     Final(Kw!("FINAL")),
     For {
-        kw: (Kw!("FOR"), Space1),
+        kw: (Kw!("FOR"), Space),
         classname: DottedIdent,
     },
     Private(Kw!("PRIVATE")),
@@ -4166,16 +4160,16 @@ pub enum RoutineCharacteristic {
         clause: Parenthesized<ColumnNameAndTypeList>,
     },
     Returns {
-        kw: (Kw!("RETURNS"), Space1),
+        kw: (Kw!("RETURNS"), Space),
         data_type: DataType,
     },
     SelectMode {
-        kw: (Kw!("SELECTMODE"), Space1),
+        kw: (Kw!("SELECTMODE"), Space),
         mode: SelectMode,
     },
     DynamicResultSets {
         kw: Kw!("DYNAMIC RESULT SETS"),
-        count: Option<(Space1, Ranged<Literal>)>,
+        count: Option<(Space, Ranged<Literal>)>,
     },
     ResultSets(Kw!("RESULT SETS")),
 }
@@ -4219,9 +4213,9 @@ pub struct CosBody {
 pub struct ExternalBody {
     pub kw: (
         Kw!("LANGUAGE"),
-        Space1,
+        Space,
         ExternalLanguage,
-        Space1,
+        Space,
         Kw!("EXTERNAL NAME"),
         Space,
     ),
@@ -4236,7 +4230,7 @@ pub struct PythonBody {
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct SqlBody {
-    pub kw: Option<(Kw!("LANGUAGE SQL"), Space1)>,
+    pub kw: Option<(Kw!("LANGUAGE SQL"), Space)>,
     pub body: SqlMethodBody,
 }
 
@@ -4305,7 +4299,7 @@ pub enum IndexQualifiers {
 pub struct ComponentSpecification {
     pub name: Ident,
     pub collection: Option<(Space, CollectionSpecification)>,
-    pub collate: Option<(Space1, Kw!("COLLATE"), Space1, SqlCollation)>,
+    pub collate: Option<(Space, Kw!("COLLATE"), Space, SqlCollation)>,
     pub direction: Option<(Space, ComponentDirection)>,
 }
 
@@ -4329,15 +4323,15 @@ pub struct IndexParameterSpecification {
 pub enum AlterAction {
     CheckConstraintAll {
         check: CheckOrNoCheck,
-        kw: (Space1, Kw!("CONSTRAINT ALL")),
+        kw: (Space, Kw!("CONSTRAINT ALL")),
     },
     DropAllPartitions {
         drop_kw: DropKeyword,
-        kw: (Space1, Kw!("ALL PARTITIONS")),
+        kw: (Space, Kw!("ALL PARTITIONS")),
     },
     DropPartition {
         drop_kw: DropKeyword,
-        partition: (Space1, PartitionRangeSpecification),
+        partition: (Space, PartitionRangeSpecification),
     },
     DropAction {
         drop_kw: DropKeyword,
@@ -4349,13 +4343,13 @@ pub enum AlterAction {
     },
     Alter {
         kw: Kw!("ALTER"),
-        column_kw: Option<(Space1, Kw!("COLUMN"))>,
+        column_kw: Option<(Space, Kw!("COLUMN"))>,
         name: (Space, Ident),
         alter: (Space, AlterColumnAction),
     },
     Cleanup(Kw!("CLEANUP")),
     Convert {
-        kw: (Kw!("CONVERT"), Space1),
+        kw: (Kw!("CONVERT"), Space),
         clause: ConvertClause,
     },
     LockMode {
@@ -4367,15 +4361,15 @@ pub enum AlterAction {
         specs: Either<Parenthesized<ModifySpecificationList>, ModifySpecificationList>,
     },
     Move {
-        kw: (Kw!("MOVE"), Space1),
+        kw: (Kw!("MOVE"), Space),
         spec: MoveSpecification,
     },
     Rename {
-        kw: (Kw!("RENAME"), Space1),
+        kw: (Kw!("RENAME"), Space),
         name: Ident,
     },
     Truncate {
-        kw: (Kw!("TRUNCATE"), Space1),
+        kw: (Kw!("TRUNCATE"), Space),
         partition: PartitionRangeSpecification,
     },
 }
@@ -4383,15 +4377,15 @@ pub enum AlterAction {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum ConvertClause {
     Partition {
-        to: Option<(Kw!("TO"), Space1)>,
+        to: Option<(Kw!("TO"), Space)>,
         clause: PartitionConvertClause,
     },
     StorageDefault {
         clause: StorageDefaultConvertClause,
-        data: Option<(Space1, DataOption)>,
+        data: Option<(Space, DataOption)>,
     },
     Shard {
-        to: Option<(Kw!("TO"), Space1)>,
+        to: Option<(Kw!("TO"), Space)>,
         clause: ShardConvertClause,
         timing: Option<(Space, ImmediateOrDefer)>,
     },
@@ -4408,8 +4402,8 @@ pub enum ShardConvertClause {
 pub struct PartitionConvertClause {
     pub kw: Kw!("PARTITION"),
     pub spec: Option<(
-        Space1,
-        Either<Prefix<(Kw!("BY"), Space1), PartitionSpecificationList>, PartitionOnOff>,
+        Space,
+        Either<Prefix<(Kw!("BY"), Space), PartitionSpecificationList>, PartitionOnOff>,
     )>,
 }
 
@@ -4424,7 +4418,7 @@ pub enum PartitionOnOff {
 pub enum AlterColumnAction {
     DatypCollate {
         data_type: DataType,
-        collate: Option<(Space1, Kw!("COLLATE"), Space1, SqlCollation)>,
+        collate: Option<(Space, Kw!("COLLATE"), Space, SqlCollation)>,
     },
     SqlCollation(SqlCollation),
     Collate {
@@ -4439,7 +4433,7 @@ pub enum AlterColumnAction {
     NotNull(Kw!("NOT NULL")),
     Null(Kw!("NULL")),
     Rename {
-        kw: (Kw!("RENAME"), Space1),
+        kw: (Kw!("RENAME"), Space),
         name: Ident,
     },
     SetDefault {
@@ -4456,7 +4450,7 @@ pub enum StorageDefaultConvertClause {
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct StorageDefaultConversionTypeSpecification {
-    pub to: Option<(Kw!("TO"), Space1)>,
+    pub to: Option<(Kw!("TO"), Space)>,
     pub kw: (Kw!("STORAGETYPE"), Space, StringEq!("="), Space),
     pub typ: StorageType,
 }
@@ -4530,7 +4524,7 @@ pub enum BareDefaultOption {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct ModifySpecification {
     pub name: Ident,
-    pub change: (Space1, ModifyChange),
+    pub change: (Space, ModifyChange),
 }
 
 /// 2026.2 takes `a INT DEFAULT 1 CONSTRAINT nn NOT NULL` in this order, at least one part, `a RENAME b` and
@@ -4538,7 +4532,7 @@ pub struct ModifySpecification {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum ModifyChange {
     Rename {
-        kw: (Kw!("RENAME"), Space1),
+        kw: (Kw!("RENAME"), Space),
         new_name: Ident,
     },
     SetDefault {
@@ -4548,7 +4542,7 @@ pub enum ModifyChange {
     Clauses(ModifyColumnClauses),
     Typed {
         data_type: DataType,
-        clauses: Option<(Space1, ModifyColumnClauses)>,
+        clauses: Option<(Space, ModifyColumnClauses)>,
     },
 }
 
@@ -4559,11 +4553,11 @@ pub type ModifySpecificationList = VecSep<ModifySpecification, ArgSep>;
 pub enum ModifyColumnClauses {
     Default {
         default: (Kw!("DEFAULT"), Space, DefaultOption),
-        constraint: Option<(Space, Kw!("CONSTRAINT"), Space1, Ident)>,
+        constraint: Option<(Space, Kw!("CONSTRAINT"), Space, Ident)>,
         null: Option<(Space, Nullability)>,
     },
     Constraint {
-        constraint: (Kw!("CONSTRAINT"), Space1, Ident),
+        constraint: (Kw!("CONSTRAINT"), Space, Ident),
         null: Option<(Space, Nullability)>,
     },
     Nullability(Nullability),
@@ -4572,7 +4566,7 @@ pub enum ModifyColumnClauses {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 #[tygr(inline)]
 pub struct Nullability {
-    pub not: Option<(Kw!("NOT"), Space1)>,
+    pub not: Option<(Kw!("NOT"), Space)>,
     pub null: Kw!("NULL"),
 }
 
@@ -4599,8 +4593,8 @@ pub enum DropAction {
 #[tygr(inline)]
 pub struct DropColumnItem {
     pub name: Ident,
-    pub cascade: Option<(Space1, DropBehavior)>,
-    pub data: Option<(Space1, DataOption)>,
+    pub cascade: Option<(Space, DropBehavior)>,
+    pub data: Option<(Space, DataOption)>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -4616,19 +4610,19 @@ pub enum AddBody {
     ForeignKey(OptionallyWrapped<AddForeignKey>),
     PrimaryKey {
         spec: OptionallyWrapped<AddPrimaryKey>,
-        on: Option<(Space1, Kw!("ON"), Space, NameOrLiteral)>,
+        on: Option<(Space, Kw!("ON"), Space, NameOrLiteral)>,
     },
     Unique {
         spec: OptionallyWrapped<AddUnique>,
         fillfactor: FillFactor,
-        on: Option<(Space1, Kw!("ON"), Space, NameOrLiteral)>,
+        on: Option<(Space, Kw!("ON"), Space, NameOrLiteral)>,
     },
     ColDef(OptionallyWrapped<AddColumnDefinition>),
     Index(TableIndex),
     Default {
         kw: (Kw!("DEFAULT"), Space),
         value: DefaultOption,
-        for_kw: (Space1, Kw!("FOR"), Space1),
+        for_kw: (Space, Kw!("FOR"), Space),
         name: Ident,
     },
 }
@@ -4653,7 +4647,7 @@ pub struct AddPrimaryKey {
 pub struct AddForeignKey {
     pub kw: (Kw!("FOREIGN KEY"), Space),
     pub flist2: NamedKeyColumns,
-    pub references_kw: (Space1, Kw!("REFERENCES"), Space1),
+    pub references_kw: (Space, Kw!("REFERENCES"), Space),
     pub ref_: ReferencesSpecification,
 }
 
@@ -4661,7 +4655,7 @@ pub struct AddForeignKey {
 pub struct TableForeignKey {
     pub kw: (Kw!("FOREIGN KEY"), Space),
     pub columns: KeyColumns,
-    pub references_kw: (Space1, Kw!("REFERENCES"), Space1),
+    pub references_kw: (Space, Kw!("REFERENCES"), Space),
     pub ref_: ReferencesSpecification,
 }
 
@@ -4728,7 +4722,7 @@ pub enum TableElementOption {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct ColumnDefinition {
     pub name: Ident,
-    pub typ: (Space1, ColumnDataType),
+    pub typ: (Space, ColumnDataType),
     pub qualifiers: Vec<(Space, ColumnQualifier)>,
 }
 
@@ -4803,7 +4797,7 @@ pub struct ShardSpecification {
 #[tygr(inline)]
 pub struct CoshardClause {
     pub kw: Kw!("COSHARD"),
-    pub with: Option<(Space1, Kw!("WITH"))>,
+    pub with: Option<(Space, Kw!("WITH"))>,
     pub name: Either<Args<TableName>, (Space, TableName)>,
 }
 
@@ -4812,7 +4806,7 @@ pub enum TableOptionList {
     WithOptions {
         shard: Option<(Shard, Space)>,
         partition: Option<(PartitionOption, Space)>,
-        with_kw: (Kw!("WITH"), Space1),
+        with_kw: (Kw!("WITH"), Space),
         options: VecSep<TableOption, ArgSep>,
         informix: Option<(Space, InformixCompatibility)>,
     },
@@ -4847,8 +4841,8 @@ pub enum TableOption {
 pub struct PartitionOption {
     pub kw: Kw!("PARTITION"),
     pub spec: Option<(
-        Space1,
-        Either<Prefix<(Kw!("BY"), Space1), PartitionSpecificationList>, Kw!("OFF")>,
+        Space,
+        Either<Prefix<(Kw!("BY"), Space), PartitionSpecificationList>, Kw!("OFF")>,
     )>,
 }
 
@@ -4859,9 +4853,9 @@ pub enum PartitionSpecification {
     Hash {
         kw: (Kw!("HASH"), Space),
         column: Parenthesized<Ident>,
-        in_kw: (Space1, Kw!("IN"), Space),
+        in_kw: (Space, Kw!("IN"), Space),
         count: Ranged<Literal>,
-        partitions_kw: (Space1, Kw!("PARTITIONS")),
+        partitions_kw: (Space, Kw!("PARTITIONS")),
     },
     List {
         kw: (Kw!("LIST"), Space),
@@ -4870,9 +4864,9 @@ pub enum PartitionSpecification {
     Range {
         kw: (Kw!("RANGE"), Space),
         column: Parenthesized<Ident>,
-        interval_kw: (Space1, Kw!("INTERVAL"), Space),
+        interval_kw: (Space, Kw!("INTERVAL"), Space),
         interval: Ranged<Literal>,
-        datetime_interval: Option<(Space1, PartitionDatetimeInterval)>,
+        datetime_interval: Option<(Space, PartitionDatetimeInterval)>,
     },
 }
 
@@ -4894,11 +4888,11 @@ pub struct PartitionRangeSpecification {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum PartitionRange {
     Id {
-        kw: (Space1, Kw!("ID"), Space),
+        kw: (Space, Kw!("ID"), Space),
         prefix: Ranged<Literal>,
     },
     IdBetween {
-        kw: (Space1, Kw!("ID")),
+        kw: (Space, Kw!("ID")),
         prefix: Option<(Space, Ranged<Literal>)>,
         between_kw: (Space, Kw!("BETWEEN"), Space),
         from: Ranged<Literal>,
@@ -5030,16 +5024,16 @@ pub enum DataTypeSpecification {
     HashParen(Parenthesized<Vec<(StringEq!("#"), Space)>>),
     Binary {
         kw: Kw!("BINARY"),
-        varying: Option<(Space1, Kw!("VARYING"))>,
+        varying: Option<(Space, Kw!("VARYING"))>,
     },
     Bit(Kw!("BIT")),
     Character {
         kw: Kw!("CHARACTER"),
-        varying: Option<(Space1, Kw!("VARYING"))>,
+        varying: Option<(Space, Kw!("VARYING"))>,
     },
     Char {
         kw: Kw!("CHAR"),
-        varying: Option<(Space1, Kw!("VARYING"))>,
+        varying: Option<(Space, Kw!("VARYING"))>,
     },
     Datetime(Kw!("DATETIME")),
     Date(Kw!("DATE")),
@@ -5047,7 +5041,7 @@ pub enum DataTypeSpecification {
     Dec(Kw!("DEC")),
     Double {
         kw: Kw!("DOUBLE"),
-        precision: Option<(Space1, Kw!("PRECISION"))>,
+        precision: Option<(Space, Kw!("PRECISION"))>,
     },
     Float(Kw!("FLOAT")),
     Image(Kw!("IMAGE")),
@@ -5062,9 +5056,9 @@ pub enum DataTypeSpecification {
     NationalChar {
         kw: Kw!("NATIONAL"),
         char_kw: Option<(
-            Space1,
+            Space,
             Kw!("CHARACTER", "CHAR"),
-            Option<(Space1, Kw!("VARYING"))>,
+            Option<(Space, Kw!("VARYING"))>,
         )>,
     },
     Nchar(Kw!("NCHAR")),
@@ -5101,11 +5095,11 @@ pub enum ColumnConstraintDefinition {
     NotNull(Kw!("NOT NULL")),
     Null(Kw!("NULL")),
     Primary {
-        kw: (Kw!("PRIMARY"), Option<(Space1, Kw!("KEY"))>),
+        kw: (Kw!("PRIMARY"), Option<(Space, Kw!("KEY"))>),
         cluster: Cluster,
     },
     References {
-        kw: (Kw!("REFERENCES"), Space1),
+        kw: (Kw!("REFERENCES"), Space),
         reference: ReferencesSpecification,
     },
     Unique {
@@ -5126,7 +5120,7 @@ pub enum NamedColumnConstraint {
         cluster: Cluster,
     },
     References {
-        kw: (Kw!("REFERENCES"), Space1),
+        kw: (Kw!("REFERENCES"), Space),
         reference: ReferencesSpecification,
     },
     Unique {
@@ -5167,7 +5161,7 @@ pub enum OnUpdateValue {
     User(Kw!("USER")),
 }
 
-pub type Cluster = Option<(Space1, ClusterType)>;
+pub type Cluster = Option<(Space, ClusterType)>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 #[tygr(inline)]
@@ -5180,7 +5174,7 @@ pub enum ClusterType {
 pub struct ReferencesSpecification {
     pub name: TableName,
     pub columns: Option<(Space, ColumnNameList)>,
-    pub match_spec: Option<(Space, Kw!("MATCH"), Space1, MatchType)>,
+    pub match_spec: Option<(Space, Kw!("MATCH"), Space, MatchType)>,
     pub action: Option<(Space, Either<ReferentialTriggeredAction, Kw!("NOCHECK")>)>,
 }
 
@@ -5196,13 +5190,13 @@ pub enum ReferentialTriggeredAction {
 pub struct TriggeredRules<First: Grammar, Second: Grammar> {
     pub first: ReferentialRule<First>,
     pub second: Option<(
-        Space1,
+        Space,
         ReferentialRule<Second>,
-        Option<(Space1, Kw!("NOCHECK"))>,
+        Option<(Space, Kw!("NOCHECK"))>,
     )>,
 }
 
-pub type ReferentialRule<Event> = Prefix<(Kw!("ON"), Space1, Event, Space1), ReferentialAction>;
+pub type ReferentialRule<Event> = Prefix<(Kw!("ON"), Space, Event, Space), ReferentialAction>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum MatchType {
@@ -5230,12 +5224,12 @@ pub enum NamedKeyColumns {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum LoadSpecification {
     Sql {
-        kw: (Kw!("SQL"), Space1),
+        kw: (Kw!("SQL"), Space),
         spec: LoadSqlSpecification,
     },
     Data {
         hints: Option<LoadHints>,
-        kw: (Kw!("DATA"), Space1),
+        kw: (Kw!("DATA"), Space),
         spec: LoadDataSpecification,
     },
 }
@@ -5245,16 +5239,16 @@ pub enum LoadSpecification {
 pub enum LoadHints {
     Bulk(
         Kw!("BULK"),
-        Space1,
-        Option<(Kw!("%NOJOURN"), Space1)>,
-        Option<(Kw!("%NOINDEX"), Space1)>,
+        Space,
+        Option<(Kw!("%NOJOURN"), Space)>,
+        Option<(Kw!("%NOINDEX"), Space)>,
     ),
     Set(LoadHintSet),
 }
 
 /// The % hints in any order; each once is the check's rule (A3825).
 #[derive(Grammar, Clone, Sugar, Desugar)]
-pub struct LoadHintSet(pub Vec1<(Ranged<LoadHint>, Space1)>);
+pub struct LoadHintSet(pub Vec1<(Ranged<LoadHint>, Space)>);
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum LoadHint {
@@ -5284,7 +5278,7 @@ pub struct LoadDataSpecificationWithUsing {
     pub using: LoadDataUsing,
 }
 
-pub type LoadDataFrom = Prefix<(Kw!("FROM"), Space1), DataSource>;
+pub type LoadDataFrom = Prefix<(Kw!("FROM"), Space), DataSource>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum DataSource {
@@ -5315,7 +5309,7 @@ pub struct FileSource {
 #[tygr(inline)]
 pub struct ColumnNameAndType {
     pub name: Ident,
-    pub data_type: (Space1, DataType),
+    pub data_type: (Space, DataType),
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -5337,7 +5331,7 @@ pub enum JdbcDataSpecification {
         value: Ranged<Literal>,
     },
     Table {
-        kw: (Kw!("TABLE"), Space1),
+        kw: (Kw!("TABLE"), Space),
         name: VecSep<Ident, StringEq!(".")>,
     },
 }
@@ -5353,7 +5347,7 @@ pub struct LoadDataInto {
     pub kw: (Kw!("INTO"), Space),
     pub table: TableName,
     pub columns: Option<(Space, ColumnNameList)>,
-    pub values: Option<(Space1, Kw!("VALUES"), Space, ColumnNameList)>,
+    pub values: Option<(Space, Kw!("VALUES"), Space, ColumnNameList)>,
 }
 
 pub type LoadDataUsing = Prefix<(Kw!("USING"), Space), LoadOptions>;
@@ -5366,7 +5360,7 @@ pub enum LoadOptions {
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct LoadSqlSpecification {
-    pub kw: (Kw!("FROM"), Space1),
+    pub kw: (Kw!("FROM"), Space),
     pub source: SqlSource,
     pub dialect: Option<(Space, Kw!("DIALECT"), Space, Ranged<Literal>)>,
     pub delimiter: Option<(Space, Kw!("DELIMITER"), Space, Ranged<Literal>)>,
@@ -5392,7 +5386,7 @@ pub type LoadSqlLogToFile = Prefix<Kw!("LOG TO FILE"), Option<(Space, Ranged<Lit
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct AlterServerAction {
-    pub kw: (Kw!("ALTER", "MODIFY"), Space1),
+    pub kw: (Kw!("ALTER", "MODIFY"), Space),
     pub action: SubAlterServerAction,
 }
 
@@ -5425,11 +5419,11 @@ pub type StatisticsKeyword = Kw!("STATISTICS", "STATS");
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum StatisticsScope {
     Schema {
-        kw: (Kw!("SCHEMA"), Space1),
+        kw: (Kw!("SCHEMA"), Space),
         schema: Ident,
     },
     Table {
-        kw: (Kw!("TABLE"), Space1),
+        kw: (Kw!("TABLE"), Space),
         table: TableName,
     },
 }
@@ -5472,7 +5466,7 @@ mod sugar {
     #[tygr(inline)]
     pub struct PositionArgs {
         pub needle: ValueExpression,
-        pub in_kw: (Space1, Kw!("IN"), Space),
+        pub in_kw: (Space, Kw!("IN"), Space),
         pub haystack: ValueExpression,
     }
 
@@ -5491,7 +5485,7 @@ mod sugar {
 
     #[derive(Grammar, Clone)]
     pub enum ODBCEscapeContent {
-        Function(Prefix<(Kw!("FN"), Space1), ODBCFunction>),
+        Function(Prefix<(Kw!("FN"), Space), ODBCFunction>),
         DateTime(ODBCDateTimeLiteral),
     }
 
@@ -5575,8 +5569,8 @@ mod sugar {
 
     #[derive(Grammar, Clone)]
     pub enum LimitCount {
-        All(Space1, Kw!("ALL")),
-        Num(Nested<Count, Space1>),
+        All(Space, Kw!("ALL")),
+        Num(Nested<Count, Space>),
     }
 
     #[derive(Grammar, Clone)]

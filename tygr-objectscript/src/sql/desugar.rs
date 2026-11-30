@@ -59,13 +59,13 @@ identity!(
     IsNotParen,
     SpaceUnit,
     Space,
-    Space1,
     Ident,
     SQLIdentNonKeyword,
     DataTypeName,
     IdentifierStart,
     IdentifierPart,
     WordEnd,
+    NumberEnd,
     Identifier,
     DelimitedIdentifierPart,
     DelimitedIdentifier,
@@ -301,17 +301,22 @@ impl<G: Desugar> Desugar for NotFollowedBy<G> {
 }
 
 pub(super) fn commas<T>(items: Vec<T>) -> VecSep<T, ArgSep> {
-    let seps = vec![Default::default(); items.len().saturating_sub(1)];
+    let sep = (Space::none(), Default::default(), Space::none());
+    let seps = vec![sep; items.len().saturating_sub(1)];
     VecSep { items, seps }
 }
 
 pub(super) fn parenthesized<T>(wrapped: T) -> Parenthesized<T> {
-    Wrap::new(Default::default(), wrapped, Default::default())
+    Wrap::new(
+        (Default::default(), Space::none()),
+        wrapped,
+        (Space::none(), Default::default()),
+    )
 }
 
 pub(super) fn list(args: Vec<ValueExpressionCore>) -> ArgsNCore {
     let items = (!args.is_empty()).then(|| commas(args));
-    (Default::default(), parenthesized(items))
+    (Space::none(), parenthesized(items))
 }
 
 /// A term as the expression standing for the node being rewritten.

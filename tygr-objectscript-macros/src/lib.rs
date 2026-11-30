@@ -14,7 +14,7 @@ use syn::{
     Variant, parse_macro_input, parse_quote,
 };
 
-/// `Kw!("READ ONLY", "READONLY")`: a keyword, its words a blank apart and none the start of a longer
+/// `Kw!("READ ONLY", "READONLY")`: a keyword, each word ending itself, none the start of a longer
 /// word, in its canonical spelling or others, a phrase one `Phrase` and the spellings one `Spellings`.
 #[proc_macro]
 #[allow(non_snake_case)]
@@ -36,7 +36,7 @@ pub fn Kw(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// `(StringEqCI!("READ"), NotFollowedBy<WordEnd>)`, a phrase's words a `Space1` apart in a `Phrase`.
+/// `(StringEqCI!("READ"), NotFollowedBy<WordEnd>)`, a phrase's words a `Space` apart in a `Phrase`.
 fn keyword(spelling: &LitStr) -> TokenStream2 {
     let words: Vec<TokenStream2> = (spelling.value().split(' '))
         .map(|word| {
@@ -49,7 +49,7 @@ fn keyword(spelling: &LitStr) -> TokenStream2 {
         _ => {
             let parts = words.iter().enumerate().map(|(i, word)| match i {
                 0 => word.clone(),
-                _ => quote!(Space1, #word),
+                _ => quote!(Space, #word),
             });
             quote!(Phrase<(#(#parts),*)>)
         }
