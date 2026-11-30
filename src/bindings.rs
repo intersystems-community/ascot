@@ -231,19 +231,24 @@ impl From<&details::MemberKindSpecificDetails> for wit_bind::MemberKind {
                 element_ty,
                 multidimensional,
                 sql_field_name,
+                cardinality,
                 ..
             } => {
                 let multidimensional = *multidimensional;
                 let sql_field_name = sql_field_name.clone();
                 // A `many`/`children` relationship was read as the collection of the related
                 // objects (see `details`); reported as the relationship it is.
-                if let Some(check::types::Ty::OREF(check::types::ClsOrIns::Ins(cls))) = ty
-                    && cls.name == "%Library.RelationshipObject"
-                    && let Some(element) = cls.param("ELEMENTTYPE")
-                {
+                if cardinality.is_some() {
                     return MemberKind::Relationship(wit_bind::RelationshipInfo {
-                        t: Some(element),
-                        cardinality: Some(wit_bind::Cardinality::Many),
+                        t: match ty {
+                            Some(check::types::Ty::OREF(check::types::ClsOrIns::Ins(cls)))
+                                if cls.name == "%Library.RelationshipObject" =>
+                            {
+                                cls.param("ELEMENTTYPE")
+                            }
+                            _ => ty.as_ref().map(|t| t.to_string()),
+                        },
+                        cardinality: *cardinality,
                         sql_field_name,
                     });
                 }

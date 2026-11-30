@@ -677,7 +677,7 @@ mod tests {
                     "",
                     MemberKind::Relationship(RelationshipInfo {
                         t: Some("Demo.Child".to_string()),
-                        cardinality: Some(Cardinality::Many),
+                        cardinality: Some(Cardinality::Children),
                         sql_field_name: Some("KIDS".to_string()),
                     }),
                 ),
