@@ -4,20 +4,11 @@ use tygr_objectscript::sql::*;
 
 use super::{Walk, Walker};
 
-impl<B: tygr::Grammar + Default + Sugar> Walk for ValueExpressionCore<B> {
+impl Walk for ValueExpressionCore {
     fn walk(&self, w: &mut Walker) {
         self.first.walk(w);
         for (.., operand) in &self.rest {
             operand.walk(w)
-        }
-    }
-}
-
-impl<B: tygr::Grammar + Default + Sugar> Walk for OperandCore<B> {
-    fn walk(&self, w: &mut Walker) {
-        match self {
-            OperandCore::Paren(_, expression) => expression.walk(w),
-            OperandCore::Plain(_, term) => term.walk(w),
         }
     }
 }
@@ -220,7 +211,7 @@ impl Walk for PredictAssignmentCore {
 
 impl Walk for TrimArgsCore {
     fn walk(&self, w: &mut Walker) {
-        let TrimArgsCore::Full(_, chars, _, _, expr) = self;
+        let TrimArgsCore::Full(_, _, chars, _, expr) = self;
         chars.walk(w);
         expr.walk(w)
     }
@@ -366,7 +357,7 @@ impl Walk for CaseCore {
     fn walk(&self, w: &mut Walker) {
         match &self.body {
             CaseBodyCore::Searched(whens) => whens.walk(w),
-            CaseBodyCore::Simple(operand, whens) => {
+            CaseBodyCore::Simple(_, operand, whens) => {
                 operand.walk(w);
                 whens.walk(w)
             }
@@ -391,29 +382,20 @@ impl Walk for ElseClauseCore {
     }
 }
 
-impl<B: tygr::Grammar + Default + Sugar> Walk for BooleanValueExpressionCore<B> {
+impl Walk for BooleanValueExpressionCore {
     fn walk(&self, w: &mut Walker) {
         self.first.walk(w);
-        for OrBooleanTermCore::Or(_, _, and) in &self.rest {
+        for OrBooleanTermCore::Or(_, _, _, and) in &self.rest {
             and.walk(w)
         }
     }
 }
 
-impl<B: tygr::Grammar + Default + Sugar> Walk for BooleanTermCore<B> {
+impl Walk for BooleanTermCore {
     fn walk(&self, w: &mut Walker) {
         self.first.walk(w);
-        for AndBooleanFactorCore::And(_, _, cond) in &self.rest {
+        for AndBooleanFactorCore::And(_, _, _, cond) in &self.rest {
             cond.walk(w)
-        }
-    }
-}
-
-impl<B: tygr::Grammar + Default + Sugar> Walk for BooleanFactorCore<B> {
-    fn walk(&self, w: &mut Walker) {
-        match self {
-            BooleanFactorCore::Paren(_, condition) => condition.walk(w),
-            BooleanFactorCore::Plain(_, factor) => factor.walk(w),
         }
     }
 }
@@ -422,7 +404,7 @@ impl Walk for FactorCore {
     fn walk(&self, w: &mut Walker) {
         use FactorCore::*;
         match self {
-            Not(_, condition) => condition.walk(w),
+            Not(_, _, condition) => condition.walk(w),
             Exists(_, _, _, query) => query.walk(w),
             ForSomeElement {
                 column, predicate, ..
@@ -447,12 +429,12 @@ impl Walk for FactorCore {
                 rhs.walk(w)
             }
             IsNull(_, lhs, ..) | IsJSON(_, lhs, ..) => lhs.walk(w),
-            Between(_, lhs, _, _, lower, _, _, upper) => {
+            Between(_, lhs, _, _, _, lower, _, _, _, upper) => {
                 lhs.walk(w);
                 lower.walk(w);
                 upper.walk(w)
             }
-            Like(_, lhs, _, _, pattern, escape) => {
+            Like(_, lhs, _, _, _, pattern, escape) => {
                 lhs.walk(w);
                 pattern.walk(w);
                 escape.walk(w)
@@ -461,9 +443,9 @@ impl Walk for FactorCore {
                 lhs.walk(w);
                 list.walk(w)
             }
-            InList(_, lhs, _, _, expr, _)
-            | Find(_, lhs, _, _, expr, _)
-            | Pattern(_, lhs, _, _, expr) => {
+            InList(_, lhs, _, _, _, expr, _)
+            | Find(_, lhs, _, _, _, expr, _)
+            | Pattern(_, lhs, _, _, _, expr) => {
                 lhs.walk(w);
                 expr.walk(w)
             }

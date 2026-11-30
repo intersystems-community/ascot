@@ -98,7 +98,7 @@ impl Walk for InsertColumnsAndSourceCore {
             InsertColumnsAndSourceCore::ColumnList(list) => list.walk(w),
             InsertColumnsAndSourceCore::Query { columns, query } => {
                 w.columns(columns);
-                w.outside(&query.1)
+                w.outside(query)
             }
             InsertColumnsAndSourceCore::DefaultValues { columns, .. } => w.columns(columns),
         }
@@ -109,7 +109,7 @@ impl Walk for ColumnListCore {
     fn walk(&self, w: &mut Walker) {
         let ColumnListCore::Columns { columns, values } = self;
         w.columns(columns);
-        values.1.walk(w)
+        values.walk(w)
     }
 }
 

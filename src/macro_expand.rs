@@ -1070,12 +1070,17 @@ impl WorkspaceStruct {
         }
     }
 
-    pub(crate) fn expand_rtn(&self, uri: &str, src: &str) -> Result<RtnDetails, Vec<Diagnostic>> {
+    pub(crate) fn expand_rtn(
+        &self,
+        uri: &str,
+        src: &str,
+    ) -> (Result<RtnDetails, Vec<Diagnostic>>, HashSet<String>) {
         let mut dones = DoneList::default();
         let result = self.expand_rtn_helper(src, &mut dones);
         let failed_include = !dones.failed_includes.is_empty();
+        let include_names = dones.include_names.clone();
         let map = dones.into_source_map(src);
-        match result {
+        let result = match result {
             Ok((routine, definitions)) => Ok(RtnDetails {
                 routine,
                 map,
@@ -1091,7 +1096,8 @@ impl WorkspaceStruct {
                     (!failed_include).then(|| map.relocate_error(error, uri, SyntaxScope::Routine));
                 Err(map.unresolved.into_iter().chain(error).collect())
             }
-        }
+        };
+        (result, include_names)
     }
 
     pub(crate) fn resolve_class_includes(
@@ -1132,7 +1138,7 @@ impl WorkspaceStruct {
         for name in names {
             if let Ok(Some(include)) = self.resolve_include(name) {
                 let (uri, text, _) = &*include;
-                if let Ok(rtn) = self.expand_rtn(uri, text) {
+                if let Ok(rtn) = self.expand_rtn(uri, text).0 {
                     labels.extend(crate::check::labels_of(&rtn, Some(uri), false));
                 }
             }
@@ -1590,7 +1596,7 @@ mod tests {
 
     fn map() -> SourceMap {
         let workspace = WorkspaceStruct::default();
-        workspace.expand_rtn("X.mac", SRC).unwrap().map
+        workspace.expand_rtn("X.mac", SRC).0.unwrap().map
     }
 
     // Where `text` is in the expanded text and in the source.

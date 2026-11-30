@@ -48,8 +48,8 @@ enum Command {
     /// diagnostics of all of them. With --root, the workspace is every file under that directory
     /// instead, so cross-file references resolve, and the paths choose whose diagnostics are
     /// printed; one outside the root is skipped with a warning. Exits non-zero if any error or
-    /// warning was found, or if a path doesn't exist; hints don't affect the exit code. For
-    /// example:
+    /// warning was found, or if a path doesn't exist or a file or directory can't be read; hints
+    /// don't affect the exit code. For example:
     /// `ascot analyze --iris http://user:password@localhost:8080/iris --iris-namespace USER src/`.
     Analyze {
         #[command(flatten)]
@@ -400,8 +400,8 @@ async fn run_mcp_server(shared_fs: bool) {
 
 /// Add every `.cls`/`.mac`/`.int`/`.inc` file under each of `paths` to a workspace and report
 /// all diagnostics; under a `root`, the workspace is every file under it and `paths` choose which
-/// are reported. A path that doesn't exist is an error, not an empty result: a typo'd path in a
-/// CI step must not pass forever.
+/// are reported. A path that doesn't exist or a file that can't be read is an error, not an empty
+/// result: a typo'd path or an unread file in a CI step must not pass forever.
 fn analyze<'a>(
     root: Option<&Path>,
     paths: impl Iterator<Item = &'a Path>,
@@ -531,12 +531,9 @@ fn format_files(style: &Style, indent: Option<u8>, check: bool, paths: &[PathBuf
 
 fn insert_files(workspace: &Workspace, files: &[PathBuf]) {
     for file in files {
-        match fs::read_to_string(file) {
-            Ok(src) => {
-                workspace.open(file.display().to_string(), src);
-            }
-            Err(e) => eprintln!("Error reading {}: {}", file.display(), e),
-        }
+        let src = fs::read_to_string(file)
+            .unwrap_or_else(|e| die(format!("Error reading {}: {e}", file.display())));
+        workspace.open(file.display().to_string(), src);
     }
 }
 
@@ -617,10 +614,12 @@ fn collect_docs<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> Vec<PathB
 }
 
 fn collect_doc(path: &Path, out: &mut Vec<PathBuf>) {
-    if path.is_dir() {
+    if path.is_dir()
+        || fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    {
         let entries = fs::read_dir(path)
-            .inspect_err(|e| eprintln!("Error reading {}: {}", path.display(), e));
-        for entry in entries.into_iter().flatten().flatten() {
+            .unwrap_or_else(|e| die(format!("Error reading {}: {e}", path.display())));
+        for entry in entries.flatten() {
             collect_doc(&entry.path(), out);
         }
     } else if path.to_str().and_then(ascot::DocKind::from_uri).is_some() {
