@@ -305,7 +305,9 @@ impl<'a> Flow<'a> {
 
     // `label` returns for this flow, so its returns are held to this flow's.
     pub(crate) fn share_output(&self, label: &OnceCell<OutputCell>) {
-        let _ = label.set(self.shared.output.clone());
+        if self.is_live() {
+            let _ = label.set(self.shared.output.clone());
+        }
     }
 
     // Falling off the end of a body is a tail call of the label that follows it: that label
@@ -575,19 +577,22 @@ impl<'a> Flow<'a> {
     ) -> Result<(), QuasiTypeError> {
         self.primed(env, &handler)?;
         // Run the body a second time, starting with union of all continue and the before
-        let continues = self.loop_context.take().unwrap().continues;
-        self.merge_states(continues.into_iter().map(|b| WithRange::new(b, range)))?;
+        self.merge_continues(range)?;
         self.merge_bindings(before.bindings.clone())
             .with_range(|| range)?;
         self.loop_context = Some(LoopContext::new(range));
         handler(self)?;
         // A `Continue` heads back to the loop head just like falling off the end of the body.
-        let continues = std::mem::take(&mut self.loop_context.as_mut().unwrap().continues);
-        self.merge_states(continues.into_iter().map(|b| WithRange::new(b, range)))?;
+        self.merge_continues(range)?;
         if infinite {
             self.bindings = None;
         }
         Ok(())
+    }
+
+    pub(crate) fn merge_continues(&mut self, range: bindings::Range) -> Result<(), TypeError> {
+        let continues = std::mem::take(&mut self.loop_context.as_mut().unwrap().continues);
+        self.merge_states(continues.into_iter().map(|b| WithRange::new(b, range)))
     }
 
     // A `Try`/`Catch` block: an argumentless `Quit` leaves it (to just after the `Catch`), an
