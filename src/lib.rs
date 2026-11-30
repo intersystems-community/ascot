@@ -1805,29 +1805,30 @@ mod tests {
     #[test]
     fn what_stales_a_check_makes_its_document_pending_again() {
         let (workspace, base_uri, _) = base_and_sub();
+        workspace.open("R.mac".to_string(), "ROUTINE R\n\tQuit\n".to_string());
         // How many documents need no check, before and after checking them all.
         let rechecked = || {
             let before = workspace.process_docs(0).processed;
             (before, workspace.process_docs(10).processed)
         };
-        assert_eq!(rechecked(), (0, 2));
-        // `Sub` calls into the class edited.
+        assert_eq!(rechecked(), (0, 3));
+        // `Sub` calls into the class edited; the routine doesn't.
         workspace.open(
             base_uri.clone(),
             "Class Test.Base {\nClassMethod Foo() {\n Quit\n}\n}\n".to_string(),
         );
-        assert_eq!(rechecked(), (0, 2));
+        assert_eq!(rechecked(), (1, 3));
         workspace.set_env(vec![]).unwrap();
-        assert_eq!(rechecked(), (0, 2));
-        workspace.set_style(None);
-        assert_eq!(rechecked(), (0, 2));
+        assert_eq!(rechecked(), (0, 3));
+        let _ = workspace.set_style(None);
+        assert_eq!(rechecked(), (0, 3));
         workspace.set_inlay_hints(Default::default());
-        assert_eq!(rechecked(), (0, 2));
+        assert_eq!(rechecked(), (0, 3));
         // The filter applies as `diagnostics` reports, so every check stays.
         workspace.set_diagnostics(vec!["off:all".into()]).unwrap();
-        assert_eq!(rechecked(), (2, 2));
+        assert_eq!(rechecked(), (3, 3));
         workspace.close(base_uri);
-        assert_eq!(rechecked(), (0, 1));
+        assert_eq!(rechecked(), (1, 2));
     }
 
     #[test]
