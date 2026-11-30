@@ -131,12 +131,12 @@ from the package.
 Calls are serialized: one runs at a time, and the rest queue behind it, across every
 `Workspace` created by this package, since they share one wasm instance.
 
-Documents are also checked in the background: once no call has been made for a moment, the
-package checks those that have no current check, one at a time, so that a later `references`
-or `diagnostics` finds the work done. A call never waits for more than the one document in
-progress. The host calls nothing; `processDocs(0)` tells how far the checking is, as
-`processed` of `total` documents. Every call puts the checking off for that moment,
-`processDocs(0)` included, so poll it a few times a second at most.
+Documents are also checked in the background: once no call has been made for 300 ms, the
+package checks those that have no current check, one after another, so that a later
+`references` or `diagnostics` finds the work done. A call never waits for more than the one
+document in progress, and puts the rest off by the same 300 ms. The host calls nothing:
+`processDocs(0)` reports the progress, as `processed` of `total` documents, and
+`processDocs(n)` lets a host check ahead itself; after either, the checking goes on at once.
 
 The checking makes lookups the host did not ask for. A lookup must therefore settle, since
 every later call waits behind it; and one that fails leaves what it was for taken on trust, as
