@@ -711,6 +711,7 @@ impl WorkspaceStruct {
                             );
                         }
                         let items = match def {
+                            Some(def) if def.is_compile_time() => None,
                             Some(_)
                                 if origin.depth >= MAX_MACRO_DEPTH
                                     || substitutions == MAX_LINE_MACROS
@@ -721,9 +722,9 @@ impl WorkspaceStruct {
                                     TypeErrorKind::MacroExpansionTooDeep { name: name.print() },
                                     &origin,
                                 );
-                                None
+                                dones.push(&unit.print(), &origin, precise);
+                                Some(Vec::new())
                             }
-                            Some(def) if def.is_compile_time() => None,
                             Some(_) if substitutions > MAX_LINE_MACROS => {
                                 dones.push(&format!("$$${}", name.print()), &origin, false);
                                 let args = <Vec<MacroedUnit>>::parse(&args.print())?.into_iter();
