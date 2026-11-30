@@ -339,16 +339,20 @@ impl SourceMap {
             return Some((&first.1, first.1.range.clone(), Fidelity::Inexact));
         }
         if !self.unbroken(i, j) {
-            let start = if first.2 {
+            let mut start = if first.2 {
                 at(first, start)
             } else {
                 first.1.range.start
             };
-            let end = if last.2 {
+            let mut end = if last.2 {
                 at(last, end)
             } else {
                 last.1.range.end
             };
+            // A body can paste a later argument before an earlier one.
+            if start > end {
+                (start, end) = (last.1.range.start, first.1.range.end);
+            }
             return Some((&first.1, start..end, Fidelity::Inexact));
         }
         // The document's own edges are no macro's.
