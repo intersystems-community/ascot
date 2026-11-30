@@ -726,6 +726,33 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_style_is_shown_and_the_style_in_force_stays() {
+        let uri = "file:///t/T.mac";
+        let text = "ROUTINE T\nTest() {\n w 1\n}\n";
+        let document =
+            json!({"uri": uri, "languageId": "objectscript", "version": 1, "text": text});
+        let sent = session(
+            json!({}),
+            json!({"iris": "none", "style": {"command": {"form": "long"}}}),
+            vec![
+                notification(
+                    "workspace/didChangeConfiguration",
+                    json!({"settings": {"style": {"version": "2.0"}}}),
+                ),
+                notification("textDocument/didOpen", json!({"textDocument": document})),
+            ],
+        );
+        let shown = sent_as(&sent, "window/showMessage");
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(
+            shown[0]["message"],
+            r#"style: this style is format "2.0"; this ascot reads "1.0""#
+        );
+        let published = sent_as(&sent, "textDocument/publishDiagnostics");
+        assert_eq!(published[0]["diagnostics"][0]["code"], "S2839");
+    }
+
+    #[test]
     fn client_and_scan_spellings_of_a_file_uri_share_one_key() {
         let client: Uri = "file:///c%3A/dir/Foo.cls".parse().unwrap();
         let scan = url::Url::from_file_path(uri_to_path(&client).unwrap()).unwrap();
