@@ -15,7 +15,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Deref,
 };
 
@@ -653,8 +653,10 @@ impl<'a> WorkspaceEnv<'a> {
     pub(crate) fn names<N: Namespace>(&self, cls: &str) -> Vec<String> {
         let mut names = Vec::new();
         for (cls, resolved) in self.ancestry(cls) {
+            // A hash map's names, sorted: a message lists them, the same on every run.
+            let mut keys = Vec::new();
             match &resolved {
-                Some(Class::Workspace(_, details)) => names.extend(details.names(N::NS).cloned()),
+                Some(Class::Workspace(_, details)) => keys.extend(details.names(N::NS).cloned()),
                 Some(Class::Iris(info)) => names.extend(
                     (info.members.iter())
                         .filter(|m| MemberNs::of_info(&m.kind) == N::NS)
@@ -666,8 +668,10 @@ impl<'a> WorkspaceEnv<'a> {
                 Some(Class::Unknown(_)) | None => continue,
             }
             if N::NS == MemberNs::Method {
-                names.extend(self.generated_members(&cls, &resolved).keys().cloned());
+                keys.extend(self.generated_members(&cls, &resolved).keys().cloned());
             }
+            keys.sort();
+            names.extend(keys);
         }
         names
     }
@@ -721,7 +725,8 @@ impl<'a> WorkspaceEnv<'a> {
             Some(Class::Workspace(_, details)) => {
                 // Written relative to the declaring class, as every declared member type is.
                 let mut qualify = |ty: &mut Ty| self.qualify_ty(ty, &details.name.it);
-                for (name, property) in &details.members.property {
+                // By name: of two properties generating one method name, the same one wins.
+                for (name, property) in BTreeMap::from_iter(&details.members.property) {
                     if let MemberKindSpecificDetails::Property { ty, element_ty, .. } =
                         &property.kind
                     {

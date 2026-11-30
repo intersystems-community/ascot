@@ -34,6 +34,7 @@ interface common {
 
     // LSP's FormattingOptions.
     record formatting-options {
+        // A size over 255 counts as 255, the most `ascot format --indent` takes.
         tab-size: u32,
         insert-spaces: bool,
     }
@@ -736,6 +737,7 @@ interface exported {
         // workspace's documents need no check after this call and `total` how many documents it
         // holds, so `processed == total` says nothing is left; `n = 0` only reports.
         process-docs: func(n: u32) -> progress;
+        // Ordered by severity, errors first, then by start, end, code and message.
         diagnostics: func(uri: string) -> list<diagnostic>;
         inlay-hint: func(uri: string, range: range) -> list<inlay-hint>;
         definition: func(uri: string, position: position) -> option<location-link>;
