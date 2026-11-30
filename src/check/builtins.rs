@@ -1843,7 +1843,7 @@ fn check_data<'a>(
         // Individual subscripts aren't tracked, so a subscripted local is as opaque as a glvn --
         // though still a read of the variable.
         Left(local) => {
-            flow.handle_get(Local::bare(local.name))?;
+            flow.handle_get(local)?;
             return check_data_opaque(env, flow, target);
         }
         Right(_) => return check_data_opaque(env, flow, target),
