@@ -27,6 +27,7 @@ mod stat;
 #[derive(Clone, Default)]
 pub(crate) struct Hosts {
     pub reads: Vec<(String, bool)>,
+    pub into_reads: Vec<(String, bool)>,
     pub writes: Vec<(String, bool)>,
     pub declares: Option<String>,
     pub opens: Option<String>,
@@ -587,10 +588,12 @@ impl Walk for ODBCDateTimeValueCore {
 
 impl Walk for IntoClauseCore {
     fn walk(&self, w: &mut Walker) {
+        let inputs = w.hosts.reads.len();
         match self {
             IntoClauseCore::Into(into) => w.written(into),
             IntoClauseCore::IntoList(into) => w.written(&into.prefixed.1),
         }
+        w.hosts.into_reads.extend(w.hosts.reads.drain(inputs..));
     }
 }
 
@@ -752,7 +755,8 @@ mod tests {
     #[test]
     fn every_role_of_a_host_variable() {
         let h = hosts_of("SELECT Name INTO :name, :o.Prop FROM T WHERE Id = :id AND Age > :a(:i)");
-        assert_eq!(names(&h.reads), ["id", "a", "i", "o"]);
+        assert_eq!(names(&h.reads), ["id", "a", "i"]);
+        assert_eq!(names(&h.into_reads), ["o"]);
         assert_eq!(h.writes, [("name".to_string(), false)]);
         assert!(h.reads.iter().any(|(n, s)| n == "a" && *s));
 
@@ -816,6 +820,7 @@ mod tests {
             let found: Vec<&str> = h
                 .reads
                 .iter()
+                .chain(&h.into_reads)
                 .chain(&h.writes)
                 .map(|(n, _)| n.as_str())
                 .collect();

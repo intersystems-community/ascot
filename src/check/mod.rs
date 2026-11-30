@@ -2251,7 +2251,8 @@ fn check_and<'a, T: Grammar>(
     let commas: Vec<CommaAt> = remaining.iter().map(|cnd| (&cnd.comma).into()).collect();
     report_style(env, std::iter::empty(), &commas);
     let mut if_false = split_on_conjunction(first, env, if_true, report_always)?;
-    for cnd in remaining.iter() {
+    let mut remaining = remaining.iter();
+    while let Some(cnd) = remaining.next().filter(|_| if_true.is_live()) {
         let flow =
             split_on_conjunction(cnd.as_ref().map(Deref::deref), env, if_true, report_always)?;
         if_false.merge(flow).with_range(|| env.range(cnd))?;
@@ -2297,7 +2298,8 @@ fn split_on_conjunction<'a, X: Grammar, Y: Grammar>(
     };
     let ty = expr.base.to_ranged_power_ty(env, if_true)?;
     let mut if_false = split(ty, &|| expr.base.print(), env, if_true, report_always)?;
-    for rhs in conjuncts {
+    let mut conjuncts = conjuncts.into_iter();
+    while let Some(rhs) = conjuncts.next().filter(|_| if_true.is_live()) {
         let ty = rhs.to_ranged_power_ty(env, if_true)?;
         let flow = split(ty, &|| rhs.print(), env, if_true, report_always)?;
         if_false.merge(flow).with_range(|| env.range(rhs))?;
@@ -2471,8 +2473,8 @@ fn check_embedded_expressions(flow: &mut Flow<'_>, text: &str) -> Result<(), Qua
 // Host variables. IRIS takes an `INTO` list at the top level only (a subquery's or a UNION
 // branch's is an error), so what a statement assigns is its own `INTO` list, a `CALL`'s `:x =`
 // output and, at a `FETCH`, the list its cursor was declared with. Every other `:name` is read,
-// inputs before outputs; every statement sets `SQLCODE`. A `DECLARE` is not a statement that
-// runs: it does none of this, and its cursor's `OPEN` reads its inputs (measured on 2026.2).
+// inputs before outputs; every statement sets `SQLCODE`. A `DECLARE` runs nothing: its cursor's
+// `OPEN` reads its inputs and each `FETCH` what its `INTO` list reads (measured on 2026.2).
 fn check_embedded_sql<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
@@ -2491,8 +2493,9 @@ fn check_embedded_sql<'a>(
     // A `%` name is public and untracked.
     let tracked = |(name, _): &(String, bool)| !flow::is_percent_variable(name);
     let opened = flow.cursor(hosts.opens).reads;
-    let fetched = flow.cursor(hosts.fetches).writes;
-    for (name, subscripted) in hosts.reads.into_iter().chain(opened).filter(tracked) {
+    let fetched = flow.cursor(hosts.fetches);
+    let reads = [hosts.reads, opened, hosts.into_reads, fetched.into_reads].concat();
+    for (name, subscripted) in reads.into_iter().filter(tracked) {
         let ty = flow.handle_ref(local((name.clone(), subscripted)))?;
         // IRIS reads an undefined input host variable as NULL (documented), so no <UNDEFINED>.
         if ty.to_maybe_ty(env).maybe_defined().is_none() {
@@ -2501,7 +2504,8 @@ fn check_embedded_sql<'a>(
             flow.value(&ty, || name)?;
         }
     }
-    for write in hosts.writes.into_iter().chain(fetched).filter(tracked) {
+    let writes = [hosts.writes, fetched.writes].concat();
+    for write in writes.into_iter().filter(tracked) {
         flow.handle_set(local(write), Ty::Any.into(), flow.range())?;
     }
     flow.invalidate(
