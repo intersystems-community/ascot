@@ -2509,6 +2509,44 @@ mod tests {
         assert_eq!(link.target_range, link.target_selection_range);
     }
 
+    // The uri a method's body is checked under is none a host answers, not even an empty one.
+    #[test]
+    fn a_hosts_empty_uri_is_not_taken_for_the_method_body() {
+        struct EmptyUriIris;
+        impl crate::IrisContext for EmptyUriIris {
+            fn get_cls(&self, _cls: &str) -> Result<Option<bindings::ClassInfo>, String> {
+                Ok(None)
+            }
+            fn get_inc(&self, name: &str) -> Result<Option<bindings::Source>, String> {
+                Ok((name == "Lib").then(|| bindings::Source {
+                    text: "ROUTINE Lib [Type=INC]\nFn(a, b)\n quit a\n".to_string(),
+                    uri: Some(String::new()),
+                }))
+            }
+            fn get_rtn(&self, _name: &str) -> Result<Option<bindings::RoutineInfo>, String> {
+                Ok(None)
+            }
+        }
+        let workspace = Workspace::native(Some(Box::new(EmptyUriIris)), None);
+        let uri = "Caller.cls".to_string();
+        workspace.open(
+            uri.clone(),
+            "Include Lib\n\nClass Test.Caller {\nClassMethod Run() {\n write $$Fn(1)\n}\n}\n"
+                .to_string(),
+        );
+        let diagnostics = workspace.diagnostics(uri.clone());
+        let short = diagnostics.iter().find(|d| d.code == "A6705");
+        let short = short.unwrap_or_else(|| panic!("{diagnostics:?}"));
+        let declared = &short.related_information[0].location;
+        assert_eq!(declared.uri, "");
+        assert_eq!(span(declared.range), ((1, 6), (1, 7)));
+        let link = workspace
+            .definition(uri, (4, 10).into())
+            .expect("expected a definition at that position");
+        assert_eq!(link.target_uri, "");
+        assert_eq!(span(link.target_selection_range), ((1, 0), (1, 2)));
+    }
+
     #[test]
     fn definition_resolves_same_routine_label_call() {
         let workspace = Workspace::new();
