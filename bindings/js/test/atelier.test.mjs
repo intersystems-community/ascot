@@ -170,6 +170,23 @@ describe("4. not gone while compiling", () => {
     ]);
     assert.deepEqual(server.asked(), gone);
   });
+
+  // A save removes the document for an instant.
+  test("a document is gone only if a second request finds none either", async () => {
+    const server = new FakeAtelier();
+    server.docs.set("Macros.inc", { version: "t1", text: "ROUTINE Macros [Type=INC]\n" });
+    const workspace = await createWorkspace(server);
+    await workspace.open("Main.mac", "ROUTINE Main\n#include Macros\n\tQuit\n");
+    assert.deepEqual(await messages(workspace, "Main.mac"), []);
+    server.asked();
+    server.docs.delete("Macros.inc");
+    const missing = await messages(workspace, "Main.mac");
+    assert.ok(
+      missing.some((m) => m.startsWith("Cannot find include file 'Macros'")),
+      missing.join(),
+    );
+    assert.deepEqual(server.asked(), ["doc Macros.inc @t1", "doc Macros.inc @t1"]);
+  });
 });
 
 describe("5. bounded asking", () => {
@@ -229,14 +246,6 @@ describe("5. bounded asking", () => {
       "The macro 'GREETING' is undefined; did you mean: OTHER?",
     ]);
     assert.deepEqual(server.asked(), ["doc Macros.inc @t1"]);
-    // One that is gone is asked for once more before it is believed.
-    server.docs.delete("Macros.inc");
-    const missing = await messages(workspace, "Main.mac");
-    assert.ok(
-      missing.some((m) => m.startsWith("Cannot find include file 'Macros'")),
-      missing.join(),
-    );
-    assert.deepEqual(server.asked(), ["doc Macros.inc @t2", "doc Macros.inc @t2"]);
   });
 
   test("a class a declaration file ahead answers is never asked of the server", async () => {

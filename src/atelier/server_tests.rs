@@ -27,7 +27,7 @@ use crate::{DocDetails, Workspace, bindings, style};
 
 // A server whose classes and documents a test changes; it lists the requests made of it.
 #[derive(Default)]
-pub(crate) struct FakeServer {
+struct FakeServer {
     // By name: `TimeChanged` and the class methods.
     classes: Mutex<HashMap<String, (String, Vec<&'static str>)>>,
     // By document name: `ts` and the text.
@@ -49,65 +49,65 @@ pub(crate) struct FakeServer {
 
 impl FakeServer {
     // The lookups through this server, validated at each request.
-    pub(crate) fn context(self: &std::sync::Arc<Self>) -> AtelierContext {
+    fn context(self: &std::sync::Arc<Self>) -> AtelierContext {
         AtelierContext::validating(self.clone())
     }
 
-    pub(crate) fn class(&self, name: &str, version: &str, methods: &[&'static str]) {
+    fn class(&self, name: &str, version: &str, methods: &[&'static str]) {
         let class = (version.to_string(), methods.to_vec());
         self.classes.lock().unwrap().insert(name.to_string(), class);
     }
 
-    pub(crate) fn doc(&self, name: &str, version: &str, text: &str) {
+    fn doc(&self, name: &str, version: &str, text: &str) {
         let doc = (version.to_string(), text.to_string());
         self.docs.lock().unwrap().insert(name.to_string(), doc);
     }
 
-    pub(crate) fn table(&self, name: &str, class: &str) {
+    fn table(&self, name: &str, class: &str) {
         let mut tables = self.tables.lock().unwrap();
         tables.insert(name.to_string(), class.to_string());
     }
 
-    pub(crate) fn remove(&self, name: &str) {
+    fn remove(&self, name: &str) {
         self.classes.lock().unwrap().remove(name);
         self.docs.lock().unwrap().remove(name);
         self.tables.lock().unwrap().remove(name);
     }
 
     // The next `answers` about `name` say there is none, as IRIS does while it compiles or saves.
-    pub(crate) fn gone(&self, name: &str, answers: u64) {
+    fn gone(&self, name: &str, answers: u64) {
         self.gone_after(0, name, answers);
     }
 
     // The same once `right` more answers about it are given.
-    pub(crate) fn gone_after(&self, right: u64, name: &str, answers: u64) {
+    fn gone_after(&self, right: u64, name: &str, answers: u64) {
         let mut gone = self.gone.lock().unwrap();
         gone.insert(name.to_string(), (right, answers));
     }
 
-    pub(crate) fn down(&self, down: bool) {
+    fn down(&self, down: bool) {
         self.down.store(down, Ordering::Relaxed);
     }
 
-    pub(crate) fn failing(&self, requests: &[&str]) {
+    fn failing(&self, requests: &[&str]) {
         let failing = requests.iter().map(|request| request.to_string());
         *self.failing.lock().unwrap() = failing.collect();
     }
 
     // A compile of the class follows each of the next `readings` of a class's members.
-    pub(crate) fn compile_during(&self, readings: u64) {
+    fn compile_during(&self, readings: u64) {
         self.compiles.store(readings, Ordering::Relaxed);
     }
 
     // A compile has written `methods` of the class's methods, and writes one more after each
     // reading of its members, all under one `TimeChanged`.
-    pub(crate) fn writing(&self, name: &str, methods: usize) {
+    fn writing(&self, name: &str, methods: usize) {
         let mut written = self.written.lock().unwrap();
         written.insert(name.to_string(), methods);
     }
 
     // The requests made since this was last asked.
-    pub(crate) fn requests(&self) -> Vec<String> {
+    fn requests(&self) -> Vec<String> {
         std::mem::take(&mut self.requests.lock().unwrap())
     }
 
@@ -338,6 +338,32 @@ mod current_answers {
             let asks = [Some(format!("doc Macros.inc @t{i}")), class];
             assert_eq!(asked, asks.into_iter().flatten().collect::<Vec<_>>());
         }
+    }
+
+    // The server has changed since the check, which each of them leaves as it is.
+    #[test]
+    fn a_call_that_reads_no_check_asks_the_server_nothing() {
+        let text = "ROUTINE Use\n#include Macros\n\tDo ##class(Lib.A).Foo()\n\tQuit\n";
+        let (server, workspace) = served(&[("Use.mac", text)]);
+        server.class("Lib.A", "v1", &["Foo"]);
+        with(&server, "t1", 1);
+        assert_clean(&workspace, "Use.mac");
+        server.requests();
+        server.class("Lib.A", "v2", &["Bar"]);
+        with(&server, "t2", 1);
+        let options = bindings::FormattingOptions {
+            tab_size: 4,
+            insert_spaces: false,
+        };
+        workspace.format("Use.mac".to_string(), options);
+        workspace.query_cls("Lib".to_string());
+        workspace.query_mem("Lib.A".to_string(), String::new());
+        workspace.set_style(None);
+        workspace.set_inlay_hints(bindings::InlayHintOptions::default());
+        workspace.set_diagnostics(vec![]).unwrap();
+        workspace.open("Use.mac".to_string(), format!("{text}\n"));
+        workspace.close("Use.mac".to_string());
+        assert!(server.requests().is_empty());
     }
 
     // The workspace keeps a server include parsed, so no lookup validates it for its next user.
@@ -817,6 +843,30 @@ mod not_gone_while_compiling {
         server.class("Lib.A", "v2", &["Bar"]);
         assert_eq!(messages(&workspace, "Use.cls").len(), 1);
     }
+
+    // A save removes the document for an instant.
+    #[test]
+    fn a_document_is_gone_only_if_a_second_request_finds_none_either() {
+        let (server, iris) = lookups();
+        let name = [(DocKind::Inc, "Macros".to_string())];
+        server.doc("Macros.inc", "t1", &include("Macros", "A 1"));
+        assert!(iris.get_inc("Macros").unwrap().is_some());
+        server.requests();
+        let twice = ["doc Macros.inc @t1", "doc Macros.inc @t1"];
+        server.gone("Macros.inc", 1);
+        iris.begin_request();
+        assert!(iris.changed(&name).is_empty());
+        assert_eq!(server.requests(), twice);
+        // Gone, it is asked for without a version from then on.
+        server.remove("Macros.inc");
+        iris.begin_request();
+        assert_eq!(iris.changed(&name), name);
+        assert_eq!(iris.get_inc("Macros"), Ok(None));
+        assert_eq!(server.requests(), twice);
+        iris.begin_request();
+        assert!(iris.changed(&name).is_empty());
+        assert_eq!(server.requests(), ["doc Macros.inc"]);
+    }
 }
 
 mod bounded_asking {
@@ -924,21 +974,6 @@ mod bounded_asking {
         assert_eq!(iris.changed(&name), name);
         assert!(text().unwrap().contains("B 2"));
         assert_eq!(server.requests(), ["doc Macros.inc @t1"]);
-        // One that is gone is asked for once more: a save removes it for an instant.
-        let twice = ["doc Macros.inc @t2", "doc Macros.inc @t2"];
-        server.gone("Macros.inc", 1);
-        iris.begin_request();
-        assert!(iris.changed(&name).is_empty());
-        assert_eq!(server.requests(), twice);
-        // Gone, it is asked for without a version from then on.
-        server.remove("Macros.inc");
-        iris.begin_request();
-        assert_eq!(iris.changed(&name), name);
-        assert_eq!(text(), None);
-        assert_eq!(server.requests(), twice);
-        iris.begin_request();
-        assert!(iris.changed(&name).is_empty());
-        assert_eq!(server.requests(), ["doc Macros.inc"]);
     }
 
     #[test]
@@ -1011,6 +1046,36 @@ mod bounded_asking {
         assert_eq!(iris.changed(&name), name);
         assert_eq!(server.requests(), [&asked[..], &asked[..2]].concat());
         assert_eq!(iris.find_cls_by_sql("Lib", "Thing"), Ok(None));
+    }
+
+    // Each with nothing changed: a routine by its `.int`, by its `.mac`, by its OBJ alone.
+    #[test]
+    fn a_routine_costs_one_to_three_requests_and_a_sql_name_one_or_two() {
+        let (server, iris) = lookups();
+        server.doc("Int.int", "t1", "ROUTINE Int [Type=INT]\nFoo()\n\tQuit\n");
+        server.doc("Mac.mac", "t1", "ROUTINE Mac\nFoo()\n\tQuit\n");
+        server.doc("Obj.obj", "", "");
+        server.class("Lib.A", "v1", &[]);
+        server.table("LIB.THING", "Lib.A");
+        for name in ["Int", "Mac", "Obj"] {
+            assert!(iris.get_rtn(name).unwrap().is_some());
+        }
+        assert!(iris.find_cls_by_sql("Lib", "Thing").unwrap().is_some());
+        assert_eq!(iris.find_cls_by_sql("Lib", "None"), Ok(None));
+        server.requests();
+        let asked = |name: Name| {
+            iris.begin_request();
+            assert!(iris.changed(&[name]).is_empty());
+            server.requests()
+        };
+        let routine = |name: &str| asked((DocKind::Rtn, name.to_string()));
+        assert_eq!(routine("Int"), ["doc Int.int @t1"]);
+        assert_eq!(routine("Mac"), ["doc Mac.int", "doc Mac.mac @t1"]);
+        let probed = ["doc Obj.int", "doc Obj.mac", "obj Obj.obj"];
+        assert_eq!(routine("Obj"), probed);
+        let table = |name: &str| asked((DocKind::Cls, crate::sql_key("table", "Lib", name)));
+        assert_eq!(table("Thing"), ["table Lib.Thing"]);
+        assert_eq!(table("None"), ["table Lib.None", "rows Lib"]);
     }
 
     // Through an `Arc` as through the chain.
@@ -1219,7 +1284,7 @@ mod failure {
         server.table("LIB.THING", "Lib.A");
         assert_eq!(methods(&iris, "Lib.Held"), ["Foo"]);
         server.requests();
-        let lookups = || {
+        let fail = || {
             assert_eq!(iris.get_cls("Lib.A").unwrap_err(), "down");
             assert_eq!(iris.get_cls("Lib.None").unwrap_err(), "down");
             assert_eq!(iris.get_inc("Macros").unwrap_err(), "down");
@@ -1229,15 +1294,15 @@ mod failure {
         // Each is asked once in its request; two requests that failed end its validation.
         server.down(true);
         iris.begin_request();
-        lookups();
+        fail();
         assert_eq!(server.requests().len(), 5);
-        lookups();
+        fail();
         assert!(iris.changed(&names).is_empty());
         assert!(iris.changed(&held).is_empty());
         assert!(server.requests().is_empty());
         // While the server fails, a later request finds no change, in two requests at most.
         iris.begin_request();
-        lookups();
+        fail();
         assert!(iris.changed(&names).is_empty());
         let asked = ["versions Lib.A,Lib.None", "doc Macros.inc"];
         assert_eq!(server.requests(), asked);

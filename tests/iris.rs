@@ -447,6 +447,7 @@ mod relies_on {
             .map(|i| format!("ClassMethod M{i}()\n{{\n}}\n\n"))
             .collect();
         let text = format!("Class AscotLive.Defined\n{{\n\n{methods}}}\n");
+        probe.delete("AscotLive.Defined.cls");
         probe.save("AscotLive.Defined.cls", &text);
         let defined = || rows(&raw, DEFINED, &["AscotLive.Defined"]).len();
         assert_eq!(defined(), 1);

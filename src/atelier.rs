@@ -242,9 +242,7 @@ impl AtelierContext {
             ..Self::from(atelier)
         }
     }
-}
 
-impl AtelierContext {
     // Whether an answer is used as it is: natively for its hour; where it is validated, by a
     // lookup always, and by `changed` in the request that has asked about it, or in which two
     // requests have failed.
