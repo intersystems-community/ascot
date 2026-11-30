@@ -406,6 +406,8 @@ impl WorkspaceStruct {
             affected.extend(self.unindex(kind, uri, &name));
             self.forget_deps(&(kind, name));
         }
+        affected.sort();
+        affected.dedup();
         affected
     }
 
@@ -1595,9 +1597,7 @@ mod tests {
         assert!(affected.contains(&base_uri));
         assert!(affected.contains(&sub_uri));
 
-        let affected: HashSet<String> = workspace.close(base_uri.clone()).into_iter().collect();
-        assert!(affected.contains(&base_uri));
-        assert!(affected.contains(&sub_uri));
+        assert_eq!(workspace.close(base_uri.clone()), [base_uri, sub_uri]);
     }
 
     #[test]
