@@ -135,7 +135,15 @@ Documents are also checked in the background: once no call has been made for a m
 package checks those that have no current check, one at a time, so that a later `references`
 or `diagnostics` finds the work done. A call never waits for more than the one document in
 progress. The host calls nothing; `processDocs(0)` tells how far the checking is, as
-`processed` of `total` documents.
+`processed` of `total` documents. Every call puts the checking off for that moment,
+`processDocs(0)` included, so poll it a few times a second at most.
+
+The checking makes lookups the host did not ask for. A lookup must therefore settle, since
+every later call waits behind it; and one that fails leaves what it was for taken on trust, as
+in any call, until `setEnv` or an edit stales that check.
+
+Dispose of a workspace that is no longer needed, `workspace[Symbol.dispose]()`: one that is
+only dropped is checked to the end first.
 
 ## License
 
