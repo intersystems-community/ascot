@@ -498,10 +498,7 @@ impl<'a> Flow<'a> {
         // Deferred until every split flow has run: still `false` means never read.
         if !flow.shared.incomplete.get() {
             let list = flow.shared.reading_list.borrow();
-            let mut unread: Vec<_> = list.iter().filter(|(_, read)| !**read).collect();
-            // By position, then name: the map's own order changes from run to run.
-            unread.sort_by_key(|(w, _)| (w.range.start, w.range.end, &w.name));
-            for (w, _) in unread {
+            for (w, _) in list.iter().filter(|(_, read)| !**read) {
                 flow.add_soft_diagnostic(flow.unread(w.name.clone(), w.range).into());
             }
             // The caller reads a by-reference parameter, and need not set an `Output` one, so the

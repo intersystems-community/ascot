@@ -1110,9 +1110,15 @@ impl bindings::GuestWorkspace for Workspace {
         }
         let filter = &this.diagnostic_filter;
         let checked = this.ensure_checked(&uri);
-        (checked.diagnostics.into_iter())
+        let mut diagnostics: Vec<_> = (checked.diagnostics.into_iter())
             .filter_map(|diagnostic| filter.apply(&checked.line_filters, diagnostic))
-            .collect()
+            .collect();
+        // After the filter, which sets the severity: a total order, whatever the checks' own.
+        diagnostics.sort_by(|a, b| {
+            let key = |d: &bindings::Diagnostic| (d.severity, d.range.start, d.range.end);
+            (key(a), &a.code, &a.message).cmp(&(key(b), &b.code, &b.message))
+        });
+        diagnostics
     }
 
     fn inlay_hint(&self, uri: String, _range: bindings::Range) -> Vec<InlayHint> {
