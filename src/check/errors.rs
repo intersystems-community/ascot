@@ -2909,9 +2909,9 @@ type_error_kinds! {
     MacroFromMethodBody { name: String, method: String },
     /// `$$$Name` names a macro with no `#define` in the file or in a file it `#include`s. A class
     /// also sees the macros of the include files it or a superclass `Include`s, and of the system
-    /// include files every class gets. IRIS refuses to compile the line
-    /// (`MPP5610: Referenced macro not defined`). Fix the name, or bring in the file that defines
-    /// it with `#include` in a routine or `Include` in a class.
+    /// include files every class gets; a routine sees those once it `#include`s `%occInclude`.
+    /// IRIS refuses to compile the line (`MPP5610: Referenced macro not defined`). Fix the name,
+    /// or bring in the file that defines it with `#include` in a routine or `Include` in a class.
     ///
     /// ```objectscript
     /// Class Demo.UndefinedMacro

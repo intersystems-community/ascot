@@ -33,6 +33,18 @@ use crate::{
 // (%occInclude, %msql, %cspInclude, ...) but not %occErrors; a routine gets nothing.
 pub(crate) const CLASS_IMPLICIT_INCLUDES: &[&str] = &["%systemInclude"];
 
+// IRIS 2026.2: including any of these also loads the rest of %systemInclude, redefining nothing.
+const LOADS_SYSTEM_INCLUDE: &[&str] = &[
+    "%cspInclude",
+    "%msql",
+    "%occCacheDirect",
+    "%occCompiler",
+    "%occExtent",
+    "%occInclude",
+    "%occReference",
+    "%occTransaction",
+];
+
 // Macro name -> (arg list, if any; body text).
 #[derive(Clone)]
 pub struct MacroDefinition {
@@ -641,6 +653,19 @@ impl WorkspaceStruct {
                                     .push((origin.range.clone(), included_name.print()));
                             }
                             dones.include_names.insert(included_name.print());
+                            // The cell is taken while the set itself expands: asking again panics.
+                            if LOADS_SYSTEM_INCLUDE.contains(&included_name.print().as_str())
+                                && !dones.include_names.contains("%systemInclude")
+                                && self.implicit_definitions.try_borrow_mut().is_ok()
+                            {
+                                let (set, names) = self.implicit_class_definitions();
+                                dones.include_names.extend(names);
+                                for (name, definition) in set {
+                                    if !definitions.contains_key(&name) {
+                                        definitions.insert(name, definition);
+                                    }
+                                }
+                            }
                             match self.resolve_include(&included_name.print()) {
                                 // IRIS processes a repeated `#include` once; this also ends
                                 // include cycles.
@@ -1082,6 +1107,8 @@ impl WorkspaceStruct {
                     let (inc_uri, inc_text, inc_units) = &*include;
                     let mut dones = DoneList::default();
                     dones.note_included_file(inc_uri.clone(), inc_text);
+                    let implicit = CLASS_IMPLICIT_INCLUDES.iter().map(|name| name.to_string());
+                    dones.include_names.extend(implicit);
                     let mut todos = TodoList::new(precise_items(inc_units, |range| {
                         Origin::top_level(0..0).for_included_file(inc_uri.clone(), range)
                     }));
