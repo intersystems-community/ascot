@@ -133,8 +133,8 @@ test("the bundled declarations are the default; none is the strictest check", as
   assert.deepEqual(await run("latest"), []);
   // Without an environment, the return type `%Status` is a class outside the workspace too.
   assert.deepEqual(await run("none"), [
-    ["error", "A2797"],
     ["error", "A8061"],
+    ["error", "A2797"],
   ]);
 });
 
@@ -212,4 +212,21 @@ test("a list of sources is asked in order; a bad declaration file is refused", a
   assert.deepEqual(await codes(workspace), ["A3139"]);
   await assert.rejects(workspace.setEnv(new TextEncoder().encode("{}")), /declarations/);
   assert.deepEqual(await codes(workspace), ["A3139"]);
+});
+
+// A host passes the editor's tab size on, and a user can set any number there.
+test("format takes a huge tab size as 255, and the workspace still answers", async () => {
+  const workspace = await createWorkspace("none", { openBrace: { newlineAfter: true } });
+  const source = "Class Demo.Wide\n{\nClassMethod M(x)\n{\n If x { Write x }\n}\n}\n";
+  await workspace.open("Demo.Wide.cls", source);
+  const options = { tabSize: 4294967295, insertSpaces: true };
+  const edits = await workspace.format("Demo.Wide.cls", options);
+  assert.deepEqual(
+    edits.map((edit) => edit.newText),
+    ["\n " + " ".repeat(255)],
+  );
+  assert.deepEqual(
+    (await workspace.diagnostics("Demo.Wide.cls")).map((d) => d.code),
+    ["S4933"],
+  );
 });

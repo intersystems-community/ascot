@@ -214,8 +214,9 @@ impl Shifter<'_> {
 }
 
 // A method's own text goes by this uri while it is checked. A location under it is relocated as
-// `relocate_diagnostics` does; one under the document's, a member's declaration, is not.
-const METHOD_LOCAL: &str = "";
+// `relocate_diagnostics` does; one under the document's, a member's declaration, is not. No host
+// answers this uri, as one may an empty one, for an include file say.
+const METHOD_LOCAL: &str = "\0";
 
 fn relocate_local(
     range: &mut bindings::Range,
@@ -242,7 +243,11 @@ fn relocate_local(
     for mut info in std::mem::take(related_information) {
         let hop = if info.location.uri == METHOD_LOCAL {
             info.location.uri = uri.to_string();
-            expand(&mut info.location.range).and_then(|(_, hop)| hop)
+            // Not in the document: text an `#include` in the body supplied.
+            let Some((_, hop)) = expand(&mut info.location.range) else {
+                continue;
+            };
+            hop
         } else {
             None
         };
