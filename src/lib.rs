@@ -562,11 +562,14 @@ impl WorkspaceStruct {
         Some(self.doc(uri)?.borrow().text.clone())
     }
 
-    // Every open class by name, with its uri.
+    // Every open class by name, with its uri, in name order: of two classes claiming one SQL
+    // name, the same one is found on every run.
     pub(crate) fn class_uris(&self) -> Vec<(String, String)> {
-        (self.class_index.borrow().iter())
+        let mut uris: Vec<_> = (self.class_index.borrow().iter())
             .map(|(name, uri)| (name.clone(), uri.clone()))
-            .collect()
+            .collect();
+        uris.sort();
+        uris
     }
 
     pub(crate) fn cls_details(&self, uri: &str) -> Result<Arc<ClassDetails>, Vec<Diagnostic>> {
@@ -2020,6 +2023,47 @@ mod tests {
         let symbols = workspace.workspace_symbol(String::new());
         let listed: Vec<&String> = symbols.iter().map(|s| &s.location.uri).collect();
         assert_eq!(listed, uris.iter().collect::<Vec<_>>());
+    }
+
+    // Sixteen workspaces, here and below: a hash map's order differs from one to the next.
+    #[test]
+    fn of_two_classes_claiming_one_table_name_the_first_by_name_is_found() {
+        for _ in 0..16 {
+            let diagnostics = diagnostics_for(&[
+                (
+                    "Q.cls",
+                    "Class Test.Q {\nClassMethod Run() {\n &sql(SELECT ColA INTO :x FROM Test.T)\n write x\n}\n}\n",
+                ),
+                (
+                    "T1.cls",
+                    "Class Test.T1 Extends %Persistent [ SqlTableName = T ] {\nProperty ColA As %String;\n}\n",
+                ),
+                (
+                    "T2.cls",
+                    "Class Test.T2 Extends %Persistent [ SqlTableName = T ] {\nProperty ColB As %String;\n}\n",
+                ),
+            ]);
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        }
+    }
+
+    #[test]
+    fn of_two_properties_generating_one_method_name_the_first_by_name_wins() {
+        for _ in 0..16 {
+            let diagnostics = diagnostics_for(&[
+                (
+                    "G.cls",
+                    "Class Test.G {\nProperty A As Test.DT;\nProperty AGet As Test.DT;\nMethod Run() {\n do ..AGetStored()\n}\n}\n",
+                ),
+                (
+                    "DT.cls",
+                    "Class Test.DT [ ClassType = datatype ] {\nClassMethod Stored() {\n}\n}\n",
+                ),
+            ]);
+            // `A`'s `GetStored` takes an id, `AGet`'s `Stored` nothing.
+            let codes: Vec<&str> = diagnostics.iter().map(|d| d.code.as_str()).collect();
+            assert_eq!(codes, ["A6705"]);
+        }
     }
 
     #[test]

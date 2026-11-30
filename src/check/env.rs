@@ -15,7 +15,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Deref,
 };
 
@@ -725,7 +725,8 @@ impl<'a> WorkspaceEnv<'a> {
             Some(Class::Workspace(_, details)) => {
                 // Written relative to the declaring class, as every declared member type is.
                 let mut qualify = |ty: &mut Ty| self.qualify_ty(ty, &details.name.it);
-                for (name, property) in &details.members.property {
+                // By name: of two properties generating one method name, the same one wins.
+                for (name, property) in BTreeMap::from_iter(&details.members.property) {
                     if let MemberKindSpecificDetails::Property { ty, element_ty, .. } =
                         &property.kind
                     {
