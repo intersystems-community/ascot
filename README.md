@@ -333,9 +333,9 @@ left as written.
 
 Every rule is described in [STYLE.md](STYLE.md). [`style.json`](style.json) is
 the recommended style, commands long and lowercase, functions and system
-variables long and uppercase; copy it into a folder as `.ascot/style.json` and
-edit it from there. It ships with the npm package (`lib/style.json`), with each
-release, and with each release's
+variables long and uppercase, one tab per level of indentation; copy it into a
+folder as `.ascot/style.json` and edit it from there. It ships with the npm
+package (`lib/style.json`), with each release, and with each release's
 [diagnostics reference](https://intersystems-community.github.io/ascot/).
 
 ### Diagnostics Filter
