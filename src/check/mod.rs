@@ -2101,12 +2101,17 @@ fn check_while<'a>(
     // The condition is re-evaluated every iteration, so it's part of each loop pass: the first
     // (throwaway) pass primes whatever it writes (e.g. a `$LISTNEXT` by-ref pointer), and the
     // second re-applies its refinement to the state the body left behind. The loop is left where
-    // the last pass found it false.
+    // the pass after the last would find it false.
     let if_false = std::cell::RefCell::new(None);
-    flow.with_loop(range, false, false, env, |flow| {
-        let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
+    flow.with_loop(range, false, true, env, |flow| {
+        let mut next = flow.split();
+        check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
+        block.check(env, flow)?;
+        flow.merge_continues(range)?;
+        next.merge(flow.split()).with_range(|| range)?;
+        let exit = check_and(&cnds.first, &cnds.remaining, env, &mut next, false)?;
         if_false.replace(Some(exit));
-        block.check(env, flow)
+        Ok(())
     })?;
     match if_false.into_inner() {
         Some(if_false) => flow.merge_loop_exit(if_false),
@@ -2121,13 +2126,18 @@ fn check_do_while<'a>(
     block: &impl CheckCommand,
     cnds: &WhileConditions,
 ) -> Result<(), QuasiTypeError> {
-    flow.with_loop(range, false, false, env, |flow| block.check(env, flow))?;
-    // See `check_while`: prime with a throwaway evaluation before the real one below.
-    flow.primed(env, |flow| {
-        check_and(&cnds.first, &cnds.remaining, env, flow, false)
+    let if_false = std::cell::RefCell::new(None);
+    flow.with_loop(range, false, true, env, |flow| {
+        block.check(env, flow)?;
+        flow.merge_continues(range)?;
+        let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
+        if_false.replace(Some(exit));
+        Ok(())
     })?;
-    let if_false = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
-    flow.merge(if_false)
+    match if_false.into_inner() {
+        Some(if_false) => flow.merge_loop_exit(if_false),
+        None => Ok(()),
+    }
 }
 
 fn check_for<'a>(
