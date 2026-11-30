@@ -118,8 +118,8 @@ test("the bundled declarations are the default; none is the strictest check", as
   assert.deepEqual(await run("latest"), []);
   // Without an environment, the return type `%Status` is a class outside the workspace too.
   assert.deepEqual(await run("none"), [
-    ["error", "A2797"],
     ["error", "A8061"],
+    ["error", "A2797"],
   ]);
 });
 
