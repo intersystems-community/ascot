@@ -4036,29 +4036,34 @@ mod tests {
                 "Use.cls",
                 "Include Macros\nClass Demo.Use {\nClassMethod M() {\n write $$$GREETING\n}\n}\n",
             ),
+            (
+                "Body.cls",
+                "Class Demo.Body {\nClassMethod M() {\n#include Macros\n write $$$GREETING\n}\n}\n",
+            ),
         ]);
         let inc = |version: &str, define: &str| {
             let text = format!("ROUTINE Macros [Type=INC]\n#define {define}\n");
             server.doc("Macros.inc", version, &text);
         };
+        let uris = ["Main.mac", "Use.cls", "Body.cls"];
         inc("t1", "GREETING \"hi\"");
-        for uri in ["Main.mac", "Use.cls"] {
+        for uri in uris {
             assert_clean(&workspace, uri);
         }
         inc("t2", "OTHER 1");
-        for uri in ["Main.mac", "Use.cls"] {
+        for uri in uris {
             let messages = messages(&workspace, uri);
             let undefined = |m: &String| m.contains("GREETING");
             assert!(messages.iter().any(undefined), "{messages:?}");
         }
         server.remove("Macros.inc");
-        for uri in ["Main.mac", "Use.cls"] {
+        for uri in uris {
             let messages = messages(&workspace, uri);
             let missing = |m: &String| m.contains("Cannot find include file 'Macros'");
             assert!(messages.iter().any(missing), "{messages:?}");
         }
         inc("t3", "GREETING \"hi\"");
-        for uri in ["Main.mac", "Use.cls"] {
+        for uri in uris {
             assert_clean(&workspace, uri);
         }
     }

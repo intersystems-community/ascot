@@ -1570,7 +1570,7 @@ impl<'a> WorkspaceEnv<'a> {
         definitions
     }
 
-    fn touch_includes(&self, include_names: HashSet<String>) {
+    pub(super) fn touch_includes(&self, include_names: HashSet<String>) {
         self.touched
             .borrow_mut()
             .extend(include_names.into_iter().map(|name| (DocKind::Inc, name)));
