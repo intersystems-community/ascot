@@ -103,18 +103,24 @@ pub(crate) fn findings_body(
     pass.findings
 }
 
-/// The diagnostic of every finding, added to `diagnostics`, and the fixes the formatter makes:
-/// those with an edit, each with its diagnostic, in order and disjoint.
+/// The diagnostic of every finding in `text`, which `olc` indexes, added to `diagnostics`, and
+/// the fixes the formatter makes: those with an edit, each with its diagnostic, in order and
+/// disjoint. A line an edit adds ends as the lines of `text` do.
 pub(crate) fn fixes(
     findings: Vec<Finding>,
+    text: &str,
     olc: &OLC,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<(Diagnostic, Edit)> {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut fixes = vec![];
     for mut finding in findings {
         let edit = finding.edit.take();
         let diagnostic = finding.diagnostic(olc);
-        fixes.extend(edit.map(|edit| (diagnostic.clone(), edit)));
+        if let Some(mut edit) = edit {
+            edit.text = edit.text.replace('\n', newline);
+            fixes.push((diagnostic.clone(), edit));
+        }
         diagnostics.push(diagnostic);
     }
     fixes.sort_by_key(|(_, edit)| (edit.start, edit.end));
@@ -143,7 +149,6 @@ struct Pass<'a> {
     // Where the parsed text starts in `text`: behind a method's header, 0 for a routine.
     base: usize,
     style: &'a Styles,
-    newline: &'static str,
     findings: Vec<Finding>,
     // Whether the text reaches a line by `Label+offset`, which keeps every line where it is.
     offsets: bool,
@@ -177,14 +182,11 @@ impl Ctx {
 
 impl<'a> Pass<'a> {
     fn new(map: &'a SourceMap, base: usize, style: &'a Styles) -> Self {
-        let text = map.expanded_text.as_str();
-        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
         Pass {
             map,
-            text,
+            text: &map.expanded_text,
             base,
             style,
-            newline,
             findings: vec![],
             offsets: false,
             behind_call: false,
@@ -614,7 +616,7 @@ impl<'a> Pass<'a> {
             return;
         }
         let fix = match wanted {
-            true => indent.map(|indent| format!("{}{indent}", self.newline)),
+            true => indent.map(|indent| format!("\n{indent}")),
             false => Some(" ".to_string()),
         };
         let fix = fix.filter(|_| ctx.block && between.trim().is_empty());
