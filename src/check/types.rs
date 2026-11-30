@@ -611,8 +611,8 @@ impl Ty {
 impl std::fmt::Display for ClassTy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.name.strip_prefix("%Library.") {
-            Some(this) => write!(f, "%{}", this)?,
-            None => write!(f, "{}", self.name)?,
+            Some(this) if !this.contains('.') => write!(f, "%{}", this)?,
+            _ => write!(f, "{}", self.name)?,
         }
         let args: Vec<_> = (self.params.iter())
             .map(|(name, value)| format!("{name} = {value}"))

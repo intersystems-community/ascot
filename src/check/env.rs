@@ -1524,16 +1524,10 @@ impl<'a> WorkspaceEnv<'a> {
         yes.or((!unknown).then_some(false))
     }
 
-    // With IRIS, a `%`-prefixed system class is trusted, a misspelled one (`%Sting`) included:
-    // IRIS lists them all, and the system ones are essentially never workspace files. Without
-    // IRIS nothing is, and a class outside the workspace is an error.
     // A class name written in a declaration: a reference to the class, or a report that there is
     // no such class.
     pub(crate) fn check_declared_class(&self, cls: &str, range: bindings::Range) {
         let has_iris = self.workspace.iris.is_some();
-        if cls.starts_with('%') && has_iris {
-            return;
-        }
         let diagnostic = match self.resolve(cls) {
             Some(class @ (Class::Workspace(..) | Class::Iris(_))) => {
                 if let Some(location) = location_of(&class) {
