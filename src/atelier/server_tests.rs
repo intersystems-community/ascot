@@ -366,6 +366,27 @@ mod current_answers {
         }
     }
 
+    // The background checking is a request as well: what it checks, it validates.
+    #[test]
+    fn process_docs_asks_about_what_its_document_took_from_the_server() {
+        let text = "ROUTINE Use\n\tDo ##class(Lib.A).Foo()\n\tQuit\n";
+        let (server, workspace) = served(&[("Use.mac", text)]);
+        server.class("Lib.A", "v1", &["Foo"]);
+        assert_clean(&workspace, "Use.mac");
+        server.requests();
+        server.class("Lib.A", "v2", &["Bar"]);
+        // The check goes, and the class stays held as it was.
+        workspace.set_inlay_hints(Default::default());
+        assert_eq!(workspace.process_docs(1).processed, 1);
+        let asked = server.requests();
+        assert_eq!(asked.len(), 1 + 6, "{asked:?}");
+        assert_eq!(asked[0], "versions Lib.A");
+        // The check it made met the class as it is now: the next call reads nothing again.
+        let no_method = ["Cannot find member 'Foo' in Class 'Lib.A'; did you mean: Bar?"];
+        assert_eq!(messages(&workspace, "Use.mac"), no_method);
+        assert_eq!(server.requests(), ["versions Lib.A"]);
+    }
+
     // The server has changed since the check, which each of them leaves as it is.
     #[test]
     fn a_call_that_reads_no_check_asks_the_server_nothing() {

@@ -1221,6 +1221,7 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     fn process_docs(&self, n: u32) -> bindings::Progress {
+        self.begin_request();
         let this = self.borrow();
         let pending = || {
             (this.doc_cache.iter())
