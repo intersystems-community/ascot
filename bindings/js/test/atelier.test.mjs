@@ -1,11 +1,11 @@
-// What ascot holds of a host's Atelier is trusted for five seconds, then validated against it:
-// checked with a server the test changes, on a clock the test moves.
+// What ascot holds of a host's Atelier is validated against it at each call of the workspace:
+// checked with a server the test changes, which lists the requests made of it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Atelier, createWorkspace } from "../dist/index.js";
 
 // A server holding classes (their `TimeChanged` and class methods) and documents (their `ts`
-// and text), which lists the requests made of it.
+// and text).
 class FakeAtelier extends Atelier {
   classes = new Map();
   docs = new Map();
@@ -26,12 +26,14 @@ class FakeAtelier extends Atelier {
     const [name] = params;
     const cls = this.classes.get(name);
     let rows = [];
-    if (sql.startsWith("SELECT TimeChanged")) {
-      this.request(`version ${name}`);
-      if (cls) rows = [{ TimeChanged: cls.version }];
+    if (sql.startsWith("SELECT Name, TimeChanged")) {
+      this.request(`versions ${params.join()}`);
+      rows = params
+        .filter((name) => this.classes.has(name))
+        .map((name) => ({ Name: name, TimeChanged: this.classes.get(name).version }));
     } else if (sql.includes("FROM %Dictionary.CompiledClass WHERE Name")) {
       this.request(`class ${name}`);
-      if (cls) rows = [{ Name: name, TimeChanged: cls.version }];
+      if (cls) rows = [{ Name: name }];
     } else if (sql.includes("FROM %Dictionary.CompiledMethod WHERE Parent")) {
       this.request(`members ${name}`);
       rows = (cls?.methods ?? []).map((method) => ({
@@ -59,53 +61,70 @@ class FakeAtelier extends Atelier {
   }
 }
 
-// The clock ascot reads, moved by the test alone.
-function clock(t) {
-  let now = 0;
-  t.mock.method(performance, "now", () => now);
-  return (ms) => (now += ms);
-}
-
 const messages = async (workspace, uri) => (await workspace.diagnostics(uri)).map((d) => d.message);
 
 const caller = "Class Demo.Use\n{\nClassMethod M()\n{\n Do ##class(Lib.A).Foo()\n}\n}\n";
 
-test("a class changed on the server is checked against again, unedited", async (t) => {
-  const wait = clock(t);
+// What reading a class asks: its rows, between two readings of its version.
+const reading = (cls) =>
+  ["versions", "class", "members", "rows", "rows", "versions"].map(
+    (request) => `${request} ${cls}`,
+  );
+
+test("a class changed on the server is checked against again, unedited", async () => {
   const server = new FakeAtelier();
   server.classes.set("Lib.A", { version: "v1", methods: ["Foo"] });
   const workspace = await createWorkspace(server);
   await workspace.open("Use.cls", caller);
   assert.deepEqual(await messages(workspace, "Use.cls"), []);
-  // Within the window the change is not seen, and nothing is asked.
-  server.classes.set("Lib.A", { version: "v2", methods: ["Bar"] });
-  server.asked();
-  wait(4999);
+  assert.deepEqual(server.asked(), ["doc %systemInclude.inc", ...reading("Lib.A")]);
+  // Unchanged, a call costs the class's version, and the include that may have appeared.
   assert.deepEqual(await messages(workspace, "Use.cls"), []);
-  assert.deepEqual(server.asked(), []);
-  wait(1);
+  assert.deepEqual(server.asked(), ["versions Lib.A", "doc %systemInclude.inc"]);
+  server.classes.set("Lib.A", { version: "v2", methods: ["Bar"] });
   assert.deepEqual(await messages(workspace, "Use.cls"), [
     "Cannot find member 'Foo' in Class 'Lib.A'; did you mean: Bar?",
   ]);
+  assert.deepEqual(server.asked(), [
+    "versions Lib.A",
+    ...reading("Lib.A"),
+    "doc %systemInclude.inc",
+  ]);
   server.classes.delete("Lib.A");
-  wait(5000);
   assert.deepEqual(await messages(workspace, "Use.cls"), [
     "Cannot find class 'Lib.A' in the workspace or on the IRIS instance",
   ]);
   server.classes.set("Lib.A", { version: "v3", methods: ["Foo"] });
-  wait(5000);
   assert.deepEqual(await messages(workspace, "Use.cls"), []);
-  // Unchanged, the class costs its version alone.
-  server.asked();
-  wait(5000);
-  assert.deepEqual(await messages(workspace, "Use.cls"), []);
-  const asked = server.asked();
-  assert.ok(asked.includes("version Lib.A"), asked.join());
-  assert.ok(!asked.includes("class Lib.A"), asked.join());
 });
 
-test("getDoc is given the version it last answered, and may answer unchanged", async (t) => {
-  const wait = clock(t);
+test("a call asks one query about all the classes a document took from the server", async () => {
+  const server = new FakeAtelier();
+  const classes = Array.from({ length: 30 }, (_, i) => `Lib.C${i + 1}`);
+  for (const cls of classes) server.classes.set(cls, { version: "v1", methods: ["Foo"] });
+  const calls = classes.map((cls) => `\tDo ##class(${cls}).Foo()\n`).join("");
+  const workspace = await createWorkspace(server);
+  await workspace.open("Many.mac", `ROUTINE Many\n${calls}\tQuit\n`);
+  await workspace.open("None.mac", "ROUTINE None\n\tQuit\n");
+  assert.deepEqual(await messages(workspace, "Many.mac"), []);
+  assert.equal(server.asked().length, 30 * 6);
+  assert.deepEqual(await messages(workspace, "Many.mac"), []);
+  const [versions, ...more] = server.asked();
+  assert.deepEqual(versions.replace("versions ", "").split(",").sort(), classes.toSorted());
+  assert.deepEqual(more, []);
+  // Other calls are requests like it; a document that took nothing from the server asks nothing.
+  const start = { line: 0, character: 0 };
+  await workspace.inlayHint("Many.mac", { start, end: start });
+  assert.equal(server.asked().length, 1);
+  assert.deepEqual(await messages(workspace, "None.mac"), []);
+  assert.deepEqual(server.asked(), []);
+  // A class that changed is read again on top of the query.
+  server.classes.set("Lib.C7", { version: "v2", methods: ["Foo", "Bar"] });
+  assert.deepEqual(await messages(workspace, "Many.mac"), []);
+  assert.deepEqual(server.asked().slice(1), reading("Lib.C7"));
+});
+
+test("getDoc is given the version it last answered, and may answer unchanged", async () => {
   const server = new FakeAtelier();
   const include = (version, define) =>
     server.docs.set("Macros.inc", {
@@ -117,18 +136,15 @@ test("getDoc is given the version it last answered, and may answer unchanged", a
   await workspace.open("Main.mac", "ROUTINE Main\n#include Macros\n\tWrite $$$GREETING\n\tQuit\n");
   assert.deepEqual(await messages(workspace, "Main.mac"), []);
   assert.deepEqual(server.asked(), ["doc Macros.inc"]);
-  wait(5000);
   assert.deepEqual(await messages(workspace, "Main.mac"), []);
   assert.deepEqual(server.asked(), ["doc Macros.inc @t1"]);
   // Another version is another text, and the routine is expanded again.
   include("t2", "OTHER 1");
-  wait(5000);
   assert.deepEqual(await messages(workspace, "Main.mac"), [
     "The macro 'GREETING' is undefined; did you mean: OTHER?",
   ]);
   assert.deepEqual(server.asked(), ["doc Macros.inc @t1"]);
   server.docs.delete("Macros.inc");
-  wait(5000);
   const missing = await messages(workspace, "Main.mac");
   assert.ok(
     missing.some((m) => m.startsWith("Cannot find include file 'Macros'")),
@@ -137,8 +153,7 @@ test("getDoc is given the version it last answered, and may answer unchanged", a
   assert.deepEqual(server.asked(), ["doc Macros.inc @t2"]);
 });
 
-test("a routine changed on the server has its labels read again", async (t) => {
-  const wait = clock(t);
+test("a routine changed on the server has its labels read again", async () => {
   const server = new FakeAtelier();
   const routine = (version, label) =>
     server.docs.set("Util.mac", { version, text: `ROUTINE Util\n${label}()\n\tQuit\n` });
@@ -148,37 +163,37 @@ test("a routine changed on the server has its labels read again", async (t) => {
   assert.deepEqual(await messages(workspace, "Main.mac"), []);
   assert.deepEqual(server.asked(), ["doc Util.int", "doc Util.mac"]);
   routine("t2", "Bar");
-  wait(5000);
   assert.deepEqual(await messages(workspace, "Main.mac"), [
     "Cannot find label 'Foo' in routine 'Util'",
   ]);
   assert.deepEqual(server.asked(), ["doc Util.int", "doc Util.mac @t1"]);
 });
 
-test("a validation that fails keeps the answer; a first lookup that fails says so", async (t) => {
-  const wait = clock(t);
+test("a validation that fails keeps the answer; a first lookup that fails says so", async () => {
   const server = new FakeAtelier();
   server.classes.set("Lib.A", { version: "v1", methods: ["Foo"] });
   const workspace = await createWorkspace(server);
   await workspace.open("Use.cls", caller);
   assert.deepEqual(await messages(workspace, "Use.cls"), []);
+  server.classes.set("Lib.A", { version: "v2", methods: ["Bar"] });
   server.down = true;
-  wait(5000);
   server.asked();
+  // A server that is down is asked once in a call, not once for each name.
   assert.deepEqual(await messages(workspace, "Use.cls"), []);
-  assert.ok(server.asked().includes("version Lib.A"));
-  // Not asked again within the next window.
-  wait(4999);
-  assert.deepEqual(await messages(workspace, "Use.cls"), []);
-  assert.deepEqual(server.asked(), []);
+  assert.deepEqual(server.asked(), ["versions Lib.A"]);
   await workspace.open("Use.cls", caller.replace("Lib.A", "Lib.B"));
   assert.deepEqual(await messages(workspace, "Use.cls"), [
     "Cannot look up class 'Lib.B' on the IRIS instance (IRIS is down), so it is taken on trust",
   ]);
+  // The next call asks again.
+  server.down = false;
+  await workspace.open("Use.cls", caller);
+  assert.deepEqual(await messages(workspace, "Use.cls"), [
+    "Cannot find member 'Foo' in Class 'Lib.A'; did you mean: Bar?",
+  ]);
 });
 
-test("a class a declaration file ahead answers is never asked of the server", async (t) => {
-  const wait = clock(t);
+test("a class a declaration file ahead answers is never asked of the server", async () => {
   const server = new FakeAtelier();
   server.classes.set("Lib.A", { version: "v1", methods: ["Bar"] });
   const declarations = new TextEncoder().encode(
@@ -187,15 +202,13 @@ test("a class a declaration file ahead answers is never asked of the server", as
   const workspace = await createWorkspace([declarations, server]);
   await workspace.open("Use.cls", caller);
   assert.deepEqual(await messages(workspace, "Use.cls"), []);
-  wait(5000);
   assert.deepEqual(await messages(workspace, "Use.cls"), []);
   const asked = server.asked();
   assert.ok(!asked.some((request) => request.includes("Lib.A")), asked.join());
 });
 
-// A code action reads the check, which asks the server when it is made and when it is validated.
-test("a code action is answered when its check asks the server", async (t) => {
-  const wait = clock(t);
+// A code action reads the check, which asks the server.
+test("code actions are answered while the server is asked", async () => {
   const server = new FakeAtelier();
   server.classes.set("Lib.A", { version: "v1", methods: ["Foo"] });
   const workspace = await createWorkspace(server, { command: { form: "long" } });
@@ -203,7 +216,6 @@ test("a code action is answered when its check asks the server", async (t) => {
   const range = { start: { line: 4, character: 0 }, end: { line: 4, character: 30 } };
   assert.deepEqual(await workspace.codeActions("Use.cls", range), []);
   assert.ok(server.asked().includes("class Lib.A"));
-  wait(5000);
   assert.deepEqual(await workspace.codeActions("Use.cls", range), []);
-  assert.ok(server.asked().includes("version Lib.A"));
+  assert.ok(server.asked().includes("versions Lib.A"));
 });

@@ -82,9 +82,11 @@ says the document still is the `version` passed in, the one `content` last answe
 send it as `If-None-Match`, and IRIS answers 304 when it is. `{ tag: "absent" }` says there is
 no such document, or no longer.
 
-Send every request to the server. ascot keeps what it learned, decides how often to ask again,
-and checks a document again when something it used has changed there, so a host needs no cache
-or timer of its own.
+Answer every request from the server, never from a cache. ascot keeps what it learned and, at
+each call of the workspace, asks whether what the call uses has changed: a class by one query
+for all the classes of a document, a routine or include file by `getDoc` with its version. A
+document that used something that changed is checked again at that call, without being edited,
+so a host needs no cache or timer of its own.
 
 A list of these is asked in order, the first source that holds a document answering for it, so
 `createWorkspace([fs.readFileSync(".ascot/iris-community-2026.2.ascot.decls"), new MyAtelier()])`

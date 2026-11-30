@@ -666,10 +666,6 @@ interface common {
 interface imported {
     use common.{class-info, routine-info, source};
 
-    // Milliseconds on a clock that never goes back, by which ascot ages what it looked up, since
-    // wasm32-unknown-unknown has none.
-    now-ms: func() -> u64;
-
     resource iris-context {
         get-cls: func(name: string) -> result<option<class-info>, string>;
         get-rtn: func(name: string) -> result<option<routine-info>, string>;
@@ -692,9 +688,9 @@ interface imported {
 
     // The Atelier REST API requests, for ascot to make `iris-context`'s lookups with. A class and
     // its members come from the dictionary through `query`, never as text; `get-doc` fetches
-    // routines and include files only, which ascot parses itself. Each request goes to the
-    // server: ascot holds what it learned and decides when to ask again, so the host caches
-    // nothing.
+    // routines and include files only, which ascot parses itself. Each answer is the server's
+    // at the time of the call, from no cache of the host's: ascot holds what it learned, and at
+    // each call of the workspace asks whether what the call uses has changed.
     resource atelier {
         // The rows of `/action/query` as a JSON array, each an object keyed by column name.
         query: func(sql: string, params: list<string>) -> result<string, string>;

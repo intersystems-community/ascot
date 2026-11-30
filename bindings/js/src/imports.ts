@@ -1,12 +1,7 @@
-// What the wasm imports from its host: jco's glue takes these two classes and the clock from here
-// (see `--map` in scripts/build.sh), and `createWorkspace` wraps a caller's subclass in them.
+// What the wasm imports from its host: jco's glue takes these two classes from here (see
+// `--map` in scripts/build.sh), and `createWorkspace` wraps a caller's subclass in them.
 import type { ClassInfo, RoutineInfo, Source } from "../generated/interfaces/iris-ascot-common.js";
 import type { Doc } from "../generated/interfaces/iris-ascot-imported.js";
-
-/** Milliseconds on a clock that never goes back, by which ascot ages what it looked up. */
-export function nowMs(): bigint {
-	return BigInt(Math.floor(performance.now()));
-}
 
 /** What ascot asks about code outside the workspace. A failed lookup throws; ascot then takes
  * what it looked for on trust and says why. */
@@ -26,8 +21,8 @@ export class IrisContext {
 }
 
 /** The two Atelier REST API requests, for ascot to make `IrisContext`'s lookups with. A failed
- * request throws, like a failed lookup. Each request goes to the server: ascot holds what it
- * learned and decides when to ask again. */
+ * request throws, like a failed lookup. Each answer is the server's at the time of the call,
+ * from no cache: ascot holds what it learned, and asks again at each call of the workspace. */
 export class Atelier {
 	/** The rows of `/action/query` as a JSON array, each an object keyed by column name. */
 	async query(_sql: string, _params: string[]): Promise<string> {

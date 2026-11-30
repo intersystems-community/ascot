@@ -45,8 +45,6 @@ mod wit_bind {
 
     pub use exports::iris::ascot::exported::{Guest, GuestWorkspace, Workspace};
     pub use iris::ascot::common::*;
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) use iris::ascot::imported::now_ms;
     pub use iris::ascot::imported::{Atelier, Doc, DocText, Env, IrisContext};
 
     #[cfg(target_arch = "wasm32")]

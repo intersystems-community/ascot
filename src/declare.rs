@@ -78,7 +78,7 @@ impl RawAtelier {
                                 let params: Vec<&str> = batch.iter().map(String::as_str).collect();
                                 let filter = format!("IN ({})", vec!["?"; params.len()].join(","));
                                 class_infos(ctx, &filter, &params).map(|found| {
-                                    let found = found.into_iter().map(|(name, (info, _))| {
+                                    let found = found.into_iter().map(|(name, info)| {
                                         let (declared, dropped) = DeclaredClass::validated(&info);
                                         for header in dropped {
                                             eprintln!("declare: {name}: left out `{header}`, which the class parser rejects");

@@ -2,21 +2,26 @@
 //! `IrisContext` ascot makes out of them: the `%Dictionary` queries behind `get_cls`, and the
 //! parsing behind `get_rtn`. ascot's own `Atelier` is `RawAtelier` (native only).
 //!
-//! The server is the source of truth: an answer is trusted for `FRESH_FOR`, and when needed
-//! after that it is validated and replaced only if it changed. A class is validated by its
-//! `TimeChanged`, a routine or include file by Atelier's `ts`, what has no version by asking
-//! again. `IrisContext::changed` tells the workspace the names whose answers changed.
+//! A native build caches an answer for `CACHE_TTL` and asks nothing meanwhile, which suits a run
+//! of `ascot analyze`. The wasm build, whose host keeps a workspace while the code on the server
+//! changes, has no clock and takes the server as the source of truth: each call of the workspace
+//! is one request, in which an answer held from an earlier one is validated before its first use
+//! and replaced only if it changed. A class is validated by its `TimeChanged`, a routine or
+//! include file by Atelier's `ts`, what has no version by asking again;
+//! `IrisContext::changed` tells the workspace the names whose answers changed.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::Value;
 use tygr::{Grammar, Parse, Prefix, Print, Raw, StringEq, StringOf1};
 use tygr_objectscript::cos::VecSep;
 
+use crate::IrisContext;
 use crate::bindings::{
     Cardinality, ClassInfo, CollectionKind, Doc, DocText, IndexInfo, IndexKey, IndexSubscript,
     MemberInfo, MemberKind, NormalArg, ParameterInfo, PropertyInfo, RefMode, RelationshipInfo,
@@ -24,35 +29,28 @@ use crate::bindings::{
 };
 use crate::check::types::{quoted, unquoted};
 use crate::cos::{self, LocalVariableName, OSString, Space, Type};
-use crate::{DocKind, IrisContext, Name};
+use crate::{DocKind, Name};
 
-// The milliseconds an answer is trusted without asking the server. A wasm host keeps its
-// workspace for a session of edits on both sides; natively the hour outlasts an `ascot analyze`.
-const FRESH_FOR: u64 = if cfg!(target_arch = "wasm32") {
-    5_000
-} else {
-    3_600_000
-};
+const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 
-// Milliseconds on a clock that never goes back.
-fn now_ms() -> u64 {
-    #[cfg(target_arch = "wasm32")]
-    return crate::bindings::now_ms();
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        static START: std::sync::LazyLock<std::time::Instant> =
-            std::sync::LazyLock::new(std::time::Instant::now);
-        START.elapsed().as_millis() as u64
-    }
+// The classes one query asks the `TimeChanged` of. Measured on IRIS 2026.2: `/action/query`
+// takes 380 `?` arguments and fails with <STACK> at 381.
+const CLASSES_PER_QUERY: usize = 300;
+
+// When an answer was given or confirmed: natively the time, from which it stands for
+// `CACHE_TTL`; where what is held is validated, the request, to whose end it stands.
+#[derive(Clone, Copy)]
+enum Asked {
+    At(Instant),
+    In(u64),
 }
 
-// An answer, the version the server gave with it if it gives one, and when the server gave or
-// last confirmed it.
+// An answer, and the version the server gave with it, if it gives one.
 #[derive(Clone)]
 struct Held<A> {
     answer: A,
     version: String,
-    at: u64,
+    asked: Asked,
 }
 
 type Cache<A> = Mutex<HashMap<String, Held<A>>>;
@@ -86,7 +84,7 @@ fn doc_basename(doc: &str) -> String {
 }
 
 /// The two Atelier REST API requests the lookups are made of, for a host with its own connection.
-/// Each goes to the server: `AtelierContext` holds what it learned and decides when to ask again.
+/// Each answer is the server's at the time of the call: `AtelierContext` holds what it learned.
 pub trait Atelier: Send + Sync {
     /// The rows of `/action/query` as a JSON array, each an object keyed by column name.
     fn query(&self, sql: &str, params: &[&str]) -> Result<String, String>;
@@ -116,27 +114,30 @@ impl Atelier for crate::bindings::Atelier {
     }
 }
 
-/// The `IrisContext` that looks code up through an `Atelier`. It holds what it finds, trusts it
-/// for a few seconds on wasm and for an hour natively, and then validates it against the server.
-/// It reports a change once, so it serves one workspace.
+/// The `IrisContext` that looks code up through an `Atelier`, caching what it finds: for an hour
+/// natively, and in the wasm build to the next call of the workspace, which validates it. It
+/// reports a change once, so it serves one workspace.
 pub struct AtelierContext {
     atelier: Box<dyn Atelier>,
     // Set once the instance has answered that `%Dictionary.CompiledIndex` has no `_Deferred`
     // column. For IRIS 2025.1, the last release without deferred indexes: when 2025.1 retires,
     // drop this and the retry in `all_mem_rows`, and ask for `_Deferred` directly.
     no_deferred_column: AtomicBool,
-    now: Box<dyn Fn() -> u64 + Send + Sync>,
-    fresh_for: u64,
+    // Whether what is held is validated at each request, as the wasm build does.
+    validates: bool,
+    // The request under way, and the last in which the server failed.
+    request: AtomicU64,
+    failed: AtomicU64,
     // Each class with its `TimeChanged` as the version.
     cls_cache: Cache<Option<ClassInfo>>,
-    // By document name, each text with Atelier's `ts` as the version.
-    routine_cache: Cache<Option<String>>,
+    // By document name, each with Atelier's `ts` as the version.
+    routine_cache: Cache<Option<Source>>,
     rtn_cache: Mutex<HashMap<String, ReadRoutine>>,
     // Whether a routine without source has an OBJ.
     obj_cache: Cache<bool>,
     // By `sql_key`, tables and procedures apart.
     sql_cache: Cache<SqlClass>,
-    // The names whose answer a lookup found changed, until `changed` hands them on.
+    // The names whose answer was found changed, until `changed` hands them on.
     changed: Mutex<Vec<Name>>,
 }
 
@@ -145,8 +146,9 @@ impl<A: Atelier + 'static> From<A> for AtelierContext {
         Self {
             atelier: Box::new(atelier),
             no_deferred_column: AtomicBool::new(false),
-            now: Box::new(now_ms),
-            fresh_for: FRESH_FOR,
+            validates: cfg!(target_arch = "wasm32"),
+            request: AtomicU64::new(1),
+            failed: AtomicU64::new(0),
             cls_cache: Cache::default(),
             routine_cache: Cache::default(),
             rtn_cache: Mutex::default(),
@@ -159,18 +161,13 @@ impl<A: Atelier + 'static> From<A> for AtelierContext {
 
 impl IrisContext for AtelierContext {
     fn get_cls(&self, cls: &str) -> Result<Option<ClassInfo>, String> {
-        let (held, changed) = self.held(&self.cls_cache, cls, |held| self.class(cls, held))?;
-        self.note(DocKind::Cls, cls, changed);
-        Ok(held.answer)
+        self.class_held(cls, None)
     }
 
     fn get_inc(&self, name: &str) -> Result<Option<Source>, String> {
         let (source, changed) = self.fetch_routine(&[format!("{name}.inc")])?;
         self.note(DocKind::Inc, name, changed);
-        Ok(source.map(|((doc, _), text)| Source {
-            text,
-            uri: self.atelier.doc_uri(&doc),
-        }))
+        Ok(source.map(|(_, source)| source))
     }
 
     fn sql_names_declared(&self) -> bool {
@@ -180,21 +177,21 @@ impl IrisContext for AtelierContext {
     // The dictionary compares its names exactly; SQL doesn't mind case, so both sides are folded.
     fn find_cls_by_sql(&self, schema: &str, table: &str) -> Result<Option<String>, String> {
         let table_sql = "SELECT Name FROM %Dictionary.CompiledClass WHERE %SQLUPPER(SqlSchemaName) = \
-             %SQLUPPER(?) AND %SQLUPPER(SqlTableName) = %SQLUPPER(?)";
+                 %SQLUPPER(?) AND %SQLUPPER(SqlTableName) = %SQLUPPER(?)";
         let view_sql = "SELECT c.Name AS Name FROM %Dictionary.CompiledQuery q JOIN \
-             %Dictionary.CompiledClass c ON c.Name = q.Parent WHERE q.SqlView = 1 AND \
-             %SQLUPPER(c.SqlSchemaName) = %SQLUPPER(?) AND %SQLUPPER(q.SqlViewName) = %SQLUPPER(?)";
+                 %Dictionary.CompiledClass c ON c.Name = q.Parent WHERE q.SqlView = 1 AND \
+                 %SQLUPPER(c.SqlSchemaName) = %SQLUPPER(?) AND %SQLUPPER(q.SqlViewName) = %SQLUPPER(?)";
         let key = crate::sql_key("table", schema, table);
         self.sql_class(&key, [table_sql, view_sql], schema, table)
     }
 
     fn find_sql_proc(&self, schema: &str, name: &str) -> Result<Option<String>, String> {
         let method_sql = "SELECT m.Parent AS Name FROM %Dictionary.CompiledMethod m JOIN \
-             %Dictionary.CompiledClass c ON c.Name = m.Parent WHERE m.SqlProc = 1 AND \
-             %SQLUPPER(c.SqlSchemaName) = %SQLUPPER(?) AND %SQLUPPER(m.SqlName) = %SQLUPPER(?)";
+                 %Dictionary.CompiledClass c ON c.Name = m.Parent WHERE m.SqlProc = 1 AND \
+                 %SQLUPPER(c.SqlSchemaName) = %SQLUPPER(?) AND %SQLUPPER(m.SqlName) = %SQLUPPER(?)";
         let query_sql = "SELECT q.Parent AS Name FROM %Dictionary.CompiledQuery q JOIN \
-             %Dictionary.CompiledClass c ON c.Name = q.Parent WHERE q.SqlProc = 1 AND \
-             %SQLUPPER(c.SqlSchemaName) = %SQLUPPER(?) AND %SQLUPPER(q.SqlName) = %SQLUPPER(?)";
+                 %Dictionary.CompiledClass c ON c.Name = q.Parent WHERE q.SqlProc = 1 AND \
+                 %SQLUPPER(c.SqlSchemaName) = %SQLUPPER(?) AND %SQLUPPER(q.SqlName) = %SQLUPPER(?)";
         let key = crate::sql_key("proc", schema, name);
         self.sql_class(&key, [method_sql, query_sql], schema, name)
     }
@@ -203,26 +200,27 @@ impl IrisContext for AtelierContext {
     // (or include resolution) is needed on our side.
     fn get_rtn(&self, name: &str) -> Result<Option<RoutineInfo>, String> {
         let docs = [format!("{name}.int"), format!("{name}.mac")];
-        let (source, changed) = self.fetch_routine(&docs)?;
-        let (read, text) = source.unzip();
+        let (source, mut changed) = self.fetch_routine(&docs)?;
+        let (read, source) = source.unzip();
         let held = self.rtn_cache.lock().unwrap().get(name).cloned();
-        let info = match (&read, text, &held) {
+        let info = match (source, &held) {
             // The labels of this document at this version are read already.
-            (Some(_), _, Some((from, info))) if *from == read && !changed => info.clone(),
-            (Some((doc, _)), Some(text), _) => {
-                Some(crate::routine_info(&text, self.atelier.doc_uri(doc)))
-            }
+            (Some(_), Some((from, info))) if *from == read && !changed => info.clone(),
+            (Some(source), _) => Some(crate::routine_info(&source.text, source.uri)),
             // Without source, its OBJ says whether it exists; that has no version.
-            _ => {
+            (None, _) => {
                 let obj = |_: Option<&Held<bool>>| {
                     let names = routine_names(self, &format!("{name}.obj"))?;
-                    Ok((names.contains(name), String::new()))
+                    Ok(Some((names.contains(name), String::new())))
                 };
-                let (exists, _) = self.held(&self.obj_cache, name, obj)?;
+                let (exists, replaced) = self.held(&self.obj_cache, name, obj)?;
+                changed |= replaced;
                 exists.answer.then(RoutineInfo::default)
             }
         };
-        self.note(DocKind::Rtn, name, held.is_some_and(|(_, old)| old != info));
+        // Another text under the same labels is no change to who calls them.
+        let relabeled = changed && held.is_some_and(|(_, old)| old != info);
+        self.note(DocKind::Rtn, name, relabeled);
         let read = (read, info.clone());
         self.rtn_cache
             .lock()
@@ -231,26 +229,36 @@ impl IrisContext for AtelierContext {
         Ok(info)
     }
 
+    fn begin_request(&self) {
+        self.request.fetch_add(1, Ordering::Relaxed);
+    }
+
     fn changed(&self, names: &[Name]) -> Vec<Name> {
-        let now = (self.now)();
+        let classes: Vec<&str> = (names.iter())
+            .filter(|(kind, name)| *kind == DocKind::Cls && self.stale(&self.cls_cache, name))
+            .map(|(_, name)| name.as_str())
+            .collect();
+        // The classes in one query; the rest by the lookup, which validates what is held.
+        match self.class_versions(&classes) {
+            Ok(versions) => {
+                for cls in classes {
+                    let _ = self.class_held(cls, Some(&versions));
+                }
+            }
+            Err(_) => self.fail(),
+        }
         for (kind, name) in names {
-            let doc = |ext: &str| self.stale(&self.routine_cache, &format!("{name}.{ext}"), now);
-            // Looking up what is held for longer than the window validates it.
             let _ = match kind {
-                DocKind::Cls if self.stale(&self.cls_cache, name, now) => {
-                    self.get_cls(name).map(drop)
+                DocKind::Cls if self.stale(&self.sql_cache, name) => {
+                    let sql = self.sql_cache.lock().unwrap()[name].answer.clone();
+                    self.sql_class(name, sql.queries, &sql.schema, &sql.name)
+                        .map(drop)
                 }
-                DocKind::Cls => {
-                    let held = self.sql_cache.lock().unwrap().get(name).cloned();
-                    held.map_or(Ok(()), |Held { answer: sql, .. }| {
-                        self.sql_class(name, sql.queries, &sql.schema, &sql.name)
-                            .map(drop)
-                    })
+                DocKind::Inc if self.stale(&self.routine_cache, &format!("{name}.inc")) => {
+                    self.get_inc(name).map(drop)
                 }
-                DocKind::Inc if doc("inc") => self.get_inc(name).map(drop),
-                DocKind::Rtn
-                    if doc("int") || doc("mac") || self.stale(&self.obj_cache, name, now) =>
-                {
+                // Every lookup of a routine asks for its `.int` first.
+                DocKind::Rtn if self.stale(&self.routine_cache, &format!("{name}.int")) => {
                     self.get_rtn(name).map(drop)
                 }
                 _ => Ok(()),
@@ -262,58 +270,43 @@ impl IrisContext for AtelierContext {
 
 #[cfg(test)]
 impl AtelierContext {
-    // On a clock and with a window of the test's own, both in milliseconds.
-    pub(crate) fn with_clock(
-        atelier: impl Atelier + 'static,
-        now: impl Fn() -> u64 + Send + Sync + 'static,
-        fresh_for: u64,
-    ) -> Self {
+    // One that validates what it holds at each request, as the wasm build's does.
+    pub(crate) fn validating(atelier: impl Atelier + 'static) -> Self {
         Self {
-            now: Box::new(now),
-            fresh_for,
+            validates: true,
             ..Self::from(atelier)
         }
     }
 }
 
 impl AtelierContext {
-    // The answer held under `key`, and whether it replaced a different one. It is asked for
-    // when there is none, and again once it is older than the window: `ask` then gets the answer
-    // held to validate, and if it fails the answer stands for another window.
-    fn held<A: Clone + PartialEq>(
-        &self,
-        cache: &Cache<A>,
-        key: &str,
-        ask: impl FnOnce(Option<&Held<A>>) -> Result<(A, String), String>,
-    ) -> Result<(Held<A>, bool), String> {
-        let at = (self.now)();
-        let held = match cache.lock().unwrap().get(key) {
-            Some(held) if at.saturating_sub(held.at) < self.fresh_for => {
-                return Ok((held.clone(), false));
-            }
-            held => held.cloned(),
-        };
-        let (asked, changed) = match (ask(held.as_ref()), held) {
-            (Ok((answer, version)), held) => {
-                let changed = held.is_some_and(|held| held.answer != answer);
-                let asked = Held {
-                    answer,
-                    version,
-                    at,
-                };
-                (asked, changed)
-            }
-            (Err(_), Some(held)) => (Held { at, ..held }, false),
-            (Err(err), None) => return Err(err),
-        };
-        let mut cache = cache.lock().unwrap();
-        cache.insert(key.to_string(), asked.clone());
-        Ok((asked, changed))
+    fn asked(&self) -> Asked {
+        if self.validates {
+            Asked::In(self.request.load(Ordering::Relaxed))
+        } else {
+            Asked::At(Instant::now())
+        }
     }
 
-    fn stale<A>(&self, cache: &Cache<A>, key: &str, now: u64) -> bool {
-        (cache.lock().unwrap().get(key))
-            .is_some_and(|held| now.saturating_sub(held.at) >= self.fresh_for)
+    // Whether an answer is used as it is: natively for its hour; where it is validated, in the
+    // request it was given or confirmed in, and in one in which the server has failed.
+    fn stands(&self, asked: Asked) -> bool {
+        let request = self.request.load(Ordering::Relaxed);
+        match asked {
+            Asked::At(at) => at.elapsed() < CACHE_TTL,
+            Asked::In(asked) => asked == request || self.failed.load(Ordering::Relaxed) == request,
+        }
+    }
+
+    // Whether an answer is held under `key` that is to be validated before it is used.
+    fn stale<A>(&self, cache: &Cache<A>, key: &str) -> bool {
+        let asked = cache.lock().unwrap().get(key).map(|held| held.asked);
+        asked.is_some_and(|asked| matches!(asked, Asked::In(_)) && !self.stands(asked))
+    }
+
+    fn fail(&self) {
+        let request = self.request.load(Ordering::Relaxed);
+        self.failed.store(request, Ordering::Relaxed);
     }
 
     fn note(&self, kind: DocKind, name: &str, changed: bool) {
@@ -323,22 +316,112 @@ impl AtelierContext {
         }
     }
 
-    // `cls` with its `TimeChanged`, which every compile of the class changes: while it is the
-    // one held, so is the class.
-    fn class(
+    // The answer held under `key`, and whether it replaced a different one. Unless one stands,
+    // `ask` gets the one to validate, if any, and answers with the server's and its version, or
+    // with none when the one held is the server's still. If `ask` fails, the one held stands to
+    // the end of the request.
+    fn held<A: Clone + PartialEq>(
+        &self,
+        cache: &Cache<A>,
+        key: &str,
+        ask: impl FnOnce(Option<&Held<A>>) -> Result<Option<(A, String)>, String>,
+    ) -> Result<(Held<A>, bool), String> {
+        let held = match cache.lock().unwrap().get(key) {
+            Some(held) if self.stands(held.asked) => return Ok((held.clone(), false)),
+            // Natively an answer past its hour is none.
+            held => held
+                .filter(|held| matches!(held.asked, Asked::In(_)))
+                .cloned(),
+        };
+        let asked = match ask(held.as_ref()) {
+            Ok(asked) => asked,
+            Err(err) => {
+                self.fail();
+                return held.map(|held| (held, false)).ok_or(err);
+            }
+        };
+        let changed = (asked.as_ref().zip(held.as_ref()))
+            .is_some_and(|((answer, _), held)| held.answer != *answer);
+        let (answer, version) = (asked.or(held.map(|held| (held.answer, held.version))))
+            .ok_or_else(|| format!("no answer about '{key}'"))?;
+        let held = Held {
+            answer,
+            version,
+            asked: self.asked(),
+        };
+        let mut cache = cache.lock().unwrap();
+        cache.insert(key.to_string(), held.clone());
+        Ok((held, changed))
+    }
+
+    // `cls`, one held from an earlier request validated first: against `versions`, asked for
+    // a list of classes it is one of, or against its own.
+    fn class_held(
         &self,
         cls: &str,
-        held: Option<&Held<Option<ClassInfo>>>,
-    ) -> Result<(Option<ClassInfo>, String), String> {
-        if let Some(held) = held {
-            let sql = "SELECT TimeChanged FROM %Dictionary.CompiledClass WHERE Name = ?";
-            let version = self.rows(sql, &[cls])?.first().map(time_changed);
-            if version.as_ref() == held.answer.as_ref().map(|_| &held.version) {
-                return Ok((held.answer.clone(), held.version.clone()));
+        versions: Option<&HashMap<String, String>>,
+    ) -> Result<Option<ClassInfo>, String> {
+        let ask = |held: Option<&Held<Option<ClassInfo>>>| {
+            if let Some(held) = held {
+                let version = match versions {
+                    Some(versions) => versions.get(cls).cloned(),
+                    None => self.class_versions(&[cls])?.remove(cls),
+                };
+                // Without a row it is gone, or absent still.
+                let Some(version) = version else {
+                    return Ok(held.answer.as_ref().map(|_| (None, String::new())));
+                };
+                if held.answer.is_some() && version == held.version {
+                    return Ok(None);
+                }
+            }
+            self.class(cls).map(Some)
+        };
+        let (held, changed) = self.held(&self.cls_cache, cls, ask)?;
+        self.note(DocKind::Cls, cls, changed);
+        Ok(held.answer)
+    }
+
+    // The `TimeChanged` of each of `classes` there is: every compile of a class changes it.
+    fn class_versions(&self, classes: &[&str]) -> Result<HashMap<String, String>, String> {
+        let mut versions = HashMap::new();
+        for classes in classes.chunks(CLASSES_PER_QUERY) {
+            let sql = format!(
+                "SELECT Name, TimeChanged FROM %Dictionary.CompiledClass WHERE Name IN ({})",
+                vec!["?"; classes.len()].join(",")
+            );
+            for row in self.rows(&sql, classes)? {
+                let field = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or_default();
+                versions.insert(field("Name").to_string(), field("TimeChanged").to_string());
             }
         }
-        let (info, version) = (class_infos(self, "= ?", &[cls])?.into_values().next()).unzip();
-        Ok((info, version.unwrap_or_default()))
+        Ok(versions)
+    }
+
+    // `cls` and its `TimeChanged`. Where what is held is validated, the rows of a class, which
+    // several queries read, must be of one compile of it: they are read between two readings of
+    // its version, and again while those differ, three times at most.
+    fn class(&self, cls: &str) -> Result<(Option<ClassInfo>, String), String> {
+        if !self.validates {
+            let info = class_infos(self, "= ?", &[cls])?.into_values().next();
+            return Ok((info, String::new()));
+        }
+        for _ in 0..3 {
+            if let Some(class) = self.class_once(cls)? {
+                return Ok(class);
+            }
+        }
+        Err("it kept changing while it was read".to_string())
+    }
+
+    // `cls` as read between two readings of its `TimeChanged`, or none if they differ.
+    fn class_once(&self, cls: &str) -> Result<Option<(Option<ClassInfo>, String)>, String> {
+        let Some(version) = self.class_versions(&[cls])?.remove(cls) else {
+            return Ok(Some((None, String::new())));
+        };
+        let info = class_infos(self, "= ?", &[cls])?.into_values().next();
+        let after = self.class_versions(&[cls])?.remove(cls);
+        Ok((after.as_ref() == Some(&version)).then_some((info, version)))
     }
 
     // The class the first of `queries` names for a SQL name, held under `key` with the question:
@@ -357,7 +440,7 @@ impl AtelierContext {
                 schema: schema.to_string(),
                 name: name.to_string(),
             };
-            Ok((sql, String::new()))
+            Ok(Some((sql, String::new())))
         };
         let (held, changed) = self.held(&self.sql_cache, key, ask)?;
         self.note(DocKind::Cls, key, changed);
@@ -385,30 +468,31 @@ impl AtelierContext {
             .map_err(|err| format!("query answered with other than rows: {err}"))
     }
 
-    // The first of `docs` that exists, with its text, and whether a document asked on the way
-    // is no longer the text it was held to be. Each is held under its own name and validated by
-    // its version.
+    // The first of `docs` that exists, with its name and version, and whether a document asked
+    // on the way is no longer what it was held to be. Each is held under its own name.
     fn fetch_routine(
         &self,
         docs: &[String],
-    ) -> Result<(Option<(DocVersion, String)>, bool), String> {
+    ) -> Result<(Option<(DocVersion, Source)>, bool), String> {
         let mut changed = false;
         for doc in docs {
-            let ask = |held: Option<&Held<Option<String>>>| {
-                let version = held.filter(|held| held.answer.is_some());
-                let version = version.map(|held| held.version.as_str());
-                Ok(match self.atelier.get_doc(doc, version)? {
-                    Doc::Content(DocText { text, version }) => (Some(text), version),
-                    Doc::Absent => (None, String::new()),
-                    Doc::Unchanged => held.map_or((None, String::new()), |held| {
-                        (held.answer.clone(), held.version.clone())
-                    }),
+            let ask = |held: Option<&Held<Option<Source>>>| {
+                let known = held.filter(|held| held.answer.is_some());
+                let known = known.map(|held| held.version.as_str());
+                Ok(match self.atelier.get_doc(doc, known)? {
+                    Doc::Content(DocText { text, version }) => {
+                        let uri = self.atelier.doc_uri(doc);
+                        Some((Some(Source { text, uri }), version))
+                    }
+                    Doc::Unchanged if known.is_some() => None,
+                    // Unchanged from no version is none.
+                    Doc::Absent | Doc::Unchanged => Some((None, String::new())),
                 })
             };
             let (held, replaced) = self.held(&self.routine_cache, doc, ask)?;
             changed |= replaced;
-            if let Some(text) = held.answer {
-                return Ok((Some(((doc.clone(), held.version), text)), changed));
+            if let Some(source) = held.answer {
+                return Ok((Some(((doc.clone(), held.version), source)), changed));
             }
         }
         Ok((None, changed))
@@ -430,11 +514,6 @@ impl AtelierContext {
         }
         Ok(None)
     }
-}
-
-fn time_changed(row: &Value) -> String {
-    let version = row.get("TimeChanged").and_then(Value::as_str);
-    version.unwrap_or_default().to_string()
 }
 
 // The routines matching `spec` (e.g. `*.mac,*.int,*.obj`), system ones included and
@@ -475,17 +554,16 @@ pub(crate) fn split_classes(s: &str) -> Vec<String> {
 }
 
 // Every class satisfying `Name {filter}` (`= ?`, `IN (?,?)`; `params` bind the `?`s) with its
-// own members and its `TimeChanged`, keyed by name: one round trip per dictionary table for the
-// whole set. The class row is read first, so the members are never older than the `TimeChanged`.
+// own members, keyed by name: one round trip per dictionary table for the whole set.
 pub(crate) fn class_infos(
     conn: &AtelierContext,
     filter: &str,
     params: &[&str],
-) -> Result<HashMap<String, (ClassInfo, String)>, String> {
+) -> Result<HashMap<String, ClassInfo>, String> {
     let sql = format!(
         "SELECT Name, Description, Super, IncludeCode, Import, ClassType, Deprecated, Abstract, Final, \
-         Inheritance, _Language, ProcedureBlock, PropertyClass, SqlTableName, SqlRowIdName, TimeChanged \
-         FROM %Dictionary.CompiledClass WHERE Name {filter}"
+         Inheritance, _Language, ProcedureBlock, PropertyClass, SqlTableName, SqlRowIdName FROM \
+         %Dictionary.CompiledClass WHERE Name {filter}"
     );
     let rows = conn.rows(&sql, params)?;
     if rows.is_empty() {
@@ -506,7 +584,7 @@ pub(crate) fn class_infos(
         })
         .collect();
     let mut classes = assemble(rows, members, &storages);
-    for (name, (info, _)) in &mut classes {
+    for (name, info) in &mut classes {
         info.uri = conn.atelier.doc_uri(&format!("{name}.cls"));
         for member in &mut info.members {
             member.uri = info.uri.clone();
@@ -519,7 +597,7 @@ fn assemble(
     class_rows: Vec<Value>,
     member_rows: Vec<MemberRow>,
     storages: &HashMap<String, String>,
-) -> HashMap<String, (ClassInfo, String)> {
+) -> HashMap<String, ClassInfo> {
     let mut members: HashMap<String, Vec<MemberInfo>> = HashMap::new();
     for row in member_rows {
         if !row.name.is_empty() {
@@ -565,7 +643,7 @@ fn assemble(
                     .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("ID"))
                     .map(str::to_string),
             };
-            Some((cls, (info, time_changed(&row))))
+            Some((cls, info))
         })
         .collect()
 }
@@ -1016,8 +1094,7 @@ fn parse_formal_spec(spec: &str) -> (Vec<NormalArg>, Option<VariadicArg>) {
     (normal, variadic)
 }
 
-// A server whose classes and documents a test changes, on a clock the test moves; it lists the
-// requests made of it.
+// A server whose classes and documents a test changes; it lists the requests made of it.
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct FakeServer {
@@ -1027,22 +1104,17 @@ pub(crate) struct FakeServer {
     docs: Mutex<HashMap<String, (String, String)>>,
     // By `SCHEMA.TABLE`: the class projected as the table.
     tables: Mutex<HashMap<String, String>>,
+    // How many more readings of a class's members a compile of the class follows.
+    compiles: AtomicU64,
     requests: Mutex<Vec<String>>,
     down: AtomicBool,
-    now: std::sync::atomic::AtomicU64,
 }
 
 #[cfg(test)]
 impl FakeServer {
-    // The lookups through this server, an answer trusted for 5 seconds of `wait`.
+    // The lookups through this server, validated at each request.
     pub(crate) fn context(self: &std::sync::Arc<Self>) -> AtelierContext {
-        let server = self.clone();
-        let now = move || server.now.load(Ordering::Relaxed);
-        AtelierContext::with_clock(self.clone(), now, 5_000)
-    }
-
-    pub(crate) fn wait(&self, ms: u64) {
-        self.now.fetch_add(ms, Ordering::Relaxed);
+        AtelierContext::validating(self.clone())
     }
 
     pub(crate) fn class(&self, name: &str, version: &str, methods: &[&'static str]) {
@@ -1069,6 +1141,11 @@ impl FakeServer {
         self.down.store(down, Ordering::Relaxed);
     }
 
+    // A compile of the class follows each of the next `readings` of a class's members.
+    pub(crate) fn compile_during(&self, readings: u64) {
+        self.compiles.store(readings, Ordering::Relaxed);
+    }
+
     // The requests made since this was last asked.
     pub(crate) fn requests(&self) -> Vec<String> {
         std::mem::take(&mut self.requests.lock().unwrap())
@@ -1088,36 +1165,49 @@ impl Atelier for std::sync::Arc<FakeServer> {
     fn query(&self, sql: &str, params: &[&str]) -> Result<String, String> {
         use serde_json::json;
         let name = params[0];
-        let class = self.classes.lock().unwrap().get(name).cloned();
+        let mut classes = self.classes.lock().unwrap();
         let one = |row: Option<Value>| row.into_iter().collect::<Vec<_>>();
-        let (request, rows) = if sql.starts_with("SELECT TimeChanged") {
-            let version = class.map(|(version, _)| json!({"TimeChanged": version}));
-            ("version", one(version))
+        let (request, rows) = if sql.starts_with("SELECT Name, TimeChanged") {
+            let version = |name: &&str| {
+                let (version, _) = classes.get(*name)?;
+                Some(json!({"Name": name, "TimeChanged": version}))
+            };
+            let rows = params.iter().filter_map(version).collect();
+            (format!("versions {}", params.join(",")), rows)
         } else if sql.contains("FROM %Dictionary.CompiledClass WHERE Name") {
-            let row = class.map(|(version, _)| {
-                json!({"Name": name, "ClassType": "persistent", "TimeChanged": version})
-            });
-            ("class", one(row))
+            let row = json!({"Name": name, "ClassType": "persistent"});
+            (format!("class {name}"), one(classes.get(name).map(|_| row)))
         } else if sql.contains("FROM %Dictionary.CompiledMethod WHERE Parent") {
-            let methods = class.map_or(vec![], |(_, methods)| methods);
             let row = |method: &&str| {
                 json!({
                     "Parent": name, "Name": method, "MemberType": "method", "Description": "",
                     "FormalSpec": "", "ReturnType": "", "ClassMethod": 1, "Deprecated": 0,
                 })
             };
-            ("members", methods.iter().map(row).collect())
+            let methods = classes
+                .get(name)
+                .map_or(vec![], |(_, methods)| methods.clone());
+            let left = self.compiles.load(Ordering::Relaxed);
+            if let (true, Some((version, _))) = (left > 0, classes.get_mut(name)) {
+                self.compiles.store(left - 1, Ordering::Relaxed);
+                version.push('+');
+            }
+            (format!("members {name}"), methods.iter().map(row).collect())
         } else if sql.contains("%SQLUPPER(SqlTableName)") {
             let table = format!("{name}.{}", params[1]).to_ascii_uppercase();
             let class = self.tables.lock().unwrap().get(&table).cloned();
-            ("table", one(class.map(|class| json!({"Name": class}))))
+            let row = class.map(|class| json!({"Name": class}));
+            (format!("table {name}.{}", params[1]), one(row))
         } else if sql.contains("StudioOpenDialog") {
             let exists = self.docs.lock().unwrap().contains_key(name);
-            ("obj", one(exists.then(|| json!({"Name": name}))))
+            (
+                format!("obj {name}"),
+                one(exists.then(|| json!({"Name": name}))),
+            )
         } else {
-            ("rows", vec![])
+            (format!("rows {name}"), vec![])
         };
-        self.request(format!("{request} {name}"))?;
+        self.request(request)?;
         Ok(Value::Array(rows).to_string())
     }
 
@@ -1155,62 +1245,134 @@ mod tests {
         })
     }
 
+    // What reading a class asks: its rows, between two readings of its version.
+    fn reading(cls: &str) -> Vec<String> {
+        let requests = ["versions", "class", "members", "rows", "rows", "versions"];
+        (requests.iter())
+            .map(|request| format!("{request} {cls}"))
+            .collect()
+    }
+
     #[test]
-    fn a_class_is_trusted_for_the_window_then_validated_by_its_time_changed() {
+    fn a_class_held_is_validated_by_its_time_changed_once_a_request() {
         let (server, iris) = served();
         server.class("Lib.A", "v1", &["Foo"]);
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
-        let content = ["class Lib.A", "members Lib.A", "rows Lib.A", "rows Lib.A"];
-        assert_eq!(server.requests(), content);
-        // Within the window a change is not seen, and nothing is asked.
+        assert_eq!(server.requests(), reading("Lib.A"));
+        // In the same request nothing is asked, and a change is not seen.
         server.class("Lib.A", "v2", &["Bar"]);
-        server.wait(4_999);
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
         assert!(server.requests().is_empty());
-        // After it the class is fetched again, and the change reported once.
-        server.wait(1);
+        // In the next the class is read again, and the change reported once.
+        iris.begin_request();
         assert_eq!(methods(&iris, "Lib.A"), ["Bar"]);
-        assert_eq!(
-            server.requests(),
-            [&["version Lib.A"][..], &content].concat()
-        );
+        let read_again = [vec!["versions Lib.A".to_string()], reading("Lib.A")].concat();
+        assert_eq!(server.requests(), read_again);
         assert_eq!(iris.changed(&[]), [(DocKind::Cls, "Lib.A".to_string())]);
         assert!(iris.changed(&[]).is_empty());
         // Unchanged, it costs its version alone.
-        server.wait(5_000);
+        iris.begin_request();
         assert_eq!(methods(&iris, "Lib.A"), ["Bar"]);
-        assert_eq!(server.requests(), ["version Lib.A"]);
+        assert_eq!(methods(&iris, "Lib.A"), ["Bar"]);
+        assert_eq!(server.requests(), ["versions Lib.A"]);
         // A compile that changes nothing changes the version, which is no change to its users.
         server.class("Lib.A", "v3", &["Bar"]);
-        server.wait(5_000);
+        iris.begin_request();
         assert_eq!(methods(&iris, "Lib.A"), ["Bar"]);
-        assert_eq!(server.requests().len(), 5);
-        server.wait(5_000);
-        assert_eq!(methods(&iris, "Lib.A"), ["Bar"]);
-        assert_eq!(server.requests(), ["version Lib.A"]);
+        assert_eq!(server.requests(), read_again);
         assert!(iris.changed(&[]).is_empty());
     }
 
     #[test]
-    fn a_class_that_appears_or_disappears_is_a_change_when_its_name_is_validated() {
+    fn the_classes_a_document_took_are_validated_in_one_query() {
+        let (server, iris) = served();
+        let names: Vec<Name> = (1..=30)
+            .map(|i| (DocKind::Cls, format!("Lib.C{i}")))
+            .collect();
+        for (_, name) in &names {
+            server.class(name, "v1", &["Foo"]);
+            assert_eq!(methods(&iris, name), ["Foo"]);
+        }
+        assert_eq!(server.requests().len(), 30 * 6);
+        assert!(iris.changed(&names).is_empty());
+        assert!(server.requests().is_empty());
+        iris.begin_request();
+        assert!(iris.changed(&names).is_empty());
+        let asked = server.requests();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].starts_with("versions Lib.C1,Lib.C2,"), "{asked:?}");
+        // Once in a request, whoever asks, the lookups included.
+        assert!(iris.changed(&names).is_empty());
+        assert_eq!(methods(&iris, "Lib.C7"), ["Foo"]);
+        assert!(server.requests().is_empty());
+        // One that changed is read again; one that is gone needs no reading.
+        server.class("Lib.C7", "v2", &["Bar"]);
+        server.remove("Lib.C8");
+        iris.begin_request();
+        assert_eq!(iris.changed(&names), names[6..8]);
+        assert_eq!(server.requests()[1..], reading("Lib.C7"));
+        assert_eq!(methods(&iris, "Lib.C7"), ["Bar"]);
+        assert!(methods(&iris, "Lib.C8").is_empty());
+        assert!(server.requests().is_empty());
+    }
+
+    #[test]
+    fn more_classes_than_a_query_takes_are_validated_in_two() {
+        let (server, iris) = served();
+        let names: Vec<Name> = (0..=CLASSES_PER_QUERY)
+            .map(|i| (DocKind::Cls, format!("Lib.C{i}")))
+            .collect();
+        for (_, name) in &names {
+            assert!(methods(&iris, name).is_empty());
+        }
+        assert_eq!(server.requests().len(), names.len());
+        server.class("Lib.C300", "v1", &["Foo"]);
+        iris.begin_request();
+        assert_eq!(iris.changed(&names), names[300..]);
+        let asked = server.requests();
+        assert_eq!(asked[1], "versions Lib.C300");
+        assert_eq!(asked[2..], reading("Lib.C300"));
+    }
+
+    #[test]
+    fn a_class_compiled_while_it_is_read_is_read_again_three_times_at_most() {
+        let (server, iris) = served();
+        server.class("Lib.A", "v1", &["Foo"]);
+        server.compile_during(2);
+        assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
+        assert_eq!(server.requests().len(), 3 * 6);
+        iris.begin_request();
+        assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
+        assert_eq!(server.requests(), ["versions Lib.A"]);
+        // The third reading in vain is the failure, and nothing is held of it.
+        server.class("Lib.B", "v1", &["Foo"]);
+        server.compile_during(3);
+        let kept_changing = "it kept changing while it was read";
+        assert_eq!(iris.get_cls("Lib.B").unwrap_err(), kept_changing);
+        assert_eq!(server.requests().len(), 3 * 6);
+        assert_eq!(methods(&iris, "Lib.B"), ["Foo"]);
+        assert_eq!(server.requests(), reading("Lib.B"));
+    }
+
+    #[test]
+    fn a_class_that_appears_or_disappears_is_a_change() {
         let (server, iris) = served();
         let name = [(DocKind::Cls, "Lib.A".to_string())];
         assert!(methods(&iris, "Lib.A").is_empty());
-        assert_eq!(server.requests(), ["class Lib.A"]);
+        assert_eq!(server.requests(), ["versions Lib.A"]);
         server.class("Lib.A", "v1", &["Foo"]);
-        // A name held within the window costs nothing, nor does one never asked for.
+        // A name never asked about costs nothing.
         let both = [name[0].clone(), (DocKind::Cls, "Lib.B".to_string())];
-        assert!(iris.changed(&both).is_empty());
-        server.wait(5_000);
+        iris.begin_request();
         assert_eq!(iris.changed(&both), name);
-        assert_eq!(server.requests().len(), 5);
+        let appeared = [vec!["versions Lib.A".to_string()], reading("Lib.A")].concat();
+        assert_eq!(server.requests(), appeared);
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
         server.remove("Lib.A");
-        server.wait(5_000);
+        iris.begin_request();
         assert_eq!(iris.changed(&name), name);
-        assert_eq!(server.requests(), ["version Lib.A", "class Lib.A"]);
         assert!(methods(&iris, "Lib.A").is_empty());
-        assert!(server.requests().is_empty());
+        assert_eq!(server.requests(), ["versions Lib.A"]);
     }
 
     #[test]
@@ -1224,25 +1386,26 @@ mod tests {
             "ROUTINE Macros [Type=INC]\n#define A 1\n",
         );
         assert!(text().unwrap().contains("A 1"));
-        server.wait(5_000);
+        iris.begin_request();
         assert!(text().unwrap().contains("A 1"));
         assert_eq!(server.requests(), ["doc Macros.inc", "doc Macros.inc @t1"]);
+        // In the same request a change is not seen; in the next it is, and reported.
         server.doc(
             "Macros.inc",
             "t2",
             "ROUTINE Macros [Type=INC]\n#define B 2\n",
         );
         assert!(text().unwrap().contains("A 1"));
-        server.wait(5_000);
+        iris.begin_request();
         assert!(text().unwrap().contains("B 2"));
         assert_eq!(server.requests(), ["doc Macros.inc @t1"]);
         assert_eq!(iris.changed(&[]), name);
         // One that is gone is asked for without a version from then on.
         server.remove("Macros.inc");
-        server.wait(5_000);
+        iris.begin_request();
         assert_eq!(iris.changed(&name), name);
         assert_eq!(text(), None);
-        server.wait(5_000);
+        iris.begin_request();
         assert!(iris.changed(&name).is_empty());
         assert_eq!(server.requests(), ["doc Macros.inc @t2", "doc Macros.inc"]);
     }
@@ -1254,89 +1417,91 @@ mod tests {
         let labels = || {
             let routine = iris.get_rtn("Util").unwrap()?;
             let labels = routine.labels.unwrap_or_default();
-            Some(
-                labels
-                    .into_iter()
-                    .map(|label| label.name)
-                    .collect::<Vec<_>>(),
-            )
+            Some(labels.into_iter().map(|l| l.name).collect::<Vec<_>>())
         };
         server.doc("Util.mac", "t1", "ROUTINE Util\nFoo(a)\n Quit\n");
         assert_eq!(labels().unwrap(), ["Foo"]);
         assert_eq!(server.requests(), ["doc Util.int", "doc Util.mac"]);
-        server.wait(5_000);
+        iris.begin_request();
         assert_eq!(labels().unwrap(), ["Foo"]);
         assert_eq!(server.requests(), ["doc Util.int", "doc Util.mac @t1"]);
         // Another body under the same labels is no change to who calls them.
         server.doc("Util.mac", "t2", "ROUTINE Util\nFoo(a)\n Quit 1\n");
-        server.wait(5_000);
+        iris.begin_request();
         assert!(iris.changed(&name).is_empty());
         assert_eq!(server.requests(), ["doc Util.int", "doc Util.mac @t1"]);
         server.doc("Util.mac", "t3", "ROUTINE Util\nBar(a)\n Quit\n");
-        server.wait(5_000);
+        iris.begin_request();
         assert_eq!(iris.changed(&name), name);
         assert_eq!(labels().unwrap(), ["Bar"]);
         // Without source, its OBJ says whether it exists: asked again, having no version.
         server.remove("Util.mac");
         server.doc("Util.obj", "", "");
-        server.wait(5_000);
         server.requests();
+        iris.begin_request();
         assert_eq!(iris.changed(&name), name);
         assert_eq!(labels().unwrap(), [""; 0]);
         let probed = ["doc Util.int", "doc Util.mac @t3", "obj Util.obj"];
         assert_eq!(server.requests(), probed);
         server.remove("Util.obj");
-        server.wait(5_000);
+        iris.begin_request();
         assert_eq!(iris.changed(&name), name);
         assert_eq!(labels(), None);
-        assert_eq!(
-            server.requests(),
-            ["doc Util.int", "doc Util.mac", "obj Util.obj"]
-        );
+        let probed = ["doc Util.int", "doc Util.mac", "obj Util.obj"];
+        assert_eq!(server.requests(), probed);
     }
 
     #[test]
-    fn a_sql_name_has_no_version_and_is_asked_again() {
+    fn a_sql_name_has_no_version_and_is_asked_again_once_a_request() {
         let (server, iris) = served();
         let name = [(DocKind::Cls, crate::sql_key("table", "Lib", "Thing"))];
         assert_eq!(iris.find_cls_by_sql("Lib", "Thing"), Ok(None));
-        assert_eq!(server.requests(), ["table Lib", "rows Lib"]);
+        assert_eq!(server.requests(), ["table Lib.Thing", "rows Lib"]);
         server.table("LIB.THING", "Lib.A");
         assert!(iris.changed(&name).is_empty());
         assert!(server.requests().is_empty());
-        server.wait(5_000);
+        iris.begin_request();
         assert_eq!(iris.changed(&name), name);
-        assert_eq!(server.requests(), ["table Lib"]);
-        assert_eq!(
-            iris.find_cls_by_sql("lib", "thing"),
-            Ok(Some("Lib.A".into()))
-        );
-        server.wait(5_000);
+        assert_eq!(server.requests(), ["table Lib.Thing"]);
+        let found = Ok(Some("Lib.A".to_string()));
+        assert_eq!(iris.find_cls_by_sql("lib", "thing"), found);
         assert!(iris.changed(&name).is_empty());
-        assert_eq!(server.requests(), ["table Lib"]);
+        assert!(server.requests().is_empty());
     }
 
     #[test]
-    fn a_validation_that_fails_keeps_the_answer_for_another_window() {
+    fn a_validation_that_fails_keeps_what_is_held_to_the_end_of_the_request() {
         let (server, iris) = served();
+        let names = [
+            (DocKind::Cls, "Lib.A".to_string()),
+            (DocKind::Inc, "Macros".to_string()),
+        ];
         server.class("Lib.A", "v1", &["Foo"]);
+        server.doc(
+            "Macros.inc",
+            "t1",
+            "ROUTINE Macros [Type=INC]\n#define A 1\n",
+        );
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
+        assert!(iris.get_inc("Macros").unwrap().is_some());
+        server.requests();
         server.class("Lib.A", "v2", &["Bar"]);
         server.down(true);
-        server.wait(5_000);
-        server.requests();
+        iris.begin_request();
+        assert!(iris.changed(&names).is_empty());
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
-        server.wait(4_999);
-        assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
-        assert_eq!(server.requests(), ["version Lib.A"]);
-        // A first lookup that fails is the failure, and is not held.
+        assert!(iris.get_inc("Macros").unwrap().is_some());
+        // A server that is down is asked once in a request, not once for each name.
+        assert_eq!(server.requests(), ["versions Lib.A"]);
+        // A first lookup that fails is the failure, and nothing is held of it.
         assert_eq!(iris.get_cls("Lib.B").unwrap_err(), "down");
-        assert_eq!(iris.get_inc("Macros").unwrap_err(), "down");
+        assert_eq!(iris.get_inc("Other").unwrap_err(), "down");
+        // The next request asks again.
         server.down(false);
-        assert!(methods(&iris, "Lib.B").is_empty());
-        server.wait(1);
+        iris.begin_request();
+        assert_eq!(iris.changed(&names), names[..1]);
         assert_eq!(methods(&iris, "Lib.A"), ["Bar"]);
-        assert_eq!(iris.changed(&[]), [(DocKind::Cls, "Lib.A".to_string())]);
+        assert!(methods(&iris, "Lib.B").is_empty());
     }
 
     #[test]
@@ -1352,14 +1517,38 @@ mod tests {
         assert_eq!(methods(&chain, "Lib.B"), ["Foo"]);
         server.class("Lib.A", "v2", &["Bar"]);
         server.class("Lib.B", "v2", &["Bar"]);
-        server.wait(5_000);
-        assert_eq!(chain.changed(&names), [names[1].clone()]);
+        chain.begin_request();
+        assert_eq!(chain.changed(&names), names[1..]);
         assert_eq!(methods(&chain, "Lib.A"), ["Declared"]);
         let asked = server.requests();
         assert!(
             !asked.iter().any(|request| request.contains("Lib.A")),
             "{asked:?}"
         );
+    }
+
+    // As before the server's changes were followed: nothing is asked again within the hour.
+    #[test]
+    fn natively_an_answer_is_cached_and_nothing_is_validated() {
+        let server = Arc::new(FakeServer::default());
+        let iris = AtelierContext::from(server.clone());
+        let names = [
+            (DocKind::Cls, "Lib.A".to_string()),
+            (DocKind::Rtn, "Util".to_string()),
+        ];
+        server.class("Lib.A", "v1", &["Foo"]);
+        server.doc("Util.mac", "t1", "ROUTINE Util\nFoo(a)\n Quit\n");
+        assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
+        assert!(iris.get_rtn("Util").unwrap().is_some());
+        let asked = ["class", "members", "rows", "rows"].map(|request| format!("{request} Lib.A"));
+        assert_eq!(server.requests()[..4], asked);
+        server.class("Lib.A", "v2", &["Bar"]);
+        server.doc("Util.mac", "t2", "ROUTINE Util\nBar(a)\n Quit\n");
+        iris.begin_request();
+        assert!(iris.changed(&names).is_empty());
+        assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
+        assert!(iris.get_rtn("Util").unwrap().is_some());
+        assert!(server.requests().is_empty());
     }
 
     #[test]
@@ -1401,15 +1590,15 @@ mod tests {
         let storages = [("A.B".to_string(), "%Storage.Persistent".to_string())].into();
         let classes = assemble(class_rows, member_rows, &storages);
         assert_eq!(classes.len(), 2);
-        let b = &classes["A.B"].0;
+        let b = &classes["A.B"];
         assert_eq!(b.extends, vec!["%RegisteredObject"]);
         assert_eq!(b.storage.as_deref(), Some("%Storage.Persistent"));
-        assert!(classes["A.C"].0.storage.is_none());
+        assert!(classes["A.C"].storage.is_none());
         assert_eq!(b.class_type, None);
         assert_eq!(b.members.len(), 1, "the nameless row is dropped");
         assert_eq!(b.members[0].name, "M");
         assert!(matches!(b.members[0].kind, MemberKind::ClassMethod(_)));
-        let c = &classes["A.C"].0;
+        let c = &classes["A.C"];
         assert!(c.deprecated);
         assert_eq!(c.class_type, Some(crate::bindings::ClassType::Datatype));
         assert_eq!(c.inheritance, Some(crate::bindings::Inheritance::Right));
