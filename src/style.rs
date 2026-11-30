@@ -156,7 +156,14 @@ pub fn from_value(input: Value) -> Result<Style, String> {
     // nothing, so compare against what was actually understood.
     let known = serde_json::to_value(&style).map_err(|err| err.to_string())?;
     if let Some(key) = unknown_key(&input, &known, "") {
-        return Err(format!("unknown field `{key}`"));
+        return Err(match style.version.as_deref() {
+            None | Some(STYLE_VERSION) => format!("unknown field `{key}`"),
+            // Likely a key of the stated format, not a typo: the versions say to upgrade ascot.
+            Some(version) => format!(
+                "unknown field `{key}` in a style of format \"{version}\"; this ascot reads \
+                 \"{STYLE_VERSION}\""
+            ),
+        });
     }
     validate(&style)?;
     Ok(style)
@@ -432,6 +439,22 @@ mod tests {
                 err,
                 format!(r#"a style's `version` is a string, such as "{STYLE_VERSION}""#)
             );
+        }
+    }
+
+    #[test]
+    fn an_unknown_key_names_both_versions_if_the_style_states_another() {
+        let refused =
+            |version: &str| parse(&format!(r#"{{{version}"newRule": true}}"#)).unwrap_err();
+        assert_eq!(
+            refused(r#""version": "1.7", "#),
+            format!(
+                r#"unknown field `newRule` in a style of format "1.7"; this ascot reads "{STYLE_VERSION}""#
+            )
+        );
+        let own = format!(r#""version": "{STYLE_VERSION}", "#);
+        for version in ["", r#""version": null, "#, &own] {
+            assert_eq!(refused(version), "unknown field `newRule`", "{version}");
         }
     }
 
