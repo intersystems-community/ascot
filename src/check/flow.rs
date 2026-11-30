@@ -1056,20 +1056,7 @@ impl<'a> Flow<'a> {
         let binding = self.lookup(name.clone())?;
         let new = binding.new;
         if subs.is_empty() {
-            let declared = binding
-                .declared
-                .as_ref()
-                .map_or(&Ty::Any, |declared| &declared.it);
-            env.check_value(&ty, declared, range, Some(name.clone()));
-            let null = matches!(&ty, PowerTy::Const(Const::String(s)) if s.is_empty());
-            if !null && matches!(ty.to_ty(env), Ok(value) if !env.can_assign_to(&value, declared)) {
-                ty = declared.clone().into();
-            } else if let PowerTy::Plain(MaybeTy::Plain(value) | MaybeTy::Maybe(value)) = &mut ty
-                && (*value == Ty::Any || !env.can_assign_to(value, declared))
-            {
-                *value = declared.clone();
-            }
-            binding.assigned = ty;
+            binding.assign(env, &name, ty, range);
             binding.assigned_at = HashSet::from([range]);
             binding.incoming = false;
             // `or_insert`, not a blind `insert`: the only way this exact (name, range) pair is
@@ -1141,8 +1128,8 @@ impl<'a> Flow<'a> {
     // A callee may have mutated this variable on our behalf — not a real assignment in the
     // caller's source, so it doesn't need a fresh read to avoid the "unread" lint. Still counts
     // as consuming whatever was pending, and marks the subscript as assigned since every call
-    // site wants both. Ignores `local.subs`: a callee-mutated variable is invalidated wholesale
-    // either way.
+    // site wants both. A subscripted `local` is a node: the variable itself keeps what it held
+    // (measured: after `$LISTDATA(l, 1, x(1))`, `$DATA(x)` is 10).
     pub(crate) fn invalidate(&mut self, local: Local, ty: PowerTy) -> Result<(), QuasiTypeError> {
         self.invalidate_used(local, ty, RefUse::Ref)
     }
@@ -1166,8 +1153,11 @@ impl<'a> Flow<'a> {
         self.note_ref_param(&local.name, used)?;
         self.note_ref_param(&local.name, RefUse::Set)?;
         self.read(&local.name)?;
+        let (env, range) = (self.shared.env, self.current_range);
         let binding = self.lookup(local.name.clone())?;
-        binding.assigned = ty;
+        if local.subs.is_empty() {
+            binding.assign(env, &local.name, ty, range);
+        }
         binding.subscript_assigned = MaybeTy::Plain(Ty::Any);
         let new = binding.new;
         // Delegating one of our own `Output` params to a callee (`Do Other(.x)`) counts as
@@ -1331,6 +1321,23 @@ pub(crate) fn is_percent_variable(name: &str) -> bool {
 }
 
 impl Binding {
+    fn assign(&mut self, env: &WorkspaceEnv, name: &str, mut ty: PowerTy, range: bindings::Range) {
+        let declared = self
+            .declared
+            .as_ref()
+            .map_or(&Ty::Any, |declared| &declared.it);
+        env.check_value(&ty, declared, range, Some(name.to_string()));
+        let null = matches!(&ty, PowerTy::Const(Const::String(s)) if s.is_empty());
+        if !null && matches!(ty.to_ty(env), Ok(value) if !env.can_assign_to(&value, declared)) {
+            ty = declared.clone().into();
+        } else if let PowerTy::Plain(MaybeTy::Plain(value) | MaybeTy::Maybe(value)) = &mut ty
+            && (*value == Ty::Any || !env.can_assign_to(value, declared))
+        {
+            *value = declared.clone();
+        }
+        self.assigned = ty;
+    }
+
     fn public(range: bindings::Range) -> Binding {
         Binding {
             assigned_at: HashSet::from([range]),

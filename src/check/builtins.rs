@@ -735,7 +735,8 @@ impl CheckExprInner for cos::FunctionCall {
                     flow.handle_get(local)?;
                 }
                 check_read_args(env, flow, [arg(direction)], "%String")?;
-                check_out_var(env, flow, arg(target), "%String")?;
+                let class = (reference.deref().print().starts_with('^')).then_some("%String");
+                check_out_var(env, flow, arg(target), class.unwrap_or("Any"))?;
                 Ok(Ty::from("%String").into())
             }
             FunctionCall::Select {
