@@ -2354,16 +2354,20 @@ pub struct Data(Vec<DataUnit>);
 #[tygr(hidden)]
 pub enum DataUnit {
     Txt(StringOf1<IsDataSafe>),
-    // IRIS ends a string with its line; in text/plain `6" pipe` and `it's {a}, isn't it` hold none.
-    Str(Either<LineString<DQ>, (LineString<SQ>, NotFollowedBy<IsAlphabetic>)>),
-    Quote(Either<DQ, SQ>),
+    // On IRIS a string ends with its line; only a final backslash or Python's `"""` carries it on.
+    Str(Either<DocString, LineString>),
+    Quote(DQ),
     Brs(StringEq!("{"), Vec<DataUnit>, StringEq!("}")),
 }
-type LineString<Q> = Wrap<Q, Raw<Vec<Either<(BS, AnyChar), (NotFollowedBy<Q>, IsNotNL)>>>, Q>;
+type TQ = StringEq!("\"\"\"");
+type DocOpen = Suffix<TQ, FollowedBy<(Vec<Either<LineString, IsNotDQOrNL>>, BareNL)>>;
+type DocString = Wrap<DocOpen, Raw<Vec<(NotFollowedBy<Either<TQ, ForeignBodyEnd>>, AnyChar)>>, TQ>;
+type LineString =
+    Wrap<DQ, Raw<Vec<Either<(BS, Either<StringEq!("\r\n"), AnyChar>), IsNotDQOrBSOrNL>>>, DQ>;
 
 char_class!(pub IsDataSafe, "xdata_safe", |ch| !matches!(
     ch,
-    '"' | '\'' | '{' | '}'
+    '"' | '{' | '}'
 ));
 
 #[derive(Grammar)]
