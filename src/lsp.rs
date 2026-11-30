@@ -21,7 +21,7 @@ use lsp_types::{
     DiagnosticSeverity as LspDiagnosticSeverity, DidChangeConfigurationParams,
     DidChangeTextDocumentParams, DidOpenTextDocumentParams, DocumentSymbol as LspDocumentSymbol,
     DocumentSymbolParams, GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverContents,
-    HoverParams, HoverProviderCapability, InitializeParams, InlayHint as LspInlayHint,
+    HoverParams, HoverProviderCapability, InlayHint as LspInlayHint,
     InlayHintLabel as LspInlayHintLabel, InlayHintParams, Location as LspLocation, LocationLink,
     MarkupContent, MarkupKind, MessageType, NumberOrString, OneOf, Position as LspPosition,
     PublishDiagnosticsParams, Range as LspRange, ReferenceParams, ServerCapabilities,
@@ -80,9 +80,9 @@ fn serve(connection: &Connection, mut settings: Settings, shared_fs: bool) -> Fa
         })),
         ..Default::default()
     };
-    let initialize_params = connection.initialize(serde_json::to_value(capabilities)?)?;
-    let mut params: InitializeParams = serde_json::from_value(initialize_params)?;
-    if let Some(options) = params.initialization_options.take() {
+    let params = connection.initialize(serde_json::to_value(capabilities)?)?;
+    let options = params["initializationOptions"].clone();
+    if !options.is_null() {
         match serde_json::from_value(options) {
             Ok(options) => settings = settings.overlay(options),
             Err(err) => show_error(connection, format!("initializationOptions: {err}"))?,
@@ -105,8 +105,8 @@ fn serve(connection: &Connection, mut settings: Settings, shared_fs: bool) -> Fa
             workspace.open_directory(&root);
         }
     }
-    let definition_links = (params.capabilities.text_document.as_ref())
-        .and_then(|text_document| text_document.definition.as_ref()?.link_support)
+    let definition_links = params["capabilities"]["textDocument"]["definition"]["linkSupport"]
+        .as_bool()
         .unwrap_or(false);
     let server = Server {
         workspace,
@@ -133,23 +133,19 @@ fn show_error(connection: &Connection, message: String) -> Fallible {
 
 // Every workspace root the client told us about — `workspaceFolders` (current) and `rootUri`
 // (deprecated, but some clients only send this).
-fn workspace_roots(params: &InitializeParams) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = params
-        .workspace_folders
-        .iter()
-        .flatten()
-        .filter_map(|folder| uri_to_path(&folder.uri))
+fn workspace_roots(params: &serde_json::Value) -> Vec<PathBuf> {
+    let folders = params["workspaceFolders"].as_array();
+    let mut roots: Vec<PathBuf> = (folders.into_iter().flatten())
+        .filter_map(|folder| uri_to_path(folder["uri"].as_str()?))
         .collect();
     if roots.is_empty() {
-        #[allow(deprecated)]
-        let root_uri = params.root_uri.as_ref();
-        roots.extend(root_uri.and_then(uri_to_path));
+        roots.extend(params["rootUri"].as_str().and_then(uri_to_path));
     }
     roots
 }
 
-fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
-    url::Url::parse(uri.as_str()).ok()?.to_file_path().ok()
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    url::Url::parse(uri).ok()?.to_file_path().ok()
 }
 
 // The workspace key for a document the client names. Clients spell `file:` uris differently
@@ -157,7 +153,7 @@ fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
 // the startup scan keys the same file -- so route every client uri through the path and back,
 // and the two spellings meet. Anything that isn't a file path is used as-is.
 fn workspace_key(uri: &Uri) -> String {
-    uri_to_path(uri)
+    uri_to_path(uri.as_str())
         .and_then(|path| url::Url::from_file_path(path).ok())
         .map(|url| url.to_string())
         .unwrap_or_else(|| uri.as_str().to_string())
@@ -196,7 +192,7 @@ fn handle_request(server: &Server, req: Request) -> Response {
             let uri = workspace_key(&text_document_position.text_document.uri);
             let position = text_document_position.position.into();
             let link = workspace.definition(uri, position)?;
-            let target_uri = link.target_uri.parse().ok()?;
+            let target_uri = to_lsp_uri(&link.target_uri)?;
             Some(if server.definition_links {
                 GotoDefinitionResponse::Link(vec![LocationLink {
                     origin_selection_range: link.origin_selection_range.map(to_lsp_range),
@@ -256,7 +252,7 @@ fn handle_request(server: &Server, req: Request) -> Response {
                             .into_iter()
                             .filter_map(|(uri, edits)| {
                                 let edits = edits.into_iter().map(to_lsp_text_edit).collect();
-                                Some((uri.parse::<Uri>().ok()?, edits))
+                                Some((to_lsp_uri(&uri)?, edits))
                             })
                             .collect()
                     });
@@ -436,7 +432,7 @@ fn reconfigure(connection: &Connection, server: &Server, changes: Settings) -> F
 
 fn publish_all(connection: &Connection, workspace: &Workspace, uris: Vec<String>) -> Fallible {
     for uri in uris {
-        let Ok(lsp_uri) = uri.parse::<Uri>() else {
+        let Some(lsp_uri) = to_lsp_uri(&uri) else {
             continue;
         };
         let diagnostics = workspace
@@ -459,8 +455,16 @@ fn to_lsp_range(range: Range) -> LspRange {
     LspRange::new(to_lsp_position(range.start), to_lsp_position(range.end))
 }
 
+// `url` leaves `[`, `]`, `^` and `|` in a file path as they are, and `Uri` refuses them.
+fn to_lsp_uri(key: &str) -> Option<Uri> {
+    key.parse().ok().or_else(|| {
+        let escaped = key.replace('[', "%5B").replace(']', "%5D");
+        escaped.replace('^', "%5E").replace('|', "%7C").parse().ok()
+    })
+}
+
 fn to_lsp_location(location: Location) -> Option<LspLocation> {
-    let uri = location.uri.parse().ok()?;
+    let uri = to_lsp_uri(&location.uri)?;
     Some(LspLocation::new(uri, to_lsp_range(location.range)))
 }
 
@@ -573,7 +577,11 @@ mod tests {
         let (server, client) = Connection::memory();
         let served = std::thread::spawn(move || serve(&server, Settings::default(), false));
         let send = |message: Message| client.sender.send(message).unwrap();
-        let initialize = json!({"capabilities": capabilities, "initializationOptions": options});
+        let initialize = json!({
+            "capabilities": capabilities,
+            "initializationOptions": options,
+            "rootUri": "isfs://host:namespace/",
+        });
         send(Request::new(1.into(), "initialize".into(), initialize).into());
         client.receiver.recv().unwrap();
         send(notification("initialized", json!({})));
@@ -607,7 +615,7 @@ mod tests {
 
     #[test]
     fn settings_arrive_with_initialize_and_change_with_the_configuration() {
-        let uri = "file:///t/T.mac";
+        let uri = "file:///t/%5B%5D%5E%7C/T.mac";
         let text = "ROUTINE T\nTest() {\n Write x\n}\n";
         let document =
             json!({"uri": uri, "languageId": "objectscript", "version": 1, "text": text});
@@ -663,7 +671,7 @@ mod tests {
     // to select; any other, the name.
     #[test]
     fn a_definition_is_a_link_for_a_client_that_takes_one() {
-        let uri = "file:///t/T.cls";
+        let uri = "file:///t/%5B%5D%5E%7C/T.cls";
         let text = "Class T {\nClassMethod A() {\n Do ..B()\n}\nClassMethod B() {\n}\n}\n";
         let definition = |capabilities: Value| {
             let document =
@@ -728,7 +736,7 @@ mod tests {
     #[test]
     fn client_and_scan_spellings_of_a_file_uri_share_one_key() {
         let client: Uri = "file:///c%3A/dir/Foo.cls".parse().unwrap();
-        let scan = url::Url::from_file_path(uri_to_path(&client).unwrap()).unwrap();
+        let scan = url::Url::from_file_path(uri_to_path(client.as_str()).unwrap()).unwrap();
         assert_eq!(workspace_key(&client), scan.to_string());
         assert!(!workspace_key(&client).contains("%3A"));
     }
