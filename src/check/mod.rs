@@ -2101,16 +2101,19 @@ fn check_while<'a>(
     // The condition is re-evaluated every iteration, so it's part of each loop pass: the first
     // (throwaway) pass primes whatever it writes (e.g. a `$LISTNEXT` by-ref pointer), and the
     // second re-applies its refinement to the state the body left behind. The loop is left where
-    // the pass after the last would find it false.
+    // the pass after the last would find it false: quietly, not `primed`, so `while 1` has no exit.
     let if_false = std::cell::RefCell::new(None);
+    let condition = |flow: &mut Flow<'a>| check_and(&cnds.first, &cnds.remaining, env, flow, false);
     flow.with_loop(range, false, true, env, |flow| {
         let mut next = flow.split();
-        check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
+        condition(flow)?;
         block.check(env, flow)?;
         flow.merge_continues(range)?;
         next.merge(flow.split()).with_range(|| range)?;
-        let exit = check_and(&cnds.first, &cnds.remaining, env, &mut next, false)?;
-        if_false.replace(Some(exit));
+        let mark = env.soft_diagnostics_mark();
+        let exit = env.with_hints_suppressed(|| condition(&mut next));
+        env.soft_diagnostics_since(mark);
+        if_false.replace(Some(exit?));
         Ok(())
     })?;
     match if_false.into_inner() {
