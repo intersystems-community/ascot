@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Atelier, createWorkspace } from "../dist/index.js";
 
-// A server holding classes (their `TimeChanged` and class methods; without a row while one is
-// `compiling`) and documents (their `ts` and text).
+// A server holding classes (their `TimeChanged` and class methods, `written` of them so far while a
+// compile writes them; without a row while one is `compiling`) and documents (their `ts` and text).
 class FakeAtelier extends Atelier {
   classes = new Map();
   docs = new Map();
@@ -26,7 +26,11 @@ class FakeAtelier extends Atelier {
     const [name] = params;
     const cls = this.classes.get(name);
     let rows = [];
-    if (sql.startsWith("SELECT Name, TimeChanged")) {
+    if (sql.startsWith("SELECT TimeChanged,")) {
+      this.request(`state ${name}`);
+      const members = cls?.written ?? cls?.methods.length;
+      if (cls && !cls.compiling) rows = [{ TimeChanged: cls.version, Members: members }];
+    } else if (sql.startsWith("SELECT Name, TimeChanged")) {
       this.request(`versions ${params.join()}`);
       rows = [...new Set(params)]
         .filter((name) => this.classes.has(name) && !this.classes.get(name).compiling)
@@ -39,7 +43,7 @@ class FakeAtelier extends Atelier {
       if (cls) rows = [{ Name: name }];
     } else if (sql.includes("FROM %Dictionary.CompiledMethod WHERE Parent")) {
       this.request(`members ${name}`);
-      rows = (cls?.methods ?? []).map((method) => ({
+      rows = (cls?.methods ?? []).slice(0, cls?.written).map((method) => ({
         Parent: name,
         Name: method,
         MemberType: "method",
@@ -49,6 +53,7 @@ class FakeAtelier extends Atelier {
         ClassMethod: 1,
         Deprecated: 0,
       }));
+      if (cls?.written < cls.methods.length) cls.written++;
     } else {
       this.request(`rows ${name}`);
     }
@@ -68,11 +73,20 @@ const messages = async (workspace, uri) => (await workspace.diagnostics(uri)).ma
 
 const caller = "Class Demo.Use\n{\nClassMethod M()\n{\n Do ##class(Lib.A).Foo()\n}\n}\n";
 
-// What reading a class asks: its rows, between two readings of its version.
+// What reading a class asks: its rows, between two readings of its state.
 const reading = (cls) =>
-  ["versions", "class", "members", "rows", "rows", "versions"].map(
-    (request) => `${request} ${cls}`,
-  );
+  ["state", "class", "members", "rows", "rows", "state"].map((request) => `${request} ${cls}`);
+
+// The compile has set `TimeChanged` and written one of the two methods; the other follows.
+test("a class whose members are being written is read again", async () => {
+  const server = new FakeAtelier();
+  server.classes.set("Lib.A", { version: "v1", methods: ["Bar", "Foo"], written: 1 });
+  const workspace = await createWorkspace(server);
+  await workspace.open("Use.cls", caller);
+  assert.deepEqual(await messages(workspace, "Use.cls"), []);
+  const twice = [...reading("Lib.A"), ...reading("Lib.A")];
+  assert.deepEqual(server.asked(), ["doc %systemInclude.inc", ...twice]);
+});
 
 test("a class changed on the server is checked against again, unedited", async () => {
   const server = new FakeAtelier();

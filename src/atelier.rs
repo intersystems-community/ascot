@@ -374,7 +374,7 @@ impl AtelierContext {
 
     // `cls` and its `TimeChanged`. Where what is held is validated, the rows of a class, which
     // several queries read, must be of one compile of it: they are read between two readings of
-    // its version, and again while those differ, three times at most.
+    // its state, and again while those differ, three times at most.
     fn class(&self, cls: &str) -> Result<(Option<ClassInfo>, String), String> {
         if !self.validates {
             let info = class_infos(self, "= ?", &[cls])?.into_values().next();
@@ -388,14 +388,30 @@ impl AtelierContext {
         Err("it kept changing while it was read".to_string())
     }
 
-    // `cls` as read between two readings of its `TimeChanged`, or none if they differ.
+    // `cls` as read between two readings of its state, or none if they differ.
     fn class_once(&self, cls: &str) -> Result<Option<(Option<ClassInfo>, String)>, String> {
-        let Some(version) = self.class_versions(&[cls])?.remove(cls) else {
+        let Some(state) = self.class_state(cls)? else {
             return Ok(Some((None, String::new())));
         };
         let info = class_infos(self, "= ?", &[cls])?.into_values().next();
-        let after = self.class_versions(&[cls])?.remove(cls);
-        Ok((after.as_ref() == Some(&version)).then_some((info, version)))
+        let version = state.get("TimeChanged").and_then(Value::as_str);
+        let version = version.unwrap_or_default().to_string();
+        Ok((self.class_state(cls)?.as_ref() == Some(&state)).then_some((info, version)))
+    }
+
+    // `cls`'s `TimeChanged` and the number of its member rows. A compile sets the first before
+    // it writes the members and keeps it while it does (IRIS 2026.2): a class read meanwhile
+    // has a part of them under one `TimeChanged`, which the number tells.
+    fn class_state(&self, cls: &str) -> Result<Option<Value>, String> {
+        let rows = |table| {
+            format!("(SELECT COUNT(*) FROM %Dictionary.Compiled{table} WHERE parent = c.Name)")
+        };
+        let members = ["Method", "Property", "Parameter", "Index", "Query"].map(rows);
+        let sql = format!(
+            "SELECT TimeChanged, {} AS Members FROM %Dictionary.CompiledClass c WHERE c.Name = ?",
+            members.join(" + ")
+        );
+        Ok(self.rows(&sql, &[cls])?.into_iter().next())
     }
 
     // The class the first of `queries` names for a SQL name, held under `key` with the question:
@@ -1158,6 +1174,8 @@ pub(crate) struct FakeServer {
     tables: Mutex<HashMap<String, String>>,
     // How many more readings of a class's members a compile of the class follows.
     compiles: AtomicU64,
+    // By name: how many of the class's methods the compile under way has written so far.
+    written: Mutex<HashMap<String, usize>>,
     // By name: how many more answers are right, and how many after them say there is no such
     // document, or no row of such a class.
     gone: Mutex<HashMap<String, (u64, u64)>>,
@@ -1220,6 +1238,13 @@ impl FakeServer {
         self.compiles.store(readings, Ordering::Relaxed);
     }
 
+    // A compile has written `methods` of the class's methods, and writes one more after each
+    // reading of its members, all under one `TimeChanged`.
+    pub(crate) fn writing(&self, name: &str, methods: usize) {
+        let mut written = self.written.lock().unwrap();
+        written.insert(name.to_string(), methods);
+    }
+
     // The requests made since this was last asked.
     pub(crate) fn requests(&self) -> Vec<String> {
         std::mem::take(&mut self.requests.lock().unwrap())
@@ -1254,8 +1279,16 @@ impl Atelier for std::sync::Arc<FakeServer> {
         use serde_json::json;
         let name = params[0];
         let mut classes = self.classes.lock().unwrap();
+        let mut written = self.written.lock().unwrap();
         let one = |row: Option<Value>| row.into_iter().collect::<Vec<_>>();
-        let (request, rows) = if sql.starts_with("SELECT Name, TimeChanged") {
+        let (request, rows) = if sql.starts_with("SELECT TimeChanged,") {
+            let state = |(version, methods): &(String, Vec<&str>)| {
+                let members = written.get(name).map_or(methods.len(), |written| *written);
+                json!({"TimeChanged": version, "Members": members})
+            };
+            let class = classes.get(name).filter(|_| !self.is_gone(name));
+            (format!("state {name}"), one(class.map(state)))
+        } else if sql.starts_with("SELECT Name, TimeChanged") {
             let version = |name: &&str| {
                 let (version, _) = classes.get(*name).filter(|_| !self.is_gone(name))?;
                 Some(json!({"Name": name, "TimeChanged": version}))
@@ -1278,9 +1311,13 @@ impl Atelier for std::sync::Arc<FakeServer> {
                     "SqlProc": 1, "SqlName": method,
                 })
             };
-            let methods = classes
+            let mut methods = classes
                 .get(name)
                 .map_or(vec![], |(_, methods)| methods.clone());
+            if let Some(written) = written.get_mut(name).filter(|n| **n < methods.len()) {
+                methods.truncate(*written);
+                *written += 1;
+            }
             let left = self.compiles.load(Ordering::Relaxed);
             if let (true, Some((version, _))) = (left > 0, classes.get_mut(name)) {
                 self.compiles.store(left - 1, Ordering::Relaxed);
@@ -1347,9 +1384,9 @@ mod tests {
         })
     }
 
-    // What reading a class asks: its rows, between two readings of its version.
+    // What reading a class asks: its rows, between two readings of its state.
     fn reading(cls: &str) -> Vec<String> {
-        let requests = ["versions", "class", "members", "rows", "rows", "versions"];
+        let requests = ["state", "class", "members", "rows", "rows", "state"];
         (requests.iter())
             .map(|request| format!("{request} {cls}"))
             .collect()
@@ -1475,12 +1512,29 @@ mod tests {
         assert_eq!(methods(&iris, "Lib.A"), ["Bar"]);
     }
 
+    // The compile sets `TimeChanged` once, then writes the methods one after another.
+    #[test]
+    fn a_class_whose_members_are_being_written_is_read_again() {
+        let (server, iris) = served();
+        server.class("Lib.A", "v1", &["Foo", "Bar"]);
+        server.writing("Lib.A", 1);
+        assert_eq!(methods(&iris, "Lib.A"), ["Foo", "Bar"]);
+        let twice = [reading("Lib.A"), reading("Lib.A")].concat();
+        assert_eq!(server.requests(), twice);
+        // Three readings in vain are the failure a class that keeps being compiled is.
+        server.class("Lib.B", "v1", &["Foo", "Bar", "Baz", "Qux"]);
+        server.writing("Lib.B", 1);
+        let kept_changing = "it kept changing while it was read";
+        assert_eq!(iris.get_cls("Lib.B").unwrap_err(), kept_changing);
+        assert_eq!(server.requests().len(), 3 * 6);
+    }
+
     #[test]
     fn a_class_that_appears_or_disappears_is_a_change() {
         let (server, iris) = served();
         let name = [(DocKind::Cls, "Lib.A".to_string())];
         assert!(methods(&iris, "Lib.A").is_empty());
-        assert_eq!(server.requests(), ["versions Lib.A"]);
+        assert_eq!(server.requests(), ["state Lib.A"]);
         server.class("Lib.A", "v1", &["Foo"]);
         // A name never asked about costs nothing.
         let both = [name[0].clone(), (DocKind::Cls, "Lib.B".to_string())];
@@ -1503,7 +1557,7 @@ mod tests {
         server.gone_after(1, "Lib.A", 1);
         iris.begin_request();
         assert!(iris.changed(&name).is_empty());
-        let read = ["versions Lib.A", "versions Lib.A", "defined Lib.A"];
+        let read = ["versions Lib.A", "state Lib.A", "defined Lib.A"];
         assert_eq!(server.requests(), read);
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
         iris.begin_request();
