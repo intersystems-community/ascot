@@ -35,9 +35,9 @@ ClassMethod M() As %Status
 `);
 
 await ws.diagnostics("file:///T.cls");
-// [{ severity: "error", message: "Expected return value of type '%Status' but got nothing",
+// [{ severity: "error", message: "Returns nothing where '%Status' is declared",
 //    range: { start: { line: 6, character: 5 }, ... }, relatedInformation: [...],
-//    code: "A6781", codeDescription: "https://docs.rs/ascot/.../enum.TypeErrorKind.html#variant.ReturnNothingForX" }]
+//    code: "A6781", codeDescription: "https://intersystems-community.github.io/ascot/.../A6781" }]
 
 await ws.hover("file:///T.cls", { line: 5, character: 7 }); // the `x` being written
 // "```objectscript\n%DataType = 1\n```"
@@ -121,7 +121,7 @@ as in the Language Server Protocol.
 | `open(uri, text)`                               | uris whose analysis is now stale                                                            |
 | `close(uri)`                                    | uris whose analysis is now stale                                                            |
 | `setEnv(iris?)`                                 | every uri: new sources stale all analysis; rejects for a declaration file that doesn't read |
-| `setStyle(style?)`                              | every uri: a new style stales every check                                                   |
+| `setStyle(style)`                               | every uri: a new style, or `undefined` for none, stales every check                         |
 | `setInlayHints(options)`                        | every uri: a new spelling of the hints stales every check                                   |
 | `setDiagnostics(filter)`                        | every uri: a new filter may change every report                                             |
 | `diagnostics(uri)`                              | `Diagnostic[]`                                                                              |
@@ -130,7 +130,7 @@ as in the Language Server Protocol.
 | `references(uri, position, includeDeclaration)` | `Location[]`                                                                                |
 | `hover(uri, position)`                          | markdown `string \| undefined`                                                              |
 | `documentSymbol(uri)`                           | the class or routine and its members or labels                                              |
-| `workspaceSymbol(query)`                        | classes and members across the workspace by prefix                                          |
+| `workspaceSymbol(query)`                        | classes, routines, members and labels whose name contains the query, ignoring ASCII case    |
 | `format(uri, options)`                          | `TextEdit[] \| undefined`                                                                   |
 | `codeActions(uri, range)`                       | `CodeAction[]`: a quick fix per style finding in the range the formatter would fix          |
 | `queryCls(query)`                               | `[uri, ClassInfo][]` for classes by prefix                                                  |
@@ -141,12 +141,6 @@ from the package.
 
 Calls are serialized: one runs at a time, and the rest queue behind it, across every
 `Workspace` created by this package, since they share one wasm instance.
-
-## Bundling
-
-The core wasm modules are read from this package's `lib/` directory at runtime, relative
-to the wrapper's own location. If you bundle the JavaScript, copy `lib/*.core*.wasm` to a
-`lib/` directory next to your bundle's output directory.
 
 ## License
 

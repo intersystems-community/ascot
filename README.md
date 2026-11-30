@@ -156,7 +156,7 @@ ascot format --style <FILE> [--indent N] [--check] <PATH>...
 Rewrites every `.cls`/`.mac`/`.int` file under each `PATH` to the [style](#style):
 command keywords take the form and case the `command` rules give them, and a
 block's braces, its first command and an `Else`, `ElseIf` or `Catch` after it go
-on a line of their own or not as `open_brace` and `close_brace` say, and each
+on a line of their own or not as `openBrace` and `closeBrace` say, and each
 line sits at the depth `indent` gives it. Lines are added or joined only in
 procedure blocks and method bodies, since no `Label+offset` reaches a line
 inside them; a routine with such an offset keeps every line count, and the rest

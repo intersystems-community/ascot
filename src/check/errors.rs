@@ -1116,9 +1116,10 @@ type_error_kinds! {
     /// An embedded SQL statement's `FROM`, `INSERT INTO`, `UPDATE` or `DELETE FROM` names a table
     /// no class projects. A persistent class projects a table under its own name, or its
     /// `SqlTableName` instead. The schema is the package with `_` for `.`, and `SQLUser` for
-    /// `User`. An unqualified table is in the class's own schema, or in `SQLUser` from a routine.
-    /// IRIS compiles the class or routine, and the statement gets SQLCODE -30 when it runs. Spell
-    /// the table as its class projects it, or add the class to the workspace.
+    /// `User`. An unqualified table is in the class's own schema or an imported package's, or in a
+    /// schema a `#import` or `#sqlcompile path` above it names; a routine's own is `SQLUser` until
+    /// its first `#import`. IRIS compiles the class or routine, and the statement gets SQLCODE -30
+    /// when it runs. Spell the table as its class projects it, or add the class to the workspace.
     ///
     /// ```objectscript env=none compiles
     /// Class Demo.SqlTableNotFound
@@ -1207,7 +1208,8 @@ type_error_kinds! {
     /// leading `%` is spelled `sys_`. IRIS refuses to compile a `CALL` (SQLCODE -428). For a
     /// function or table-valued function, IRIS compiles the class or routine, and the statement
     /// gets SQLCODE -359 or -30 when it runs. In a cursor's `SELECT`, the class fails to compile
-    /// instead. Fix the name, or mark the member `SqlProc`.
+    /// instead. Fix the name, or mark the member `SqlProc`. Without a schema, IRIS finds a
+    /// table-valued function only where it searches one schema.
     ///
     /// ```objectscript env=none
     /// Class Demo.SqlProcedureNotFound
@@ -3052,10 +3054,11 @@ type_error_kinds! {
         detail: SyntaxErrorText,
     },
     /// The body of a label, or a routine's main body, ends without a `Quit` or `Return`, and no
-    /// label follows for it to fall into. A label's body is reported when the label is the last one
-    /// or a procedure block comes next. A main body is reported only when a procedure block comes
-    /// next. IRIS compiles the body and quits at its end implicitly, so the code runs. End the body
-    /// with an explicit `Quit` to show that it ends on purpose.
+    /// label follows for it to fall into. Either is reported when nothing follows it or a procedure
+    /// block comes next. IRIS compiles the body and quits at its end implicitly, so the code runs.
+    /// End the body with an explicit `Quit` to show that it ends on purpose. The last label inside
+    /// the braces of an `If` or similar block is reported too. There IRIS goes on after the closing
+    /// brace, so move the label to the top level of the body rather than add a `Quit`.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.MissingQuit
@@ -3068,7 +3071,7 @@ type_error_kinds! {
     /// ```
     #[code = "A7548"]
     #[severity = Warning]
-    #[message = "No QUIT or RETURN; execution falls through to what follows"]
+    #[message = "No QUIT or RETURN at the end of the body"]
     MissingQuit,
     /// The marked form is one IRIS does not allow where it stands. IRIS refuses to compile:
     ///

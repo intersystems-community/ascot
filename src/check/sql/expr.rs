@@ -357,9 +357,7 @@ impl Walk for WindowFunctionTypeCore {
 
 impl Walk for SortSpecificationCore {
     fn walk(&self, w: &mut Walker) {
-        if let SortKeyCore::ValueExpression(expression) = &self.expr {
-            expression.walk(w)
-        }
+        self.expr.walk(w)
     }
 }
 

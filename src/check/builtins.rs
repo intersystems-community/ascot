@@ -47,7 +47,6 @@ const NO_EMPTY: &[(&str, u8)] = &[
     ("ListToString", FIRST | LATER),
     ("ListUpdate", SECOND),
     ("Locate", FIRST | SECOND),
-    ("Lock", FIRST | SECOND),
     ("MV", FIRST),
     ("Match", FIRST | SECOND),
     ("Method", SECOND),

@@ -89,4 +89,6 @@ fn a_document_is_unchanged_at_the_version_it_came_with() {
 fn missing_routine_is_none() {
     let Some(iris) = iris() else { return };
     assert!(iris.get_rtn("NoSuchRoutine").unwrap().is_none());
+    let chain = ascot::Chain(vec![Box::new(ascot::Declarations::default()), iris]);
+    assert!(chain.get_rtn("NoSuchRoutine").unwrap().is_none());
 }

@@ -432,7 +432,6 @@ interface common {
         function-listupdate: option<function-style>,
         function-listvalid: option<function-style>,
         function-locate: option<function-style>,
-        function-lock: option<function-style>,
         function-match: option<function-style>,
         function-method: option<function-style>,
         function-mv: option<function-style>,
@@ -566,7 +565,6 @@ interface common {
         variable-throwobj: option<variable-style>,
         variable-tlevel: option<variable-style>,
         variable-this: option<variable-style>,
-        variable-trs: option<variable-style>,
         variable-tid: option<variable-style>,
         variable-test: option<variable-style>,
         variable-username: option<variable-style>,
@@ -610,7 +608,7 @@ interface common {
         severity: diagnostic-severity,
         // A fixed id for the kind of finding, e.g. `A1234`.
         code: string,
-        // The kind's documentation: a docs.rs url for the running version.
+        // The kind's documentation: the url of its page in the reference of the running version.
         code-description: string,
     }
 

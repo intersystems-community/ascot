@@ -958,13 +958,13 @@ pub trait Keyword: Grammar {
 }
 
 macro_rules! keywords {
-    ($kind:ident, $names:ident [$($extra:literal),*]; $($name:ident: $full:literal $(/ $abbr:literal)?;)*) => {
+    ($kind:ident, $names:ident [$($extra:literal),*]; $($name:ident: $full:literal $(/ $abbr:literal $(not before $next:ty)?)?;)*) => {
         $(
             #[derive(Grammar)]
             #[tygr(inline)]
             pub enum $name {
                 Full(StringEqCI!($full)),
-                $(Abbr(StringEqCI!($abbr)),)?
+                $(Abbr(StringEqCI!($abbr) $(, NotFollowedBy<$next>)?),)?
             }
 
             impl Keyword for $name {
@@ -992,7 +992,8 @@ keywords! {
     KwDo: "Do" / "D";
     KwIf: "If" / "I";
     KwElseIf: "ElseIf";
-    KwElse: "Else" / "E";
+    // IRIS refuses `E {`, but compiles a bare `E` on the line before `Label(a) {`.
+    KwElse: "Else" / "E" not before (MGap, StringEq!("{"));
     KwWhile: "While";
     KwFor: "For" / "F";
     KwGoto: "GoTo" / "G";
@@ -1275,7 +1276,7 @@ pub enum MethodOrFuncCallExpr {
     /// version of the enclosing method instead of a named member.
     Super(Prefix<StringEqCI!("##super"), Ranged<MthArgList>>),
     /// A bare `$`-prefixed function call atom.
-    Function(FunctionCall),
+    Function(Prefix<StringEq!("$"), FunctionCall>),
 }
 
 impl Print for MethodOrFuncCallExpr {
@@ -1315,7 +1316,7 @@ impl TryFrom<ExprOps<()>> for MethodOrFuncCallExpr {
             }
             ExprOps::Base(base) => match *base {
                 ParenedExpr::Normal(prefix) => match prefix.into_inner().into_inner() {
-                    AtomicExpr::FunctionCall(call) => Ok(Self::Function(call.into_inner())),
+                    AtomicExpr::FunctionCall(call) => Ok(Self::Function(call)),
                     AtomicExpr::Member { member, args } => Ok(Self::SelfMethod {
                         member,
                         args: args.ok_or(err)?,
@@ -1638,7 +1639,8 @@ pub enum LockEntry {
     One(AllowIndirection<LockNameType>),
     Many {
         open: StringEq!("("),
-        entries: VecSep<AllowIndirection<LockNameType>, CommaSep<SGap, MGap>>,
+        // IRIS takes no gap after this comma, and before it only after a lock type (`a#"S" ,b`).
+        entries: VecSep<AllowIndirection<LockNameType>, Prefix<SGap, StringEq!(",")>>,
         close: StringEq!(")"),
     },
 }
@@ -1724,9 +1726,8 @@ pub enum SpecialVariable {
     THROWOBJ(StringEqCI!("THROWOBJ")),
     TLEVEL(Either<StringEqCI!("TLEVEL"), StringEqCI!("TL")>),
     THIS(StringEqCI!("THIS")),
-    TRS(StringEqCI!("TRS")),
     TID(StringEqCI!("TID")),
-    TEST(Either<StringEqCI!("TEST"), StringEqCI!("T")>),
+    TEST(Either<StringEqCI!("TEST"), (StringEqCI!("T"), NotFollowedBy<IsAlphabetic>)>),
 
     USERNAME(StringEqCI!("USERNAME")),
 
@@ -1738,11 +1739,11 @@ pub enum SpecialVariable {
     ZEOS(StringEqCI!("ZEOS")),
     ZERROR(Either<StringEqCI!("ZERROR"), StringEqCI!("ZE")>),
     ZHOROLOG(Either<StringEqCI!("ZHOROLOG"), StringEqCI!("ZH")>),
-    ZIO(StringEqCI!("ZIO")),
+    ZIO(Either<StringEqCI!("ZIO"), (StringEqCI!("ZI"), NotFollowedBy<IsAlphabetic>)>),
     ZJOB(Either<StringEqCI!("ZJOB"), StringEqCI!("ZJ")>),
     ZMODE(Either<StringEqCI!("ZMODE"), StringEqCI!("ZM")>),
-    ZNAME(StringEqCI!("ZNAME")),
-    ZNSPACE(Either<StringEqCI!("ZNSPACE"), StringEqCI!("ZN")>),
+    ZNAME(Either<StringEqCI!("ZNAME"), (StringEqCI!("ZN"), NotFollowedBy<IsAlphabetic>)>),
+    ZNSPACE(StringEqCI!("ZNSPACE")),
     ZORDER(Either<StringEqCI!("ZORDER"), StringEqCI!("ZO")>),
     // `ZP` followed by a letter is `$ZPI` or `$ZPOS`, below.
     ZPARENT(Either<StringEqCI!("ZPARENT"), (StringEqCI!("ZP"), NotFollowedBy<IsAlphabetic>)>),
@@ -1785,7 +1786,6 @@ pub const SPECIAL_VARIABLES: &[(&str, Option<&str>)] = &[
     ("THROWOBJ", None),
     ("TLEVEL", Some("TL")),
     ("THIS", None),
-    ("TRS", None),
     ("TID", None),
     ("TEST", Some("T")),
     ("USERNAME", None),
@@ -1796,11 +1796,11 @@ pub const SPECIAL_VARIABLES: &[(&str, Option<&str>)] = &[
     ("ZEOS", None),
     ("ZERROR", Some("ZE")),
     ("ZHOROLOG", Some("ZH")),
-    ("ZIO", None),
+    ("ZIO", Some("ZI")),
     ("ZJOB", Some("ZJ")),
     ("ZMODE", Some("ZM")),
-    ("ZNAME", None),
-    ("ZNSPACE", Some("ZN")),
+    ("ZNAME", Some("ZN")),
+    ("ZNSPACE", None),
     ("ZORDER", Some("ZO")),
     ("ZPARENT", Some("ZP")),
     ("ZPI", None),
@@ -2069,7 +2069,7 @@ impl Validate for PackageAndClassName {
         self.items
             .iter()
             .skip(1)
-            .all(|name| name.print().chars().next().unwrap().is_ascii_alphabetic())
+            .all(|name| is_letter(name.print().chars().next().unwrap()))
     }
 }
 
@@ -2096,8 +2096,7 @@ pub struct ShortPackageAndClassName {
 }
 
 type IsShortPackageAndClassNameFirst = IsLetterOrPercent;
-char_class!(pub IsLetterOrPercent, "letter or percent sign", |c| c
-    .is_ascii_alphabetic()
+char_class!(pub IsLetterOrPercent, "letter or percent sign", |c| is_letter(c)
     || c == '%');
 
 type IsPackageAndClassNameRemaining = IsLetterOrNumberIncludingUnicode;
@@ -3286,7 +3285,7 @@ pub struct As<Type: Grammar> {
 }
 
 // `As%String`, without the space: IRIS takes it at class level and in a bare `#dim`.
-type AfterAs = Either<Space1, NotFollowedBy<IsLetterOrNumber>>;
+type AfterAs = Either<Space1, NotFollowedBy<IsLetterOrNumberIncludingUnicode>>;
 
 impl<T: Grammar> Deref for As<T> {
     type Target = T;
@@ -3936,7 +3935,11 @@ impl CommandLike for ElseIfBranch {
 
 impl CommandLike for ElseBranch {
     fn keywords(&self, _start: usize) -> Vec<KeywordUse> {
-        vec![self.kw.spelled()]
+        let mut kw = self.kw.spelled();
+        if let (KwElse::Full(_), Some(Block::Curry(_))) = (&*self.kw, self.body.as_deref()) {
+            kw.abbr = None;
+        }
+        vec![kw]
     }
 }
 
@@ -5915,12 +5918,6 @@ pub const SIMPLE_FUNCTIONS: &[SimpleFunction] = &[
         ret: "%Boolean",
     },
     SimpleFunction {
-        names: &["Lock"],
-        min: 1,
-        max: 2,
-        ret: "%String",
-    },
-    SimpleFunction {
         names: &["Match"],
         min: 2,
         max: 2,
@@ -6119,7 +6116,7 @@ pub const SIMPLE_FUNCTIONS: &[SimpleFunction] = &[
         ret: "%Integer",
     },
     SimpleFunction {
-        names: &["ZCyc"],
+        names: &["ZCyc", "ZC"],
         min: 1,
         max: 1,
         ret: "%Integer",
@@ -6519,7 +6516,6 @@ pub const FUNCTION_NAMES: &[&str] = &[
     "ZBITFIND",
     "ZBITSET",
     "ZBITSTR",
-    "LOCK",
     "ZORDER",
     "ZPREVIOUS",
     "NEXT",
@@ -7306,7 +7302,7 @@ mod regression_tests {
     #[test]
     fn command_keywords_carry_their_offsets_and_documented_spellings() {
         let command =
-            Ranged::<Command>::parse("if x { Quit } elseif y { Quit } E { Quit }").expect("Ok");
+            Ranged::<Command>::parse("if x { Quit } elseif y { Quit } else { Quit }").expect("Ok");
         let keywords = command.keywords(command.start);
         let keywords: Vec<_> = keywords
             .iter()
@@ -7317,7 +7313,7 @@ mod regression_tests {
             [
                 (0, "if", "If", Some("I")),
                 (14, "elseif", "ElseIf", None),
-                (32, "E", "Else", Some("E")),
+                (32, "else", "Else", None),
             ]
         );
         let halt = Command::parse("h").expect("Ok");
@@ -7469,5 +7465,11 @@ mod regression_tests {
                 .contains("return n")
         );
         assert_eq!(methods[1].body.prefixed.wrapped.print(), "\n quit 1\n");
+    }
+
+    #[test]
+    fn function_as_a_do_argument_prints_its_dollar() {
+        let text = " do $classmethod(\"A\",\"B\"),$case(x,1:$method(o,\"M\"))\n";
+        assert_eq!(ProcedureBody::parse(text).expect("Ok").print(), text);
     }
 }
