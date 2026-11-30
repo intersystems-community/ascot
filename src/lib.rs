@@ -1666,7 +1666,8 @@ mod tests {
         );
         workspace.open(
             cls_uri.clone(),
-            "Include Shared\nClass Test.User {\nClassMethod Foo() {\n}\n}\n".to_string(),
+            "Include Shared\nClass Test.User {\nClassMethod Foo() {\n#include B\n}\n}\n"
+                .to_string(),
         );
         for uri in [&mac_uri, &block_uri, &cls_uri] {
             let diagnostics = workspace.diagnostics(uri.clone());
@@ -1687,6 +1688,8 @@ mod tests {
             .collect();
         assert!(affected.contains(&mac_uri), "{affected:?}");
         assert!(affected.contains(&block_uri), "{affected:?}");
+        assert!(affected.contains(&cls_uri), "{affected:?}");
+        let affected = workspace.open("B.inc".to_string(), "ROUTINE B [Type=INC]\n".to_string());
         assert!(affected.contains(&cls_uri), "{affected:?}");
         for uri in [&mac_uri, &block_uri, &cls_uri] {
             assert_clean(&workspace, uri);
