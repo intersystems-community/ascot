@@ -1042,11 +1042,11 @@ fn check_set_var_list<'a>(
         match arg.deref() {
             Some(GetTarget::Var(variable)) => {
                 if let Left(local) = variable.as_local(env, flow)? {
-                    let mut ty = PowerTy::from(Ty::Any);
-                    if keeps {
-                        ty = env.merge_power_ty(flow.handle_get(local.clone())?, ty);
+                    let kept = keeps.then(|| flow.split());
+                    flow.handle_set(local, Ty::Any.into(), range)?;
+                    if let Some(kept) = kept {
+                        flow.merge(kept)?
                     }
-                    flow.handle_set(local, ty, range)?
                 }
             }
             Some(GetTarget::Member { member, args }) => {
