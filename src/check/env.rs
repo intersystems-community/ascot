@@ -2002,6 +2002,8 @@ pub struct DocumentEnv<'a> {
     pub hover_types: RefCell<Vec<(bindings::Range, String)>>,
     // What `@ascot:` directives state for the statements they govern, in `olc`'s coordinates.
     pub line_filters: RefCell<Vec<(bindings::Range, Filter)>>,
+    // What the shape pass found in the method bodies checked so far.
+    pub findings: RefCell<Vec<crate::format::Finding>>,
     suppress_hints: Cell<bool>,
     // How the text `olc` indexes was expanded from the document, when it was.
     source_map: Option<&'a SourceMap>,
@@ -2016,6 +2018,7 @@ impl<'a> DocumentEnv<'a> {
             inlay_hints: RefCell::new(vec![]),
             hover_types: RefCell::new(vec![]),
             line_filters: RefCell::new(vec![]),
+            findings: RefCell::new(vec![]),
             suppress_hints: Cell::new(false),
             source_map: None,
         }
@@ -2341,6 +2344,15 @@ impl<'a> CodeEnv<'a> {
 
     pub(crate) fn expanded_before(&self, offset: usize) -> &str {
         (self.base.source_map).map_or("", |map| &map.expanded_text[..offset + self.offset])
+    }
+
+    // The style's shape findings of `body`, the method body this env is for, parsed once expanded.
+    pub(crate) fn shape(&self, body: &crate::cos::ProcedureBody) {
+        if let (Some(style), Some(map)) = (self.base.base.style(), self.base.source_map) {
+            let block = self.procedure_block;
+            let found = crate::format::findings_body(body, block, map, self.offset, style);
+            self.base.findings.borrow_mut().extend(found);
+        }
     }
 }
 

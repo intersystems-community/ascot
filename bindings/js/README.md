@@ -127,7 +127,7 @@ as in the Language Server Protocol.
 | `hover(uri, position)`                          | markdown `string \| undefined`                                                              |
 | `documentSymbol(uri)`                           | the class or routine and its members or labels                                              |
 | `workspaceSymbol(query)`                        | classes, routines, members and labels whose name contains the query, ignoring ASCII case    |
-| `format(uri, options)`                          | `TextEdit[] \| undefined`                                                                   |
+| `format(uri)`                                   | `TextEdit[] \| undefined`                                                                   |
 | `codeActions(uri, range)`                       | `CodeAction[]`: a quick fix per style finding in the range the formatter would fix          |
 | `queryCls(query)`                               | `[uri, ClassInfo][]` for classes by prefix                                                  |
 | `queryMem(cls, query)`                          | `[uri, MemberInfo][]` for a class's members by prefix                                       |

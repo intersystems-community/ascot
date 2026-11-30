@@ -28,7 +28,7 @@ Use it as a [**CLI** tool](#ascot-as-a-cli-tool), from **AI agents** via
   values shown inline.
 - **Formatting**: procedure blocks and method bodies brought to the configured
   style, keyword spelling and brace placement, from every host: `ascot format`
-  on the CLI, `ascot::format` in the library, the WIT `format` and
+  on the CLI, `Workspace::format` in the library, the WIT `format` and
   `code-actions` exports, LSP formatting and code actions (a quick fix per
   diagnostic the formatter would rewrite), and the MCP `format` tool.
 
@@ -151,7 +151,7 @@ the shape the MCP `check` tool returns them, and `--format sarif` one SARIF
 is the same.
 
 ```sh
-ascot format --style <FILE> [--indent N] [--check] <PATH>...
+ascot format --style <FILE> [--iris ...] [--root DIR] [--check] <PATH>...
 ```
 
 Rewrites every `.cls`/`.mac`/`.int` file under each `PATH` to the [style](#style):
@@ -162,9 +162,14 @@ line sits at the depth `indent` gives it. Lines are added or joined only in
 procedure blocks and method bodies, since no `Label+offset` reaches a line
 inside them; a routine with such an offset keeps every line count, and the rest
 stays as written but for its indentation, a line's leading whitespace alone. A
-line the formatter adds is indented like its block, one tab (or `--indent N`
-spaces, or the `indent` rule's unit) deeper for a body's first command.
+line is added only under a style with an `indent` unit, which indents it.
 `--check` writes nothing and exits non-zero listing the files that would change.
+
+The files are loaded and checked as `analyze` loads and checks them, `--root`
+and `--iris` included: the formatter reads the code as IRIS compiles it, with
+its macros expanded. What a macro generates is left alone, and so is the code
+after a macro or an include file that cannot be found; `ascot analyze` says
+which.
 
 ### `ascot` as an MCP server
 
@@ -329,7 +334,7 @@ warning: R.mac:4:2-8 - Use `Return` to leave a method or procedure; `Quit` is fo
 method body's or a label's commands sit one level in, each `{ }` block adds
 one, and a brace on a line of its own sits at its block's depth. Lines of
 embedded SQL, HTML or Python, comments and a command's continuation lines are
-left as written.
+left as written. A fix that adds a line needs the unit, which indents it.
 
 Every rule is described in [STYLE.md](STYLE.md). [`style.json`](style.json) is
 the recommended style, commands long and lowercase, functions and system
