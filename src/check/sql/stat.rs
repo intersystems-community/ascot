@@ -150,6 +150,8 @@ impl Walk for CursorStatementCore {
         if let CursorStatementCore::Fetch { cursor, into, .. } = self {
             w.hosts.fetches = Some(cursor.print());
             into.walk(w)
+        } else if let CursorStatementCore::Open { cursor, .. } = self {
+            w.hosts.opens = Some(cursor.print())
         }
     }
 }

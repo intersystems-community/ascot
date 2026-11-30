@@ -213,13 +213,11 @@ impl Shifter<'_> {
     }
 }
 
-// The uri a method's own text is checked under, no document's and, unlike an empty one, none a
-// host answers: a place in it (a label, a local's declaration) is counted from the method's first
-// line, a member's from the document's, and under the document's uri the two cannot be told apart.
-const BODY_URI: &str = "\0";
+// A method's own text goes by this uri while it is checked. A location under it is relocated as
+// `relocate_diagnostics` does; one under the document's, a member's declaration, is not. No host
+// answers this uri, as one may an empty one, for an include file say.
+const METHOD_LOCAL: &str = "\0";
 
-// Ranges relocated as `relocate_diagnostics` does: one under `BODY_URI` moves into the document
-// and takes its uri; a member's declaration, under the document's uri already, is left as is.
 fn relocate_local(
     range: &mut bindings::Range,
     related_information: &mut Vec<DiagnosticRelatedInformation>,
@@ -243,7 +241,7 @@ fn relocate_local(
     let (fidelity, info) = expand(range).unzip();
     let mut relocated: Vec<_> = info.flatten().into_iter().collect();
     for mut info in std::mem::take(related_information) {
-        let hop = if info.location.uri == BODY_URI {
+        let hop = if info.location.uri == METHOD_LOCAL {
             info.location.uri = uri.to_string();
             // Not in the document: text an `#include` in the body supplied.
             let Some((_, hop)) = expand(&mut info.location.range) else {
@@ -331,9 +329,10 @@ impl MethodDetails {
             }
         };
         *cls.body_macros.borrow_mut() = body_macros;
+        env.base.touch_includes(source_map.include_names.clone());
         let expanded_olc = OLC::new(&expanded);
         let method_env =
-            DocumentEnv::new(env.base, &expanded_olc, BODY_URI).with_source_map(&source_map);
+            DocumentEnv::new(env.base, &expanded_olc, METHOD_LOCAL).with_source_map(&source_map);
         let header_len = self.header_text.len();
         let shifter = Shifter {
             body_olc: OLC::new(&format!("{}{}", self.header_text, self.body.it)),
@@ -487,8 +486,7 @@ impl MethodDetails {
             &source_map,
             &shifter,
         ) {
-            // A label of the body.
-            if target.uri == BODY_URI {
+            if target.uri == METHOD_LOCAL {
                 let Some(range) = source_map.map_in_source(target.range) else {
                     continue;
                 };
@@ -2268,7 +2266,8 @@ fn check_and<'a, T: Grammar>(
     let commas: Vec<CommaAt> = remaining.iter().map(|cnd| (&cnd.comma).into()).collect();
     report_style(env, std::iter::empty(), &commas);
     let mut if_false = split_on_conjunction(first, env, if_true, report_always)?;
-    for cnd in remaining.iter() {
+    let mut remaining = remaining.iter();
+    while let Some(cnd) = remaining.next().filter(|_| if_true.is_live()) {
         let flow =
             split_on_conjunction(cnd.as_ref().map(Deref::deref), env, if_true, report_always)?;
         if_false.merge(flow).with_range(|| env.range(cnd))?;
@@ -2314,7 +2313,8 @@ fn split_on_conjunction<'a, X: Grammar, Y: Grammar>(
     };
     let ty = expr.base.to_ranged_power_ty(env, if_true)?;
     let mut if_false = split(ty, &|| expr.base.print(), env, if_true, report_always)?;
-    for rhs in conjuncts {
+    let mut conjuncts = conjuncts.into_iter();
+    while let Some(rhs) = conjuncts.next().filter(|_| if_true.is_live()) {
         let ty = rhs.to_ranged_power_ty(env, if_true)?;
         let flow = split(ty, &|| rhs.print(), env, if_true, report_always)?;
         if_false.merge(flow).with_range(|| env.range(rhs))?;
@@ -2487,14 +2487,19 @@ fn check_embedded_expressions(flow: &mut Flow<'_>, text: &str) -> Result<(), Qua
 
 // Host variables. IRIS takes an `INTO` list at the top level only (a subquery's or a UNION
 // branch's is an error), so what a statement assigns is its own `INTO` list, a `CALL`'s `:x =`
-// output and, at a `FETCH`, the list its cursor was declared with; a `DECLARE` assigns nothing
-// yet. Every other `:name` is read, inputs before outputs; every statement sets `SQLCODE`.
+// output and, at a `FETCH`, the list its cursor was declared with. Every other `:name` is read,
+// inputs before outputs; every statement sets `SQLCODE`. A `DECLARE` runs nothing: its cursor's
+// `OPEN` reads its inputs and each `FETCH` what its `INTO` list reads (measured on 2026.2).
 fn check_embedded_sql<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
     statement: &tygr_objectscript::sql::SQL,
 ) -> Result<(), QuasiTypeError> {
-    let hosts = sql::resolve::check(env, flow, statement);
+    let mut hosts = sql::resolve::check(env, flow, statement);
+    if let Some(cursor) = hosts.declares.take() {
+        flow.declare_cursor(cursor, hosts);
+        return Ok(());
+    }
     let subs = |subscripted| if subscripted { vec![Ty::Any] } else { vec![] };
     let local = |(name, subscripted): (String, bool)| Local {
         name,
@@ -2502,7 +2507,10 @@ fn check_embedded_sql<'a>(
     };
     // A `%` name is public and untracked.
     let tracked = |(name, _): &(String, bool)| !flow::is_percent_variable(name);
-    for (name, subscripted) in hosts.reads.into_iter().filter(tracked) {
+    let opened = flow.cursor(hosts.opens).reads;
+    let fetched = flow.cursor(hosts.fetches);
+    let reads = [hosts.reads, opened, hosts.into_reads, fetched.into_reads].concat();
+    for (name, subscripted) in reads.into_iter().filter(tracked) {
         let ty = flow.handle_ref(local((name.clone(), subscripted)))?;
         // IRIS reads an undefined input host variable as NULL (documented), so no <UNDEFINED>.
         if ty.to_maybe_ty(env).maybe_defined().is_none() {
@@ -2511,17 +2519,9 @@ fn check_embedded_sql<'a>(
             flow.value(&ty, || name)?;
         }
     }
-    let writes = hosts.writes.into_iter().filter(tracked);
-    if let Some(cursor) = hosts.declares {
-        flow.declare_cursor(cursor, writes.map(|(name, _)| name).collect());
-    } else {
-        let declared = hosts
-            .fetches
-            .map(|cursor| flow.cursor_into(&cursor))
-            .unwrap_or_default();
-        for write in writes.chain(declared.into_iter().map(|n| (n, false))) {
-            flow.handle_set(local(write), Ty::Any.into(), flow.range())?;
-        }
+    let writes = [hosts.writes, fetched.writes].concat();
+    for write in writes.into_iter().filter(tracked) {
+        flow.handle_set(local(write), Ty::Any.into(), flow.range())?;
     }
     flow.invalidate(
         Local::bare("SQLCODE".to_string()),

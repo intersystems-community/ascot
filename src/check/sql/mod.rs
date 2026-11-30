@@ -1,6 +1,6 @@
 //! The checker of embedded SQL. It walks the statement, desugared into the core grammar, node by
 //! node, as the ObjectScript checker does, recording what the flow needs -- every host variable read
-//! or written, and the cursor declared or fetched -- and the names `resolve` checks.
+//! or written, and the cursor declared, opened or fetched -- and the names `resolve` checks.
 
 use std::ops::Range;
 
@@ -24,11 +24,13 @@ mod query;
 pub(crate) mod resolve;
 mod stat;
 
-#[derive(Default)]
-pub(super) struct Hosts {
+#[derive(Clone, Default)]
+pub(crate) struct Hosts {
     pub reads: Vec<(String, bool)>,
+    pub into_reads: Vec<(String, bool)>,
     pub writes: Vec<(String, bool)>,
     pub declares: Option<String>,
+    pub opens: Option<String>,
     pub fetches: Option<String>,
 }
 
@@ -95,7 +97,7 @@ fn literal_or_host(expr: &ValueExpressionCore) -> bool {
 fn text(ident: &Ident) -> String {
     match ident {
         Ident::Simple(name) => name.print(),
-        Ident::Delimited(name) => name.print().trim_matches('"').replace("\"\"", "\""),
+        Ident::Delimited(name) => crate::check::types::unquoted(&name.print()),
     }
 }
 
@@ -565,7 +567,10 @@ impl Walk for ValuesSpecificationCore {
         match self {
             ValuesSpecificationCore::ValueExpression(exprs) => exprs.walk(w),
             ValuesSpecificationCore::VariableReference { var, subs } => {
-                var.walk(w);
+                match var {
+                    VariableReference::HostReference(host_ref) => w.host(&host_ref.host, true),
+                    VariableReference::Ident(ident) => w.ident(ident, true),
+                }
                 subs.walk(w)
             }
         }
@@ -583,10 +588,12 @@ impl Walk for ODBCDateTimeValueCore {
 
 impl Walk for IntoClauseCore {
     fn walk(&self, w: &mut Walker) {
+        let inputs = w.hosts.reads.len();
         match self {
             IntoClauseCore::Into(into) => w.written(into),
             IntoClauseCore::IntoList(into) => w.written(&into.prefixed.1),
         }
+        w.hosts.into_reads.extend(w.hosts.reads.drain(inputs..));
     }
 }
 
@@ -748,7 +755,8 @@ mod tests {
     #[test]
     fn every_role_of_a_host_variable() {
         let h = hosts_of("SELECT Name INTO :name, :o.Prop FROM T WHERE Id = :id AND Age > :a(:i)");
-        assert_eq!(names(&h.reads), ["id", "a", "i", "o"]);
+        assert_eq!(names(&h.reads), ["id", "a", "i"]);
+        assert_eq!(names(&h.into_reads), ["o"]);
         assert_eq!(h.writes, [("name".to_string(), false)]);
         assert!(h.reads.iter().any(|(n, s)| n == "a" && *s));
 
@@ -812,6 +820,7 @@ mod tests {
             let found: Vec<&str> = h
                 .reads
                 .iter()
+                .chain(&h.into_reads)
                 .chain(&h.writes)
                 .map(|(n, _)| n.as_str())
                 .collect();

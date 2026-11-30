@@ -72,8 +72,8 @@ pub(crate) fn fetch_into(
         .read_to_end(&mut text)
         .map_err(|e| format!("{url} is not a gzip file: {e}"))?;
     fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    // Written whole, then renamed: a run interrupted mid-write leaves no half file to load.
-    let part = path.with_extension("part");
+    // Written whole under a per-process name, then renamed: no run loads another's half file.
+    let part = path.with_extension(format!("{}.part", std::process::id()));
     fs::write(&part, &text).map_err(|e| format!("cannot write {}: {e}", part.display()))?;
     fs::rename(&part, &path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     eprintln!(
