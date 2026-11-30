@@ -20,7 +20,6 @@ class Host extends IrisContext {
   }
 }
 
-// Waits until `done()`, for ten seconds at most.
 async function until(done) {
   const deadline = Date.now() + 10_000;
   while (!done() && Date.now() < deadline) {
@@ -69,6 +68,31 @@ test("every workspace is checked, and one disposed is passed over", async () => 
   for (const workspace of workspaces) {
     assert.deepEqual(await workspace.processDocs(0), { processed: 2, total: 2 });
   }
+});
+
+test("a workspace checked to the end, disposed, or whose check fails is left alone", async (t) => {
+  const host = new Host();
+  // The idle checks made on a workspace are the calls of its own `processDocs`.
+  const done = await createWorkspace(host);
+  const checked = t.mock.method(done, "processDocs");
+  await done.open(...cls("A"));
+  const gone = await createWorkspace(host);
+  const disposed = t.mock.method(gone, "processDocs");
+  await gone[Symbol.dispose]();
+  const failing = await createWorkspace(host);
+  const failed = t.mock.method(failing, "processDocs", () => {
+    throw new Error("the check failed");
+  });
+  await failing.open(...cls("F"));
+  // Three documents, so three turns in which the others would be taken again.
+  const more = await createWorkspace(host);
+  for (const name of ["B", "C", "D"]) await more.open(...cls(name));
+  await until(() => host.lookups.length === 4);
+  assert.deepEqual(host.lookups.toSorted(), ["Lib.A", "Lib.B", "Lib.C", "Lib.D"]);
+  assert.deepEqual(
+    [checked, disposed, failed].map((steps) => steps.mock.callCount()),
+    [1, 0, 1],
+  );
 });
 
 // With nothing else to do, the process ends before the documents are checked.

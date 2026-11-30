@@ -111,7 +111,9 @@ function serialize(instance: RawWorkspace): Workspace {
 				try {
 					return await queued(() => value.apply(target, args));
 				} finally {
-					unchecked.add(target);
+					// Left in, a disposed workspace would take a turn only to throw.
+					if (prop === Symbol.dispose) unchecked.delete(target);
+					else unchecked.add(target);
 					arm();
 				}
 			};
