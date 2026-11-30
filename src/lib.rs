@@ -91,7 +91,7 @@ pub use tygr_objectscript::{cos, sql};
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     hash::Hash,
     sync::Arc,
 };
@@ -228,7 +228,7 @@ pub struct WorkspaceStruct {
     // `RefCell` wraps only the `Ok` side -- per-entry, not around the whole map, so mutating
     // one uri's cached tiers (e.g. resolving a `#include` mid-expansion) can't conflict with
     // any other uri's; an `Err` entry is inert, only ever changing by `open` replacing it.
-    pub(crate) doc_cache: HashMap<String, Result<RefCell<DocCache>, Diagnostic>>,
+    pub(crate) doc_cache: BTreeMap<String, Result<RefCell<DocCache>, Diagnostic>>,
     // Name -> the names it looked up when last checked (found or not), and the reverse. Keyed by
     // name, not uri, so a lookup that found nothing is still an edge: whichever document later
     // claims the name stales its dependents like any other change of owner (`invalidate_name`).
@@ -429,6 +429,8 @@ impl WorkspaceStruct {
             affected.extend(self.unindex(kind, uri, &name));
             self.forget_deps(&(kind, name));
         }
+        affected.sort();
+        affected.dedup();
         affected
     }
 
@@ -638,11 +640,14 @@ impl WorkspaceStruct {
         Some(self.doc(uri)?.borrow().text.clone())
     }
 
-    // Every open class by name, with its uri.
+    // Every open class by name, with its uri, in name order: of two classes claiming one SQL
+    // name, the same one is found on every run.
     pub(crate) fn class_uris(&self) -> Vec<(String, String)> {
-        (self.class_index.borrow().iter())
+        let mut uris: Vec<_> = (self.class_index.borrow().iter())
             .map(|(name, uri)| (name.clone(), uri.clone()))
-            .collect()
+            .collect();
+        uris.sort();
+        uris
     }
 
     pub(crate) fn cls_details(&self, uri: &str) -> Result<Arc<ClassDetails>, Vec<Diagnostic>> {
@@ -1214,9 +1219,15 @@ impl bindings::GuestWorkspace for Workspace {
         }
         let filter = &this.diagnostic_filter;
         let checked = this.ensure_checked(&uri);
-        (checked.diagnostics.into_iter())
+        let mut diagnostics: Vec<_> = (checked.diagnostics.into_iter())
             .filter_map(|diagnostic| filter.apply(&checked.line_filters, diagnostic))
-            .collect()
+            .collect();
+        // After the filter, which sets the severity: a total order, whatever the checks' own.
+        diagnostics.sort_by(|a, b| {
+            let key = |d: &bindings::Diagnostic| (d.severity, d.range.start, d.range.end);
+            (key(a), &a.code, &a.message).cmp(&(key(b), &b.code, &b.message))
+        });
+        diagnostics
     }
 
     fn inlay_hint(&self, uri: String, _range: bindings::Range) -> Vec<InlayHint> {
@@ -1241,7 +1252,9 @@ impl bindings::GuestWorkspace for Workspace {
         let Some(style) = &this.style else {
             return Some(vec![]);
         };
-        let spaces = " ".repeat(options.tab_size as usize);
+        // Every line an edit adds carries the indent, and 4 GB of it ends a wasm instance: bounded
+        // as `ascot format --indent` is.
+        let spaces = " ".repeat(options.tab_size.min(255) as usize);
         let indent = if options.insert_spaces {
             spaces.as_str()
         } else {
@@ -1349,7 +1362,7 @@ impl bindings::GuestWorkspace for Workspace {
             .filter(|(_, _, location)| *location == target)
             .map(|(src_uri, range, _)| bindings::Location::new(src_uri, range))
             .collect();
-        if include_declaration {
+        if include_declaration && !result.contains(&target) {
             result.push(target);
         }
         result
@@ -1711,9 +1724,7 @@ mod tests {
         assert!(affected.contains(&base_uri));
         assert!(affected.contains(&sub_uri));
 
-        let affected: HashSet<String> = workspace.close(base_uri.clone()).into_iter().collect();
-        assert!(affected.contains(&base_uri));
-        assert!(affected.contains(&sub_uri));
+        assert_eq!(workspace.close(base_uri.clone()), [base_uri, sub_uri]);
     }
 
     #[test]
@@ -2096,6 +2107,19 @@ mod tests {
         // Re-checking after an unrelated no-op read shouldn't change the result.
         assert_eq!(diagnostics_of(&uri), diagnostics);
         assert_eq!(workspace.inlay_hint(uri, bindings::Range::default()), hints);
+    }
+
+    #[test]
+    fn documents_are_listed_in_uri_order() {
+        let workspace = Workspace::new();
+        let uris: Vec<String> = (10..22).map(|i| format!("C{i}.cls")).collect();
+        for (i, uri) in uris.iter().enumerate().rev() {
+            workspace.open(uri.clone(), format!("Class Test.C{i} {{\n}}\n"));
+        }
+        assert_eq!(workspace.set_inlay_hints(Default::default()), uris);
+        let symbols = workspace.workspace_symbol(String::new());
+        let listed: Vec<&String> = symbols.iter().map(|s| &s.location.uri).collect();
+        assert_eq!(listed, uris.iter().collect::<Vec<_>>());
     }
 
     #[test]
@@ -2585,6 +2609,44 @@ mod tests {
         assert_eq!(link.target_range, link.target_selection_range);
     }
 
+    // The uri a method's body is checked under is none a host answers, not even an empty one.
+    #[test]
+    fn a_hosts_empty_uri_is_not_taken_for_the_method_body() {
+        struct EmptyUriIris;
+        impl crate::IrisContext for EmptyUriIris {
+            fn get_cls(&self, _cls: &str) -> Result<Option<bindings::ClassInfo>, String> {
+                Ok(None)
+            }
+            fn get_inc(&self, name: &str) -> Result<Option<bindings::Source>, String> {
+                Ok((name == "Lib").then(|| bindings::Source {
+                    text: "ROUTINE Lib [Type=INC]\nFn(a, b)\n quit a\n".to_string(),
+                    uri: Some(String::new()),
+                }))
+            }
+            fn get_rtn(&self, _name: &str) -> Result<Option<bindings::RoutineInfo>, String> {
+                Ok(None)
+            }
+        }
+        let workspace = Workspace::native(Some(Box::new(EmptyUriIris)), None);
+        let uri = "Caller.cls".to_string();
+        workspace.open(
+            uri.clone(),
+            "Include Lib\n\nClass Test.Caller {\nClassMethod Run() {\n write $$Fn(1)\n}\n}\n"
+                .to_string(),
+        );
+        let diagnostics = workspace.diagnostics(uri.clone());
+        let short = diagnostics.iter().find(|d| d.code == "A6705");
+        let short = short.unwrap_or_else(|| panic!("{diagnostics:?}"));
+        let declared = &short.related_information[0].location;
+        assert_eq!(declared.uri, "");
+        assert_eq!(span(declared.range), ((1, 6), (1, 7)));
+        let link = workspace
+            .definition(uri, (4, 10).into())
+            .expect("expected a definition at that position");
+        assert_eq!(link.target_uri, "");
+        assert_eq!(span(link.target_selection_range), ((1, 0), (1, 2)));
+    }
+
     #[test]
     fn definition_resolves_same_routine_label_call() {
         let workspace = Workspace::new();
@@ -2628,6 +2690,80 @@ mod tests {
         let label = workspace.definition("A.cls".to_string(), (2, 5).into());
         let label = label.map(|link| span(link.target_selection_range));
         assert_eq!(label, Some(((3, 0), (3, 4))));
+    }
+
+    // `Second`'s labels, each named once by a `Goto`, a `Do` and a `$ZTRAP`.
+    const LABELS: &str = "Class Test.Labels {\nClassMethod First() {\n quit\n}\nClassMethod Second(x) {\n goto:x Done\n do Sub\n set $ZTRAP = \"Trap\"\n quit\nSub\n quit\nTrap\n quit\nDone\n quit\n}\n}\n";
+
+    #[test]
+    fn definition_resolves_a_label_of_a_class_method() {
+        let workspace = Workspace::new();
+        let uri = "Labels.cls".to_string();
+        workspace.open(uri.clone(), LABELS.to_string());
+        for (at, label) in [
+            ((5, 9), ((13, 0), (13, 4))),
+            ((6, 5), ((9, 0), (9, 3))),
+            ((7, 15), ((11, 0), (11, 4))),
+        ] {
+            let link = workspace
+                .definition(uri.clone(), at.into())
+                .expect("expected a definition at that position");
+            assert_eq!(span(link.target_selection_range), label, "{at:?}");
+            assert_eq!(span(link.target_range), label, "{at:?}");
+        }
+    }
+
+    #[test]
+    fn references_find_a_label_of_a_class_method_from_either_end() {
+        let workspace = Workspace::new();
+        let uri = "Labels.cls".to_string();
+        workspace.open(uri.clone(), LABELS.to_string());
+        let lines = |at: (usize, usize)| {
+            let mut lines: Vec<u32> = (workspace.references(uri.clone(), at.into(), true).iter())
+                .map(|l| l.range.start.line)
+                .collect();
+            lines.sort();
+            lines
+        };
+        assert_eq!(lines((5, 9)), [5, 13]);
+        assert_eq!(lines((13, 1)), [5, 13]);
+        // A label of the same name at the same place in another method is another label.
+        let twins = "Twins.cls".to_string();
+        workspace.open(
+            twins.clone(),
+            "Class Test.Twins {\nClassMethod A() {\n goto Done\nDone\n quit\n}\nClassMethod B() {\n goto Done\nDone\n quit\n}\n}\n"
+                .to_string(),
+        );
+        let found = workspace.references(twins, (2, 7).into(), true);
+        let mut lines: Vec<u32> = found.iter().map(|l| l.range.start.line).collect();
+        lines.sort();
+        assert_eq!(lines, [2, 3]);
+    }
+
+    #[test]
+    fn a_label_a_macro_pastes_as_line_and_target_is_listed_once() {
+        let workspace = Workspace::new();
+        let uri = "Mac.cls".to_string();
+        workspace.open(
+            uri.clone(),
+            "Class Test.Mac {\nClassMethod Run() {\n#define Jump(%l) goto %l ##continue\n%l quit\n $$$Jump(Out)\n}\n}\n"
+                .to_string(),
+        );
+        let found = workspace.references(uri, (4, 10).into(), true);
+        let spans: Vec<_> = found.iter().map(|l| span(l.range)).collect();
+        assert_eq!(spans, [((4, 9), (4, 12))]);
+    }
+
+    #[test]
+    fn a_label_in_a_macros_text_has_no_definition() {
+        let workspace = Workspace::new();
+        let uri = "Mac.cls".to_string();
+        workspace.open(
+            uri.clone(),
+            "Class Test.Mac {\nClassMethod Run() {\n#define Mark Done quit\n goto Done\n$$$Mark\n}\n}\n"
+                .to_string(),
+        );
+        assert!(workspace.definition(uri, (3, 7).into()).is_none());
     }
 
     #[test]
@@ -3249,6 +3385,20 @@ mod tests {
         let edits = &actions[0].edit.as_ref().unwrap().changes[0].1;
         assert_eq!(edits[0].new_text, "\n        ");
         assert_eq!(workspace.format(uri, OPTIONS).as_ref(), Some(edits));
+    }
+
+    #[test]
+    fn format_takes_a_tab_size_over_255_as_255() {
+        let workspace = styled(r#"{"openBrace": {"newlineAfter": true}}"#);
+        let uri = "Wide.cls".to_string();
+        let text = "Class Test.Wide {\nClassMethod Foo(x)\n{\n If x { Set y = 1 }\n}\n}\n";
+        workspace.open(uri.clone(), text.to_string());
+        let options = bindings::FormattingOptions {
+            tab_size: 256,
+            insert_spaces: true,
+        };
+        let edits = workspace.format(uri, options).unwrap();
+        assert_eq!(edits[0].new_text, format!("\n {}", " ".repeat(255)));
     }
 
     #[test]

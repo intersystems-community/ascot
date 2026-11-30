@@ -263,7 +263,7 @@ impl Server {
         Parameters(InsertRequest { workspace, files }): Parameters<InsertRequest>,
     ) -> Result<Json<InsertResult>, String> {
         let workspace = self.get_workspace(&workspace).await?;
-        let mut affected = std::collections::HashSet::new();
+        let mut affected = std::collections::BTreeSet::new();
         for FileToInsert { uri, src } in files {
             affected.extend(match src {
                 Some(src) => workspace.open(uri, src),
