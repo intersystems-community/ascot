@@ -666,7 +666,7 @@ impl WorkspaceStruct {
         let mut entry = cell.borrow_mut();
         let doc = &mut *entry;
         let text = doc.text.as_str();
-        let fresh = doc.details.is_none();
+        let mut includes = None;
         let kind =
             DocKind::from_uri(uri).expect("a uri in doc_cache always has a recognized extension");
         let syntax_error = |err| vec![tygr_error_to_diagnostics(err, text, kind.syntax_scope())];
@@ -676,9 +676,11 @@ impl WorkspaceStruct {
                 DocKind::Cls => ClassDetails::try_from(text)
                     .map(|details| DocDetails::Cls(Arc::new(details), None))
                     .map_err(syntax_error),
-                DocKind::Rtn => self
-                    .expand_rtn(uri, text)
-                    .map(|rtn| DocDetails::Rtn(Arc::new(rtn), None)),
+                DocKind::Rtn => {
+                    let (rtn, names) = self.expand_rtn(uri, text);
+                    includes = Some(names);
+                    rtn.map(|rtn| DocDetails::Rtn(Arc::new(rtn), None))
+                }
                 DocKind::Inc => cos::RoutineWithMacro::parse(text)
                     .map(|parsed| DocDetails::Inc(Arc::new(parsed)))
                     .map_err(syntax_error),
@@ -688,8 +690,8 @@ impl WorkspaceStruct {
         // `ensure_checked` records the full dependency set; the `#include`s just resolved must
         // invalidate this expansion either way.
         drop(entry); // `record_deps` reads this cell
-        if fresh && let Ok(DocDetails::Rtn(rtn, _)) = &details {
-            self.record_deps(uri, include_names(&rtn.map));
+        if let Some(names) = includes {
+            self.record_deps(uri, include_names(&names));
         }
         details
     }
@@ -850,7 +852,7 @@ impl WorkspaceStruct {
                     .filter_map(|(range, filter)| Some((rtn.map.map_lsp_range(range)?.0, filter)))
                     .collect();
                 let mut deps = env.touched_names();
-                deps.extend(include_names(&rtn.map));
+                deps.extend(include_names(&rtn.map.include_names));
                 self.record_deps(uri, deps);
                 CachedCheck {
                     diagnostics,
@@ -902,7 +904,7 @@ impl std::ops::Deref for Workspace {
 // resolved, so this suits an `.int`, whose macros are already expanded.
 pub(crate) fn routine_info(text: &str, uri: Option<String>) -> bindings::RoutineInfo {
     let workspace = WorkspaceStruct::default();
-    let expanded = workspace.expand_rtn(uri.as_deref().unwrap_or_default(), text);
+    let (expanded, _) = workspace.expand_rtn(uri.as_deref().unwrap_or_default(), text);
     let labels = expanded.ok().map(|rtn| {
         let mut labels: Vec<_> = check::labels_of(&rtn, uri.as_deref(), false)
             .iter()
@@ -921,7 +923,7 @@ fn drop_derived(cell: &RefCell<DocCache>, expansion: bool) {
     let mut cache = cell.borrow_mut();
     let details = &mut cache.details;
     match details {
-        Some(Ok(DocDetails::Rtn(..))) if expansion => *details = None,
+        Some(Ok(DocDetails::Rtn(..)) | Err(_)) if expansion => *details = None,
         Some(Ok(DocDetails::Rtn(_, check) | DocDetails::Cls(_, check))) => *check = None,
         _ => {}
     }
@@ -1472,8 +1474,8 @@ impl Workspace {
     }
 }
 
-fn include_names(map: &SourceMap) -> HashSet<Name> {
-    map.include_names
+fn include_names(names: &HashSet<String>) -> HashSet<Name> {
+    names
         .iter()
         .map(|name| (DocKind::Inc, name.clone()))
         .collect()
@@ -1651,6 +1653,7 @@ mod tests {
     fn opening_a_missing_include_later_invalidates_its_includers() {
         let workspace = Workspace::new();
         let mac_uri = "Main.mac".to_string();
+        let block_uri = "Block.mac".to_string();
         let cls_uri = "User.cls".to_string();
         let inc_uri = "Shared.inc".to_string();
         workspace.open(
@@ -1658,10 +1661,15 @@ mod tests {
             "ROUTINE Main\n\n#include Shared\n\tQuit\n".to_string(),
         );
         workspace.open(
-            cls_uri.clone(),
-            "Include Shared\nClass Test.User {\nClassMethod Foo() {\n}\n}\n".to_string(),
+            block_uri.clone(),
+            "ROUTINE Block\n\n#include Shared\n\t$$$TRY } catch { }\n\tQuit\n".to_string(),
         );
-        for uri in [&mac_uri, &cls_uri] {
+        workspace.open(
+            cls_uri.clone(),
+            "Include Shared\nClass Test.User {\nClassMethod Foo() {\n#include B\n}\n}\n"
+                .to_string(),
+        );
+        for uri in [&mac_uri, &block_uri, &cls_uri] {
             let diagnostics = workspace.diagnostics(uri.clone());
             assert!(
                 diagnostics
@@ -1674,13 +1682,16 @@ mod tests {
         let affected: HashSet<String> = workspace
             .open(
                 inc_uri.clone(),
-                "ROUTINE Shared [Type=INC]\n#define GREETING \"hi\"\n".to_string(),
+                "ROUTINE Shared [Type=INC]\n#define TRY try {\n".to_string(),
             )
             .into_iter()
             .collect();
         assert!(affected.contains(&mac_uri), "{affected:?}");
+        assert!(affected.contains(&block_uri), "{affected:?}");
         assert!(affected.contains(&cls_uri), "{affected:?}");
-        for uri in [&mac_uri, &cls_uri] {
+        let affected = workspace.open("B.inc".to_string(), "ROUTINE B [Type=INC]\n".to_string());
+        assert!(affected.contains(&cls_uri), "{affected:?}");
+        for uri in [&mac_uri, &block_uri, &cls_uri] {
             assert_clean(&workspace, uri);
         }
     }

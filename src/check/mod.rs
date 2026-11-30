@@ -324,6 +324,7 @@ impl MethodDetails {
             }
         };
         *cls.body_macros.borrow_mut() = body_macros;
+        env.base.touch_includes(source_map.include_names.clone());
         let expanded_olc = OLC::new(&expanded);
         let method_env =
             DocumentEnv::new(env.base, &expanded_olc, METHOD_LOCAL).with_source_map(&source_map);
