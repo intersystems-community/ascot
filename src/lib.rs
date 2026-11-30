@@ -2549,6 +2549,77 @@ mod tests {
         assert_eq!(span(link.target_range), ((4, 0), (6, 1)));
     }
 
+    // `Second`'s labels, each named once by a `Goto`, a `Do` and a `$ZTRAP`.
+    const LABELS: &str = "Class Test.Labels {\nClassMethod First() {\n quit\n}\nClassMethod Second(x) {\n goto:x Done\n do Sub\n set $ZTRAP = \"Trap\"\n quit\nSub\n quit\nTrap\n quit\nDone\n quit\n}\n}\n";
+
+    #[test]
+    fn definition_resolves_a_label_of_a_class_method() {
+        let workspace = Workspace::new();
+        let uri = "Labels.cls".to_string();
+        workspace.open(uri.clone(), LABELS.to_string());
+        for (at, label) in [
+            ((5, 9), ((13, 0), (13, 4))),
+            ((6, 5), ((9, 0), (9, 3))),
+            ((7, 15), ((11, 0), (11, 4))),
+        ] {
+            let link = workspace
+                .definition(uri.clone(), at.into())
+                .expect("expected a definition at that position");
+            assert_eq!(span(link.target_selection_range), label, "{at:?}");
+            assert_eq!(span(link.target_range), label, "{at:?}");
+            // A label is no member: nothing to show for it.
+            assert_eq!(workspace.hover(uri.clone(), at.into()), None, "{at:?}");
+        }
+        let symbols = workspace.document_symbol(uri).unwrap();
+        let names: Vec<&str> = symbols.members.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["First", "Second"]);
+    }
+
+    #[test]
+    fn references_find_a_label_of_a_class_method_from_either_end() {
+        let workspace = Workspace::new();
+        let uri = "Labels.cls".to_string();
+        workspace.open(uri.clone(), LABELS.to_string());
+        let lines = |at: (usize, usize)| {
+            let mut lines: Vec<u32> = (workspace.references(uri.clone(), at.into(), true).iter())
+                .map(|l| l.range.start.line)
+                .collect();
+            lines.sort();
+            lines
+        };
+        assert_eq!(lines((5, 9)), [5, 13]);
+        assert_eq!(lines((13, 1)), [5, 13]);
+        // A label of the same name at the same place in another method is another label.
+        let twins = "Twins.cls".to_string();
+        workspace.open(
+            twins.clone(),
+            "Class Test.Twins {\nClassMethod A() {\n goto Done\nDone\n quit\n}\nClassMethod B() {\n goto Done\nDone\n quit\n}\n}\n"
+                .to_string(),
+        );
+        let found = workspace.references(twins, (2, 7).into(), true);
+        let mut lines: Vec<u32> = found.iter().map(|l| l.range.start.line).collect();
+        lines.sort();
+        assert_eq!(lines, [2, 3]);
+    }
+
+    #[test]
+    fn a_member_named_in_another_methods_report_keeps_its_place() {
+        let workspace = Workspace::new();
+        let uri = "Rel.cls".to_string();
+        workspace.open(
+            uri.clone(),
+            "Class Test.Rel {\nClassMethod A(x) {\n quit x\n}\nClassMethod B() {\n do ..A()     // as long as A's own line\n}\n}\n"
+                .to_string(),
+        );
+        let diagnostics = workspace.diagnostics(uri);
+        let short = diagnostics.iter().find(|d| d.code == "A6705");
+        let short = short.unwrap_or_else(|| panic!("{diagnostics:?}"));
+        assert_eq!(
+            span(short.related_information[0].location.range),
+            ((1, 14), (1, 15))
+        );
+    }
+
     #[test]
     fn cross_routine_label_call_resolves_via_iris_when_not_in_the_workspace() {
         struct ExternalRoutineIris;

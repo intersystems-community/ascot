@@ -213,8 +213,13 @@ impl Shifter<'_> {
     }
 }
 
-// Ranges relocated as `relocate_diagnostics` does; one the map doesn't know, another member's
-// declaration sharing this document's uri, is left as is.
+// The uri a method's own text is checked under, no document's: a place in it (a label, a local's
+// declaration) is counted from the method's first line, a member's from the document's, and under
+// the document's uri the two could not be told apart.
+const BODY: &str = "";
+
+// Ranges relocated as `relocate_diagnostics` does: one under `BODY` moves into the document and
+// takes its uri; a member's declaration, under the document's uri already, is left as is.
 fn relocate_local(
     range: &mut bindings::Range,
     related_information: &mut Vec<DiagnosticRelatedInformation>,
@@ -238,7 +243,8 @@ fn relocate_local(
     let (fidelity, info) = expand(range).unzip();
     let mut relocated: Vec<_> = info.flatten().into_iter().collect();
     for mut info in std::mem::take(related_information) {
-        let hop = if info.location.uri == uri {
+        let hop = if info.location.uri == BODY {
+            info.location.uri = uri.to_string();
             expand(&mut info.location.range).and_then(|(_, hop)| hop)
         } else {
             None
@@ -323,7 +329,7 @@ impl MethodDetails {
         *cls.body_macros.borrow_mut() = body_macros;
         let expanded_olc = OLC::new(&expanded);
         let method_env =
-            DocumentEnv::new(env.base, &expanded_olc, env.uri()).with_source_map(&source_map);
+            DocumentEnv::new(env.base, &expanded_olc, BODY).with_source_map(&source_map);
         let header_len = self.header_text.len();
         let shifter = Shifter {
             body_olc: OLC::new(&format!("{}{}", self.header_text, self.body.it)),
@@ -472,11 +478,18 @@ impl MethodDetails {
             }
             env.base.add_soft_diagnostic(diagnostic);
         }
-        for (source, target) in relocate_method_ranged(
+        for (source, mut target) in relocate_method_ranged(
             env.base.references_since(references_mark),
             &source_map,
             &shifter,
         ) {
+            // A label of the body.
+            if target.uri == BODY {
+                let Some(range) = source_map.map_in_source(target.range) else {
+                    continue;
+                };
+                target = Location::new(env.uri().to_string(), shifter.range(range));
+            }
             env.base.reference(source, target);
         }
         env.inlay_hints.borrow_mut().extend(relocate_method_hints(
