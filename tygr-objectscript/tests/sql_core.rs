@@ -2,7 +2,7 @@
 //! of the node it replaces, and a leaf keeps its own.
 
 use either::Either;
-use tygr::{Parse, Ranged};
+use tygr::{Parse, Print, Ranged};
 use tygr_objectscript::sql::desugar::Desugar;
 use tygr_objectscript::sql::*;
 
@@ -121,6 +121,14 @@ fn leaves_keep_their_source() {
 
     let text = "SELECT TOP 2 a FROM t";
     assert_eq!(&text[limit(text).1.keyword.range()], "TOP");
+}
+
+/// A word printed to one text parts no words of another: the blanks before SELECT stay three.
+#[test]
+fn a_word_of_another_text_parts_none() {
+    assert_eq!(Ident::simple("abc").print(), "abc");
+    let text = "   SELECT a FROM t";
+    assert_eq!(SQL::parse(text).unwrap().print(), text);
 }
 
 // On a wide stack: a parenthesis recurses a frame per level, past a test thread's 2 MiB.

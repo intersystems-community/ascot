@@ -5,10 +5,11 @@
 //!
 //! Its rules of placement: a rule describes its own text, the blank before or after it belonging to
 //! the sequence that places it, and a keyword run is one `Kw!`; one wrapper per bracket kind,
-//! `Parenthesized<T>` for every pair of parentheses; tygr's combinators before a hand-rolled shape,
-//! an alias only where it shortens; and two rules reading the same text are one.
+//! `Parenthesized<T>` for every pair of parentheses but a window's; tygr's combinators before a
+//! hand-rolled shape, an alias only where it shortens; and two rules reading the same text are one.
 
 use either::Either;
+use std::cell::Cell;
 use tygr::bnf::{Expr, Rules};
 use tygr::*;
 /// A keyword, `Kw!("READ ONLY", "READONLY")`, in its canonical spelling or others. Each word ends itself, none the
@@ -60,38 +61,32 @@ impl<T: Parse> Parse for Phrase<T> {
     }
 }
 
-impl<T: Print> Print for Phrase<T> {
+impl<T: Grammar> Print for Phrase<T> {
     fn print_to(&self, buf: &mut String) {
-        let start = buf.len();
-        self.0.print_to(buf);
-        apart(buf, start)
+        apart(&self.0, buf)
     }
 }
 
-/// One blank before the keyword, name or number printed from `start`, where it would run into the word before
-/// it: a rewrite can leave two words side by side where the source had a bracket or a word between them
-/// (`TOP(5)a` orders `TOP ALL a`, `THEN{fn NOW}` is `THEN NOW()`, `%ROWLIMIT(5)%NOLOCK` is `%ROWLIMIT 5 %NOLOCK`
-/// and `"a"AS"b"` is `"a" "b"`).
-fn apart(buf: &mut String, start: usize) {
-    let (before, word) = buf.split_at(start);
-    let part = |ch: char| ch.is_alphanumeric() || "_$#@".contains(ch);
-    let number = |text: &str| text.starts_with(|ch: char| ch.is_ascii_digit());
-    // The last word before: `#` is a part of a name and an operator elsewhere (`5#3`), `$` or `_` alone no word.
-    let mut last = &before[before.trim_end_matches(part).len()..];
-    while let Some((head, rest)) = last.split_once('#')
-        && (head.is_empty() || number(head))
-    {
-        last = rest;
-    }
-    let runs_on = match word.chars().next() {
-        Some('"') => before.ends_with('"'),
-        Some('%') => number(last),
-        Some(ch) => part(ch) && last.contains(char::is_alphanumeric),
-        None => false,
-    };
+thread_local! {
+    /// The word printed last: where it stands in its text, and how far its rule reads a text that starts with it.
+    static WORD: Cell<(usize, usize, fn(&str) -> Option<usize>)> = const { Cell::new((0, 0, |_| None)) };
+}
+
+/// Prints a keyword, name or number, after one blank where the word printed last stands right before it and,
+/// read again, would not end there: a rewrite can leave two words side by side where the source had a bracket
+/// or a word between them (`THEN{fn NOW}` is `THEN NOW()`, `SIZE(5.)AND` is `SIZE 5. AND`, `%ROWLIMIT(5)%NOLOCK`
+/// is `%ROWLIMIT 5 %NOLOCK` and `"a"AS"b"` is `"a" "b"`).
+fn apart<T: Grammar>(word: &T, buf: &mut String) {
+    let ((from, end, read), start) = (WORD.get(), buf.len());
+    word.print_to(buf);
+    let ends = |text: &str| read(text) == Some(end - from);
+    // This text must hold the word printed last at its place: that word may have gone to another text.
+    let runs_on = end == start && buf.get(from..end).is_some_and(ends) && !ends(&buf[from..]);
     if runs_on {
         buf.insert(start, ' ')
     }
+    let read = |text: &str| T::parse_prefix(text).ok().map(|(_, end)| end);
+    WORD.set((start + usize::from(runs_on), buf.len(), read));
 }
 
 /// A token in its canonical spelling or others of any shape, `Spellings!(Kw!("OR"), StringEq!("!"))`; the core
@@ -160,9 +155,10 @@ pub enum SpaceUnit {
 }
 
 /// Blanks and comments, possibly none, one `Space` to a gap: the sequence that places two neighbours holds the
-/// blank between them. Two words stay apart by themselves: a keyword and a number end where no word goes on
-/// (`WordEnd`, `NumberEnd`) and a name takes every letter. A rewrite places one blank, the default, at each gap
-/// it builds, and `none` inside a parenthesis, before a comma and before a call's parenthesis.
+/// blank between them. Only a `Parenthesized` whose content can be empty has two, and `( )` its blank in the
+/// first. Two words stay apart by themselves: a keyword and a number end where no word goes on (`WordEnd`,
+/// `NumberEnd`) and a name takes every letter. A rewrite places one blank, the default, at each gap it builds,
+/// and `none` inside a parenthesis, before a comma and before a call's parenthesis.
 #[derive(Grammar, Clone)]
 #[tygr(hidden)]
 pub struct Space(Vec<SpaceUnit>);
@@ -179,21 +175,10 @@ impl Default for Space {
     }
 }
 
-#[derive(Parse, Clone)]
+#[derive(Grammar, Clone)]
 pub enum Ident {
     Simple(Identifier),
     Delimited(DelimitedIdentifier),
-}
-
-impl Print for Ident {
-    fn print_to(&self, buf: &mut String) {
-        let start = buf.len();
-        match self {
-            Ident::Simple(name) => name.print_to(buf),
-            Ident::Delimited(name) => name.print_to(buf),
-        }
-        apart(buf, start)
-    }
 }
 
 impl Ident {
@@ -561,7 +546,7 @@ pub struct WordEnd(IdentifierPart);
 pub struct NumberEnd(Either<IdentifierStart, StringEq!("_")>);
 
 #[derive(Grammar, Clone)]
-pub struct Identifier(Raw<(IdentifierStart, Vec<IdentifierPart>)>);
+pub struct Identifier(#[tygr(print_to = apart)] Raw<(IdentifierStart, Vec<IdentifierPart>)>);
 
 #[derive(Grammar, Clone)]
 pub enum DelimitedIdentifierPart {
@@ -571,6 +556,7 @@ pub enum DelimitedIdentifierPart {
 
 #[derive(Grammar, Clone)]
 pub struct DelimitedIdentifier(
+    #[tygr(print_to = apart)]
     Raw<(
         StringEq!("\""),
         Vec1<DelimitedIdentifierPart>,
@@ -623,21 +609,10 @@ pub struct Exponent {
     digits: StringOf1<IsDigit>,
 }
 
-#[derive(Parse, Clone)]
-pub struct Number {
-    base: NumberBase,
-    exponent: Option<Exponent>,
-    end: NotFollowedBy<NumberEnd>,
-}
-
-impl Print for Number {
-    fn print_to(&self, buf: &mut String) {
-        let start = buf.len();
-        self.base.print_to(buf);
-        self.exponent.print_to(buf);
-        apart(buf, start)
-    }
-}
+#[derive(Grammar, Clone)]
+pub struct Number(
+    #[tygr(print_to = apart)] (NumberBase, Option<Exponent>, NotFollowedBy<NumberEnd>),
+);
 
 #[derive(Grammar, Clone)]
 pub enum NumberBase {
@@ -703,7 +678,9 @@ pub enum Host {
 }
 
 #[derive(Grammar, Clone)]
-pub struct HostIdentifier(Raw<(HostIdentifierStart, Vec<HostIdentifierPart>)>);
+pub struct HostIdentifier(
+    #[tygr(print_to = apart)] Raw<(HostIdentifierStart, Vec<HostIdentifierPart>)>,
+);
 
 /// A letter or `%`: 2026.2 refuses `:_x` and `:1x`.
 #[derive(Grammar, Clone)]
@@ -2007,7 +1984,12 @@ impl Desugar for QuerySpecification {
                 let order = select(TopOrLimitCore::Top {
                     top: top.desugar(),
                     count: TopCountCore::All(Default::default(), Default::default()),
-                    space: space.desugar(),
+                    // One blank where a count had none after it: its ALL would read on into `TOP(5)$LENGTH(a)`.
+                    space: if fetch.is_some() && space.0.is_empty() {
+                        Default::default()
+                    } else {
+                        space
+                    },
                     clauses: clauses.desugar(),
                     order: TopOrderCore::By(Default::default(), order.desugar()),
                 });
