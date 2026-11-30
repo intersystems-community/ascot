@@ -1866,6 +1866,7 @@ impl CheckCommandInner for cos::Command {
                                                 expr.to_ty(env, flow)?;
                                             }
                                             cos::MthArg::ByRef { target, .. } => {
+                                                check_dottable(env, target, flow.range());
                                                 if let Some(variable) = target.as_variable()
                                                     && let Left(local) =
                                                         variable.as_local(env, flow)?

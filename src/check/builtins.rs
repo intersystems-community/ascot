@@ -810,6 +810,7 @@ impl CheckExprInner for cos::FunctionCall {
                         }
                         // The code may assign it: whatever was known of it is gone.
                         cos::MthArg::ByRef { target, .. } => {
+                            check_dottable(env, target, env.range(param));
                             if let Some(variable) = target.as_variable()
                                 && let Left(local) = variable.as_local(env, flow)?
                             {
