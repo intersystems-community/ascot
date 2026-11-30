@@ -403,6 +403,8 @@ mod tests {
             err.contains("unknown variant `Long`, expected `long` or `short`"),
             "{err}"
         );
+        let err = parse(r#"{"indent": {"unit": ""}}"#).unwrap_err();
+        assert_eq!(err, "`indent.unit` must be spaces or a tab");
         assert!(parse("{}").is_ok());
     }
 
@@ -414,12 +416,18 @@ mod tests {
             assert!(parse(&json).is_ok(), "{json}");
         }
         // Whatever else the style holds: `rule` may be a key of the format it was written in.
-        for version in [r#""2.0""#, r#""""#, "1"] {
+        for version in [r#""2.0""#, r#""10.0""#, r#""""#, "1"] {
             let err = parse(&format!(r#"{{"version": {version}, "rule": true}}"#)).unwrap_err();
             assert_eq!(
                 err,
                 format!(r#"this style is format {version}; this ascot reads "{STYLE_VERSION}""#)
             );
         }
+    }
+
+    #[test]
+    fn the_preset_is_written_for_this_version() {
+        let preset = parse(crate::reference::STYLE_PRESET).unwrap();
+        assert_eq!(preset.version.as_deref(), Some(STYLE_VERSION));
     }
 }

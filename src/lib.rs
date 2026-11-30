@@ -3014,8 +3014,6 @@ mod tests {
             uri.clone(),
             "ROUTINE Style\nf(x)\n s y=x\n Quit y\n".to_string(),
         );
-        let findings = ["2:1 Command keyword `s` should be written `Set`"];
-        assert_eq!(style_messages(&workspace, &uri), findings);
         let mut style = style::parse(r#"{"command": {"form": "short"}}"#).unwrap();
         style.version = Some("2.0".to_string());
         assert_eq!(
@@ -3030,7 +3028,11 @@ mod tests {
             workspace.set_style(Some(style)).unwrap_err(),
             "`indent.unit` must be spaces or a tab"
         );
-        assert_eq!(style_messages(&workspace, &uri), findings);
+        // Checked only now: a check made before the refusals would be answered from the cache.
+        assert_eq!(
+            style_messages(&workspace, &uri),
+            ["2:1 Command keyword `s` should be written `Set`"]
+        );
     }
 
     #[test]
