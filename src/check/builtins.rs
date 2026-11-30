@@ -1850,7 +1850,7 @@ fn check_data<'a>(
         Right(_) => return check_data_opaque(env, flow, target),
     };
     let new_ty = flow.handle_get(variable.clone())?.to_maybe_ty(env);
-    if new_ty.maybe_undefined() {
+    if new_ty.maybe_defined().is_none() {
         let (name, subs) = (variable.name.clone(), vec![Ty::Any]);
         flow.handle_get(Local { name, subs })?;
     }
