@@ -784,7 +784,8 @@ impl<'a> Flow<'a> {
             .clone();
         let checked = match (&established.it, it) {
             (Some(wanted), Some(actual)) => {
-                self.shared.env.check_value(&actual, wanted, range, None)
+                self.shared.env.check_value(&actual, wanted, range, None);
+                Ok(())
             }
             (Some(wanted), None) => Err(QuasiTypeError::return_nothing_for_x(
                 wanted.clone(),
@@ -1061,7 +1062,7 @@ impl<'a> Flow<'a> {
                 .declared
                 .as_ref()
                 .map_or(&Ty::Any, |declared| &declared.it);
-            env.check_value(&ty, declared, range, Some(name.clone()))?;
+            env.check_value(&ty, declared, range, Some(name.clone()));
             if let PowerTy::Plain(MaybeTy::Plain(value) | MaybeTy::Maybe(value)) = &mut ty
                 && (*value == Ty::Any || !env.can_assign_to(value, declared))
             {

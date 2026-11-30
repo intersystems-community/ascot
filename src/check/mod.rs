@@ -2717,10 +2717,11 @@ fn check_set_target<'a>(
     flow: &mut Flow<'a>,
 ) -> Result<(), QuasiTypeError> {
     match check_target(target, env, flow)? {
-        Some(Left(local)) => flow.handle_set(local, source, range),
+        Some(Left(local)) => flow.handle_set(local, source, range)?,
         Some(Right((name, declared))) => env.check_value(&source, &declared, range, Some(name)),
-        None => Ok(()),
+        None => {}
     }
+    Ok(())
 }
 
 // What a `Set` target names: a tracked local, or a property with its declared type.
@@ -3735,7 +3736,7 @@ fn check_param_arg<'a>(
                 return Ok(());
             }
             flow.with_range(env.range(arg), |flow| flow.value(&source, || expr.print()))?;
-            env.check_value(&source, &target, env.range(arg), Some(par.name))?;
+            env.check_value(&source, &target, env.range(arg), Some(par.name));
         }
         Some(cos::MthArg::ByRef { target, .. }) => {
             check_dottable(env, target, env.range(arg));
@@ -4032,9 +4033,6 @@ impl CheckExprInner for AtomicExpr {
             // is then accessed on it; only an IRIS connection can say so for sure.
             AtomicExpr::Class { cls, oref, .. } => {
                 let name = env.qualify_class_name(&cls.deref().print());
-                if !env.class_exists(&name) {
-                    return Err(TypeErrorKind::CannotFindClass { cls: name }.into());
-                }
                 let cls = ClassTy::from(name);
                 // `##class(C)oref.M()` runs `C`'s `M` on `oref`: an instance of `C` for the call.
                 let obj = match oref {
@@ -4044,6 +4042,11 @@ impl CheckExprInner for AtomicExpr {
                         ClsOrIns::Ins(cls)
                     }
                 };
+                if !env.class_exists(obj.name()) {
+                    let cls = obj.name().to_string();
+                    flow.add_soft_diagnostic(TypeErrorKind::CannotFindClass { cls }.into());
+                    return Ok(Ty::Any.into());
+                }
                 Ok(PowerTy::plain(Ty::OREF(obj)))
             }
             AtomicExpr::Member { member, args } => {
@@ -5051,7 +5054,7 @@ fn declares_param<'c>(
 ) -> (bool, Vec<&'c str>) {
     let was_suppressed = env.base.suppress_soft_diagnostics();
     let (mut found, mut absent) = (false, vec![]);
-    for cls in candidates {
+    for cls in candidates.iter().filter(|cls| env.base.class_exists(cls)) {
         let ty = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.clone())));
         match env.base.lookup_mem::<Parameters>(&ty, name, range) {
             Ok(Some(_)) => found = true,
