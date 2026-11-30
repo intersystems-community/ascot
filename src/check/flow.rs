@@ -56,7 +56,7 @@ struct Shared<'a> {
     // Whether a name this flow has not seen may already hold a value: a free label's publics, or
     // a nested label's privates, set by the block before the label was reached. False for a
     // procedure's own body, which starts with its parameters and public list alone, and for a
-    // trap handler, which starts from the body's state.
+    // trap handler that is its procedure block's only label, which starts from the body's state.
     may_exist: bool,
     // `None` is for subroutines and procedures only. It means that the output expectation
     // is unclear until the first return/quit command. Shared (the `Rc`) with the labels that
@@ -370,7 +370,7 @@ impl<'a> Flow<'a> {
         output_keyword: bool,
     ) -> Result<Effects, TypeError> {
         let procedure_block = env.in_procedure_block();
-        let may_exist = public_list.is_none() && join.is_none();
+        let may_exist = public_list.is_none() && (join.is_none() || !env.only_label());
         let mut bindings = HashMap::new();
         let mut reading_list = HashMap::new();
         let mut ref_params = Vec::new();
@@ -892,12 +892,12 @@ impl<'a> Flow<'a> {
 
     // The binding of a name this flow has not seen: private in a procedure block, public outside
     // one; holding a value it may already have (see `Shared::may_exist`), unless a bare `New` has
-    // made this frame the home of every name from here on.
+    // made this frame the home of every public name from here on.
     fn undeclared(&self) -> Binding {
         let private = self.shared.env.in_procedure_block();
         Binding::undeclared(
             private,
-            self.shared.may_exist && !self.new_all,
+            self.shared.may_exist && (private || !self.new_all),
             private || self.new_all,
         )
     }

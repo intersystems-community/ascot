@@ -2259,6 +2259,10 @@ impl<'a> CodeEnv<'a> {
         self.procedure_block
     }
 
+    pub(crate) fn only_label(&self) -> bool {
+        self.procedure_block && self.labels.values().filter(|label| label.nested).count() == 1
+    }
+
     // The env of a routine procedure's body, or of a label's, before its own labels are known.
     pub(crate) fn with_procedure_block(&self, procedure_block: bool) -> CodeEnv<'a> {
         CodeEnv {

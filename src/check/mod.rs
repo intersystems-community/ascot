@@ -1169,11 +1169,11 @@ fn check_do_case<'a>(
     case: &cos::DoCase,
 ) -> Result<(), QuasiTypeError> {
     report_style(env, [case.kw.spelled()], &[]);
-    let _ = case.target.wrapped.to_power_ty(env, flow)?;
+    let _ = case.target.wrapped.to_ty(env, flow)?;
     for arm in &case.arms {
         let arm = arm.prefixed.wrapped.deref();
         if let Some(value) = &arm.case {
-            let _ = value.to_power_ty(env, flow)?;
+            let _ = value.to_ty(env, flow)?;
         }
         arm.entry_ref.check(env, flow)?;
     }
@@ -1210,10 +1210,10 @@ fn check_goto_case<'a>(
     for (i, arg) in cases.items(env).enumerate() {
         match arg.deref() {
             Some(cos::FunArg::Normal { expr: selector, .. }) if i == 0 => {
-                let _ = selector.to_power_ty(env, flow)?;
+                let _ = arg.as_ref().map(|_| selector).to_ty(env, flow)?;
             }
             Some(cos::FunArg::ColonNormal(cos::ExpColExp { e1, e2, .. })) if i > 0 => {
-                let _ = e1.to_power_ty(env, flow)?;
+                let _ = e1.to_ty(env, flow)?;
                 goto(flow, e2)?;
             }
             Some(cos::FunArg::ColonDefault(default)) if i > 0 => goto(flow, default)?,
@@ -3877,8 +3877,8 @@ fn check_macro_arg_as_expr<'a>(
             reason: "expected an expression".into(),
         })
     })?;
-    let expr = expr.into_inner().into_inner();
-    expr.to_ty(&env.shifted(arg.start), flow).map(drop)
+    let expr = expr.into_inner();
+    Ok(expr.to_ty(&env.shifted(arg.start), flow).map(drop)?)
 }
 
 impl CheckExprInner for Variable {
@@ -4049,14 +4049,15 @@ fn check_label_call<'a>(
     let offset = offset.map(|offset| offset.to_ty(env, flow)).transpose()?;
     let routine = routine
         .map(|routine| plain_name(env, flow, &routine.name))
-        .transpose()?
-        .flatten();
+        .transpose()?;
+    // `label^@routine`: IRIS looks `label` up in the routine named when the line runs.
+    let label = label.filter(|_| routine != Some(None));
     call_label(
         env,
         flow,
         label,
         offset.is_some(),
-        routine,
+        routine.flatten(),
         args,
         range,
         extrinsic,
