@@ -150,7 +150,7 @@ pub fn parse(json: &str) -> Result<Style, String> {
 
 pub fn from_value(input: Value) -> Result<Style, String> {
     // Before the keys are read: a style of another format may hold some this ascot doesn't know.
-    check_version(input.get("version").unwrap_or(&Value::Null))?;
+    check_version(&input["version"])?;
     let style: Style = serde_json::from_value(input.clone()).map_err(|err| err.to_string())?;
     // The generated types ignore keys they don't know; a misspelled one must not silently do
     // nothing, so compare against what was actually understood.
