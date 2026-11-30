@@ -1715,7 +1715,16 @@ impl<'a> WorkspaceEnv<'a> {
 
     fn is_subclass(&self, source: &ClassTy, target: &ClassTy) -> bool {
         let merged = self.merge_class(Cow::Borrowed(source), Cow::Borrowed(target));
-        merged.name == target.name && self.generics_fit(source, target)
+        (merged.name == target.name || self.may_extend(&source.name, &target.name))
+            && self.generics_fit(source, target)
+    }
+
+    // An unseen class that `ancestor` extends is not below it: IRIS refuses a loop (ERROR #5316).
+    fn may_extend(&self, cls: &str, ancestor: &str) -> bool {
+        let above: HashSet<String> = self.ancestry(ancestor).map(|(cls, _)| cls).collect();
+        self.ancestry(cls).any(|(cls, resolved)| {
+            matches!(resolved, None | Some(Class::Unknown(_))) && !above.contains(&cls)
+        })
     }
 
     // A generic class's own value binds no instance: %ListOfObjects has "%RegisteredObject".
@@ -1735,13 +1744,13 @@ impl<'a> WorkspaceEnv<'a> {
 
     // Whether `has` names `declares`'s class or a subclass of it, type parameters aside: the test
     // IRIS applies to an override's formal argument and return class (ERROR #5478). `None` when
-    // either is no class.
+    // either is no class, or the answer lies past a class nobody can see.
     pub(crate) fn is_class_or_subclass(&self, has: &Ty, declares: &Ty) -> Option<bool> {
         match (has, declares) {
-            (Ty::OREF(ClsOrIns::Ins(has)), Ty::OREF(ClsOrIns::Ins(declares))) => Some(
-                self.ancestry(&has.name)
-                    .any(|(cls, _)| cls == declares.name),
-            ),
+            (Ty::OREF(ClsOrIns::Ins(has)), Ty::OREF(ClsOrIns::Ins(declares))) => {
+                let found = (self.ancestry(&has.name)).any(|(cls, _)| cls == declares.name);
+                (found || !self.may_extend(&has.name, &declares.name)).then_some(found)
+            }
             _ => None,
         }
     }
