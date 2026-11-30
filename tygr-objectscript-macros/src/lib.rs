@@ -15,7 +15,7 @@ use syn::{
 };
 
 /// `Kw!("READ ONLY", "READONLY")`: a keyword, each word ending itself, none the start of a longer
-/// word, in its canonical spelling or others, a phrase one `Phrase` and the spellings one `Spellings`.
+/// word, in its canonical spelling or others, a spelling one `Phrase` and the spellings one `Spellings`.
 #[proc_macro]
 #[allow(non_snake_case)]
 pub fn Kw(input: TokenStream) -> TokenStream {
@@ -36,7 +36,7 @@ pub fn Kw(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// `(StringEqCI!("READ"), NotFollowedBy<WordEnd>)`, a phrase's words a `Space` apart in a `Phrase`.
+/// `Phrase<(StringEqCI!("READ"), NotFollowedBy<WordEnd>)>`, a phrase's words a `Space` apart.
 fn keyword(spelling: &LitStr) -> TokenStream2 {
     let words: Vec<TokenStream2> = (spelling.value().split(' '))
         .map(|word| {
@@ -45,7 +45,7 @@ fn keyword(spelling: &LitStr) -> TokenStream2 {
         })
         .collect();
     match words.as_slice() {
-        [word] => word.clone(),
+        [word] => quote!(Phrase<#word>),
         _ => {
             let parts = words.iter().enumerate().map(|(i, word)| match i {
                 0 => word.clone(),
@@ -263,23 +263,7 @@ fn desugar(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
         Data::Union(_) => return Err(Error::new_spanned(name, "a struct or an enum")),
     };
-    // What the type asks of a parameter beyond `Grammar`, which a core is by `Sugar`, a conversion may
-    // ask of the parameter's core: a blank's default.
-    let mut generics = bounded(&input.generics, quote!(crate::sql::desugar::Desugar));
-    let carried: Vec<TokenStream2> = (input.generics.type_params())
-        .filter_map(|param| {
-            let bounds: Vec<_> = (param.bounds.iter())
-                .filter(|bound| !quote!(#bound).to_string().ends_with("Grammar"))
-                .collect();
-            let ident = &param.ident;
-            (!bounds.is_empty())
-                .then(|| quote!(<#ident as crate::sql::desugar::Sugar>::Core: #(#bounds)+*))
-        })
-        .collect();
-    let where_clause = generics.make_where_clause();
-    for predicate in carried {
-        where_clause.predicates.push(parse_quote!(#predicate));
-    }
+    let generics = bounded(&input.generics, quote!(crate::sql::desugar::Desugar));
     let (impl_generics, _, where_clause) = generics.split_for_impl();
     let (_, ty_generics, _) = input.generics.split_for_impl();
     Ok(quote! {

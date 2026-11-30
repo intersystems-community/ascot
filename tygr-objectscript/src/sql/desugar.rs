@@ -301,7 +301,7 @@ impl<G: Desugar> Desugar for NotFollowedBy<G> {
 }
 
 pub(super) fn commas<T>(items: Vec<T>) -> VecSep<T, ArgSep> {
-    let sep = (Space::none(), Default::default(), Space::none());
+    let sep = (Space::none(), Default::default(), Default::default());
     let seps = vec![sep; items.len().saturating_sub(1)];
     VecSep { items, seps }
 }
@@ -320,19 +320,11 @@ pub(super) fn list(args: Vec<ValueExpressionCore>) -> ArgsNCore {
 }
 
 /// A term as the expression standing for the node being rewritten.
-pub(super) fn term<B: Grammar + Default + Sugar>(
-    term: ValueExpressionPrimaryCore,
-) -> ValueExpressionCore<B>
-where
-    B::Core: Default,
-{
+pub(super) fn term(term: ValueExpressionPrimaryCore) -> ValueExpressionCore {
     ValueExpressionCore::one(synthesized(term))
 }
 
-pub(super) fn string<B: Grammar + Default + Sugar>(text: &str) -> ValueExpressionCore<B>
-where
-    B::Core: Default,
-{
+pub(super) fn string(text: &str) -> ValueExpressionCore {
     let literal = StringLiteral(Raw::new(format!("'{text}'")));
     term(ValueExpressionPrimaryCore::Literal(Literal::String(
         literal,
@@ -371,15 +363,6 @@ pub(super) fn args(shape: impl Arg) -> Vec<ValueExpressionCore> {
 impl Arg for ValueExpression {
     fn args(self, out: &mut Vec<ValueExpressionCore>) {
         out.push(self.desugar())
-    }
-}
-
-impl Arg for Operand {
-    fn args(self, out: &mut Vec<ValueExpressionCore>) {
-        out.push(ValueExpressionCore {
-            first: self.desugar(),
-            rest: Vec::new(),
-        })
     }
 }
 

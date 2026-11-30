@@ -29,6 +29,7 @@ pub struct Phrase<T>(pub T);
 impl<T: Parse> Parse for Phrase<T> {
     type First = T::First;
 
+    #[inline]
     fn parse_at<S: Success, L: Level>(
         input: &str,
         pos: usize,
@@ -61,7 +62,35 @@ impl<T: Parse> Parse for Phrase<T> {
 
 impl<T: Print> Print for Phrase<T> {
     fn print_to(&self, buf: &mut String) {
-        self.0.print_to(buf)
+        let start = buf.len();
+        self.0.print_to(buf);
+        apart(buf, start)
+    }
+}
+
+/// One blank before the keyword, name or number printed from `start`, where it would run into the word before
+/// it: a rewrite can leave two words side by side where the source had a bracket or a word between them
+/// (`TOP(5)a` orders `TOP ALL a`, `THEN{fn NOW}` is `THEN NOW()`, `%ROWLIMIT(5)%NOLOCK` is `%ROWLIMIT 5 %NOLOCK`
+/// and `"a"AS"b"` is `"a" "b"`).
+fn apart(buf: &mut String, start: usize) {
+    let (before, word) = buf.split_at(start);
+    let part = |ch: char| ch.is_alphanumeric() || "_$#@".contains(ch);
+    let number = |text: &str| text.starts_with(|ch: char| ch.is_ascii_digit());
+    // The last word before: `#` is a part of a name and an operator elsewhere (`5#3`), `$` or `_` alone no word.
+    let mut last = &before[before.trim_end_matches(part).len()..];
+    while let Some((head, rest)) = last.split_once('#')
+        && (head.is_empty() || number(head))
+    {
+        last = rest;
+    }
+    let runs_on = match word.chars().next() {
+        Some('"') => before.ends_with('"'),
+        Some('%') => number(last),
+        Some(ch) => part(ch) && last.contains(char::is_alphanumeric),
+        None => false,
+    };
+    if runs_on {
+        buf.insert(start, ' ')
     }
 }
 
@@ -130,9 +159,10 @@ pub enum SpaceUnit {
     MC(BracketedComment),
 }
 
-/// Blanks and comments, possibly none. Two words stay apart by themselves: a keyword and a number end where no
-/// word goes on (`WordEnd`, `NumberEnd`) and a name takes every letter. A rewrite places one blank, the default,
-/// or `none` beside punctuation.
+/// Blanks and comments, possibly none, one `Space` to a gap: the sequence that places two neighbours holds the
+/// blank between them. Two words stay apart by themselves: a keyword and a number end where no word goes on
+/// (`WordEnd`, `NumberEnd`) and a name takes every letter. A rewrite places one blank, the default, at each gap
+/// it builds, and `none` inside a parenthesis, before a comma and before a call's parenthesis.
 #[derive(Grammar, Clone)]
 #[tygr(hidden)]
 pub struct Space(Vec<SpaceUnit>);
@@ -149,10 +179,21 @@ impl Default for Space {
     }
 }
 
-#[derive(Grammar, Clone)]
+#[derive(Parse, Clone)]
 pub enum Ident {
     Simple(Identifier),
     Delimited(DelimitedIdentifier),
+}
+
+impl Print for Ident {
+    fn print_to(&self, buf: &mut String) {
+        let start = buf.len();
+        match self {
+            Ident::Simple(name) => name.print_to(buf),
+            Ident::Delimited(name) => name.print_to(buf),
+        }
+        apart(buf, start)
+    }
 }
 
 impl Ident {
@@ -582,11 +623,20 @@ pub struct Exponent {
     digits: StringOf1<IsDigit>,
 }
 
-#[derive(Grammar, Clone)]
+#[derive(Parse, Clone)]
 pub struct Number {
     base: NumberBase,
     exponent: Option<Exponent>,
     end: NotFollowedBy<NumberEnd>,
+}
+
+impl Print for Number {
+    fn print_to(&self, buf: &mut String) {
+        let start = buf.len();
+        self.base.print_to(buf);
+        self.exponent.print_to(buf);
+        apart(buf, start)
+    }
 }
 
 #[derive(Grammar, Clone)]
@@ -745,7 +795,8 @@ pub enum ValueExpressionPrimary {
     #[sugar(percent_call)]
     PercentUnary {
         op: PercentOperator,
-        term: Box<Operand<Space>>,
+        space: Space,
+        term: Box<Operand>,
     },
     #[sugar(position)]
     Position(Kw!("POSITION"), Args<Box<PositionArgs>>),
@@ -822,10 +873,10 @@ fn odbc_escape(escape: Box<ODBCEscape>) -> ValueExpressionPrimaryCore {
     }
 }
 
-fn percent_call(op: PercentOperator, term: Box<Operand<Space>>) -> ValueExpressionPrimaryCore {
+fn percent_call(op: PercentOperator, _: Space, term: Box<Operand>) -> ValueExpressionPrimaryCore {
     let arg = match *term {
-        Operand::Paren(_, parens) => (*parens.wrapped).desugar(),
-        Operand::Plain(_, term) => ValueExpressionCore::one(term.desugar()),
+        Either::Left(parens) => (*parens.wrapped).desugar(),
+        Either::Right(term) => ValueExpressionCore::one(term.desugar()),
     };
     call(&op.print(), vec![arg])
 }
@@ -886,67 +937,24 @@ pub enum BinaryOperator {
     IntDiv(StringEq!("\\")),
 }
 
-/// Terms joined by operators, the first after the blank `B` its place gives it: `Space` after a keyword,
-/// nothing inside parentheses or after an operator.
-#[derive(Grammar, Cloned, Sugar, Desugar)]
-pub struct ValueExpression<B: Grammar + Default = ()> {
-    pub first: Operand<B>,
+/// Terms joined by operators.
+#[derive(Grammar, Clone, Sugar, Desugar)]
+pub struct ValueExpression {
+    pub first: Operand,
     pub rest: Vec<(Space, BinaryOperator, Space, Operand)>,
 }
 
-impl<B: Grammar + Default> ValueExpression<B> {
-    pub fn one(term: Ranged<ValueExpressionPrimary>) -> Self {
-        ValueExpression {
-            first: Operand::Plain(Default::default(), term),
-            rest: Vec::new(),
-        }
-    }
-
-    /// The expression after another blank, where a rewrite places it.
-    pub fn after<C: Grammar + Default>(self) -> ValueExpression<C> {
-        ValueExpression {
-            first: self.first.after(),
-            rest: self.rest,
-        }
-    }
-}
-
-impl<B: Grammar + Default + Sugar> ValueExpressionCore<B>
-where
-    B::Core: Default,
-{
+impl ValueExpressionCore {
     pub fn one(term: Ranged<ValueExpressionPrimaryCore>) -> Self {
         ValueExpressionCore {
-            first: OperandCore::Plain(Default::default(), term),
+            first: Either::Right(term),
             rest: Vec::new(),
         }
     }
 }
 
-/// An operand after the blank `B` its place gives it: `P`, parenthesized, which a rewrite places without the
-/// blank, or the plain `T`.
-#[derive(Grammar, Cloned, Sugar, Desugar)]
-#[tygr(inline)]
-pub enum Gapped<B: Grammar + Default, T: Grammar, P: Grammar> {
-    Paren(Option<B>, P),
-    Plain(B, T),
-}
-
-impl<B: Grammar + Default, T: Grammar, P: Grammar> Gapped<B, T, P> {
-    /// The operand at another place, with that place's blank.
-    pub fn after<C: Grammar + Default>(self) -> Gapped<C, T, P> {
-        match self {
-            Gapped::Paren(_, parens) => Gapped::Paren(None, parens),
-            Gapped::Plain(_, plain) => Gapped::Plain(Default::default(), plain),
-        }
-    }
-}
-
-pub type Operand<B = ()> =
-    Gapped<B, Ranged<ValueExpressionPrimary>, Parenthesized<Box<ValueExpression>>>;
-
-pub type OperandCore<B = ()> =
-    GappedCore<B, Ranged<ValueExpressionPrimary>, Parenthesized<Box<ValueExpression>>>;
+/// An expression in parentheses, or a term.
+pub type Operand = Either<Parenthesized<Box<ValueExpression>>, Ranged<ValueExpressionPrimary>>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct Case {
@@ -960,27 +968,24 @@ pub struct Case {
 /// rejects a searched CASE without WHEN and takes a simple one.
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum CaseBody {
-    Searched(Vec1<(Space, When<BooleanValueExpression<Space>>)>),
-    Simple(
-        ValueExpression<Space>,
-        Vec<(Space, When<ValueExpression<Space>>)>,
-    ),
+    Searched(Vec1<(Space, When<BooleanValueExpression>)>),
+    Simple(Space, ValueExpression, Vec<(Space, When<ValueExpression>)>),
 }
 
 #[derive(Grammar, Cloned, Sugar, Desugar)]
 #[tygr(inline)]
 pub struct When<T: Grammar> {
-    pub when_kw: Kw!("WHEN"),
+    pub when_kw: (Kw!("WHEN"), Space),
     pub operand: T,
-    pub then_kw: (Space, Kw!("THEN")),
-    pub result: ValueExpression<Space>,
+    pub then_kw: (Space, Kw!("THEN"), Space),
+    pub result: ValueExpression,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 #[tygr(inline)]
 pub struct ElseClause {
-    pub else_kw: Kw!("ELSE"),
-    pub result: ValueExpression<Space>,
+    pub else_kw: (Kw!("ELSE"), Space),
+    pub result: ValueExpression,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -1105,19 +1110,24 @@ pub enum OptionallyWrapped<T: Grammar> {
 pub enum TrimArgs {
     Full(
         TrimSpecification,
-        ValueExpression<Space>,
         Space,
-        Kw!("FROM"),
-        ValueExpression<Space>,
+        ValueExpression,
+        (Space, Kw!("FROM"), Space),
+        ValueExpression,
     ),
     #[sugar(trim_space)]
     Space(
         TrimSpecification,
         Option<(Space, Kw!("FROM"))>,
-        ValueExpression<Space>,
+        Space,
+        ValueExpression,
     ),
     #[sugar(trim_both)]
-    Both(ValueExpression, Space, Kw!("FROM"), ValueExpression<Space>),
+    Both(
+        ValueExpression,
+        (Space, Kw!("FROM"), Space),
+        ValueExpression,
+    ),
     #[sugar(trim_both_space)]
     BothSpace(ValueExpression),
 }
@@ -1125,32 +1135,34 @@ pub enum TrimArgs {
 fn trim_space(
     spec: TrimSpecification,
     _: Option<(Space, Kw!("FROM"))>,
-    expr: ValueExpression<Space>,
+    space: Space,
+    expr: ValueExpression,
 ) -> TrimArgsCore {
-    trim(spec.desugar(), string(" "), expr.desugar())
+    trim(spec.desugar(), string(" "), space, expr)
 }
 
 fn trim_both(
     chars: ValueExpression,
-    _: Space,
-    _: Kw!("FROM"),
-    expr: ValueExpression<Space>,
+    (_, _, space): (Space, Kw!("FROM"), Space),
+    expr: ValueExpression,
 ) -> TrimArgsCore {
     let both = TrimSpecificationCore::Both(Default::default());
-    trim(both, chars.after().desugar(), expr.desugar())
+    trim(both, chars.desugar(), space, expr)
 }
 
 fn trim_both_space(expr: ValueExpression) -> TrimArgsCore {
     let both = TrimSpecificationCore::Both(Default::default());
-    trim(both, string(" "), expr.after().desugar())
+    trim(both, string(" "), Default::default(), expr)
 }
 
 fn trim(
     spec: TrimSpecificationCore,
-    chars: ValueExpressionCore<Space>,
-    expr: ValueExpressionCore<Space>,
+    chars: ValueExpressionCore,
+    space: Space,
+    expr: ValueExpression,
 ) -> TrimArgsCore {
-    TrimArgsCore::Full(spec, chars, Default::default(), Default::default(), expr)
+    let from = (Default::default(), Default::default(), space);
+    TrimArgsCore::Full(spec, Default::default(), chars, from, expr.desugar())
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -1197,7 +1209,7 @@ pub struct PredictAssignment {
 pub struct ProbabilityArgs {
     pub model: Ident,
     pub use_clause: Option<(Space, PredictProbabilityUse)>,
-    pub for_clause: Option<(Space, Prefix<Kw!("FOR"), ValueExpression<Space>>)>,
+    pub for_clause: Option<(Space, Prefix<(Kw!("FOR"), Space), ValueExpression>)>,
     pub with_clause: Option<((Space, Kw!("WITH"), Space), PredictWith)>,
 }
 
@@ -1327,21 +1339,15 @@ fn unquoted<Q: Grammar, K: Grammar + Desugar>(quoted: Wrap<Q, K, Q>) -> Quotable
 /// `T` in parentheses to any depth: 2026.2 takes `TOP (1)`, `LIMIT ((10))`, `DATEADD((dd), 1, d)` and
 /// `SIZE (((10)))`.
 #[derive(Grammar, Cloned, Sugar, Desugar)]
-pub enum Nested<T: Grammar, B: Grammar + Default = ()> {
-    Bare(B, T),
+#[tygr(inline)]
+pub enum Nested<T: Grammar> {
+    Bare(T),
     #[sugar(unnested)]
-    Parens(Option<B>, Parenthesized<Box<Nested<T>>>),
+    Parens(Parenthesized<Box<Nested<T>>>),
 }
 
-fn unnested<T: Grammar + Desugar, B: Grammar + Default + Desugar>(
-    _: Option<B>,
-    parens: Parenthesized<Box<Nested<T>>>,
-) -> NestedCore<T, B>
-where
-    B::Core: Default,
-{
-    let NestedCore::Bare(_, bare) = (*parens.wrapped).desugar();
-    NestedCore::Bare(Default::default(), bare)
+fn unnested<T: Grammar + Desugar>(parens: Parenthesized<Box<Nested<T>>>) -> NestedCore<T> {
+    (*parens.wrapped).desugar()
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -1480,11 +1486,16 @@ pub type List = Parenthesized<VecSep<ValueExpression, ArgSep>>;
 pub struct WindowFunction {
     pub call: WindowFunctionType,
     pub over_kw: (Space, Kw!("OVER"), Space),
-    pub spec: Parenthesized<(
-        Option<WindowPartitionClause>,
-        Option<(Space, OrderByClause)>,
-        Option<(Space, Kw!("ROWS"), Space, WindowFrameExtent)>,
-    )>,
+    /// Each clause after its blank, so the parenthesis opens without one.
+    pub spec: Wrap<
+        StringEq!("("),
+        (
+            Option<(Space, WindowPartitionClause)>,
+            Option<(Space, OrderByClause)>,
+            Option<(Space, Kw!("ROWS"), Space, WindowFrameExtent)>,
+        ),
+        (Space, StringEq!(")")),
+    >,
 }
 
 /// Each window function with its arguments: 2026.2 rejects ROW_NUMBER(a), SUM(*), SUM(a, b), NTILE(),
@@ -1558,27 +1569,15 @@ pub enum WindowFrameBound {
     CurrentRow(Kw!("CURRENT ROW", "CURRENT ROWS")),
 }
 
-/// Conditions joined by OR, the first after the blank `B` its place gives it.
-#[derive(Grammar, Cloned, Sugar, Desugar)]
-pub struct BooleanValueExpression<B: Grammar + Default = ()> {
-    pub first: BooleanTerm<B>,
+/// Conditions joined by OR.
+#[derive(Grammar, Clone, Sugar, Desugar)]
+pub struct BooleanValueExpression {
+    pub first: BooleanTerm,
     pub rest: Vec<OrBooleanTerm>,
 }
 
-impl<B: Grammar + Default> BooleanValueExpression<B> {
-    pub fn one(cond: BooleanFactor<B>) -> Self {
-        BooleanValueExpression {
-            first: BooleanTerm {
-                first: cond,
-                rest: Vec::new(),
-            },
-            rest: Vec::new(),
-        }
-    }
-}
-
-impl<B: Grammar + Default + Sugar> BooleanValueExpressionCore<B> {
-    pub fn one(cond: BooleanFactorCore<B>) -> Self {
+impl BooleanValueExpressionCore {
+    pub fn one(cond: BooleanFactorCore) -> Self {
         BooleanValueExpressionCore {
             first: BooleanTermCore {
                 first: cond,
@@ -1593,65 +1592,57 @@ impl<B: Grammar + Default + Sugar> BooleanValueExpressionCore<B> {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 #[tygr(inline)]
 pub enum OrBooleanTerm {
-    Or(Space, Kw!("OR"), BooleanTerm<Space>),
+    Or(Space, Kw!("OR"), Space, BooleanTerm),
     #[sugar(bang)]
-    Bang(Space, StringEq!("!"), BooleanTerm<Space>),
+    Bang(Space, StringEq!("!"), Space, BooleanTerm),
 }
 
-fn bang(_: Space, _: StringEq!("!"), term: BooleanTerm<Space>) -> OrBooleanTermCore {
+fn bang(_: Space, _: StringEq!("!"), _: Space, term: BooleanTerm) -> OrBooleanTermCore {
     OrBooleanTermCore::Or(
         Default::default(),
         Default::default(),
-        term.after().desugar(),
+        Default::default(),
+        term.desugar(),
     )
 }
 
-#[derive(Grammar, Cloned, Sugar, Desugar)]
-pub struct BooleanTerm<B: Grammar + Default = ()> {
-    pub first: BooleanFactor<B>,
+#[derive(Grammar, Clone, Sugar, Desugar)]
+pub struct BooleanTerm {
+    pub first: BooleanFactor,
     pub rest: Vec<AndBooleanFactor>,
-}
-
-impl<B: Grammar + Default> BooleanTerm<B> {
-    pub fn after<C: Grammar + Default>(self) -> BooleanTerm<C> {
-        BooleanTerm {
-            first: self.first.after(),
-            rest: self.rest,
-        }
-    }
 }
 
 /// `AND` and the condition it joins, or `&`, which the core spells `AND` between blanks.
 #[derive(Grammar, Clone, Sugar, Desugar)]
 #[tygr(inline)]
 pub enum AndBooleanFactor {
-    And(Space, Kw!("AND"), BooleanFactor<Space>),
+    And(Space, Kw!("AND"), Space, BooleanFactor),
     #[sugar(ampersand)]
-    Ampersand(Space, StringEq!("&"), BooleanFactor<Space>),
+    Ampersand(Space, StringEq!("&"), Space, BooleanFactor),
 }
 
-fn ampersand(_: Space, _: StringEq!("&"), factor: BooleanFactor<Space>) -> AndBooleanFactorCore {
+fn ampersand(_: Space, _: StringEq!("&"), _: Space, factor: BooleanFactor) -> AndBooleanFactorCore {
     AndBooleanFactorCore::And(
         Default::default(),
         Default::default(),
-        factor.after().desugar(),
+        Default::default(),
+        factor.desugar(),
     )
 }
 
 pub type NoIndex = Option<(Kw!("%NOINDEX"), Space)>;
 
-pub type BooleanFactor<B = ()> =
-    Gapped<B, Ranged<Factor>, Parenthesized<Box<BooleanValueExpression>>>;
+/// A condition in parentheses, or a predicate.
+pub type BooleanFactor = Either<Parenthesized<Box<BooleanValueExpression>>, Ranged<Factor>>;
 
-pub type BooleanFactorCore<B = ()> =
-    GappedCore<B, Ranged<Factor>, Parenthesized<Box<BooleanValueExpression>>>;
+pub type BooleanFactorCore = <BooleanFactor as Sugar>::Core;
 
 /// NOT, or a predicate after its `%NOINDEX` hint (2026.2 takes the hint before no NOT or parenthesis). A
-/// predicate's own NOT, where IRIS writes it, is dropped and the predicate stands in `NOT(…)` in the core, each
+/// predicate's own NOT, where IRIS writes it, is dropped and the predicate stands in `NOT (…)` in the core, each
 /// form measured on 2026.2 with NULL rows; under a quantifier it negates each comparison, so the quantifier flips.
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum Factor {
-    Not(Kw!("NOT"), Box<BooleanFactor<Space>>),
+    Not(Kw!("NOT"), Space, Box<BooleanFactor>),
     Exists(NoIndex, Kw!("EXISTS"), Space, Subquery),
     ForSomeElement {
         noindex: NoIndex,
@@ -1699,10 +1690,12 @@ pub enum Factor {
         Space,
         #[sugar] Not,
         Kw!("BETWEEN"),
-        ValueExpression<Space>,
+        Space,
+        ValueExpression,
         Space,
         Kw!("AND"),
-        ValueExpression<Space>,
+        Space,
+        ValueExpression,
     ),
     #[sugar(negated)]
     Like(
@@ -1711,7 +1704,8 @@ pub enum Factor {
         Space,
         #[sugar] Not,
         LikeOperator,
-        ValueExpression<Space>,
+        Space,
+        ValueExpression,
         Option<(Space, EscapeClause)>,
     ),
     #[sugar(in_query)]
@@ -1741,7 +1735,8 @@ pub enum Factor {
         Space,
         #[sugar] Not,
         Kw!("%INLIST"),
-        ValueExpression<Space>,
+        Space,
+        ValueExpression,
         Option<(Space, SizeHint)>,
     ),
     Find(
@@ -1749,7 +1744,8 @@ pub enum Factor {
         ValueExpression,
         Space,
         Kw!("%FIND"),
-        ValueExpression<Space>,
+        Space,
+        ValueExpression,
         Option<(Space, SizeHint)>,
     ),
     Pattern(
@@ -1757,7 +1753,8 @@ pub enum Factor {
         ValueExpression,
         Space,
         Kw!("%PATTERN"),
-        ValueExpression<Space>,
+        Space,
+        ValueExpression,
     ),
     #[sugar(negated)]
     IsJSON(
@@ -1857,9 +1854,9 @@ fn in_query(
     let plain = FactorCore::Quantified(
         noindex.desugar(),
         lhs.desugar(),
-        Space::none(),
+        Default::default(),
         eq,
-        Space::none(),
+        Default::default(),
         any,
         sp.desugar(),
         query.desugar(),
@@ -1867,13 +1864,14 @@ fn in_query(
     negated(not, plain)
 }
 
-/// `NOT(…)` around a factor, standing at the negated predicate's range.
+/// `NOT (…)` around a factor, standing at the negated predicate's range.
 fn negation(factor: FactorCore) -> FactorCore {
-    let factor = BooleanFactorCore::Plain((), desugar::synthesized(factor));
+    let factor = Either::Right(desugar::synthesized(factor));
     let condition = parenthesized(Box::new(BooleanValueExpressionCore::one(factor)));
     FactorCore::Not(
         Default::default(),
-        Box::new(BooleanFactorCore::Paren(None, condition)),
+        Default::default(),
+        Box::new(Either::Left(condition)),
     )
 }
 
@@ -1883,7 +1881,7 @@ pub enum ForSomeCondition {
     GroupHaving(Option<(GroupByClause, Space)>, HavingClause),
 }
 
-pub type EscapeClause = Prefix<Kw!("ESCAPE"), ValueExpression<Space>>;
+pub type EscapeClause = Prefix<(Kw!("ESCAPE"), Space), ValueExpression>;
 
 pub type Subquery = Parenthesized<Box<QueryExpressionBody>>;
 
@@ -1895,9 +1893,9 @@ pub enum Quantifier {
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct SizeHint {
-    pub kw: Kw!("SIZE"),
+    pub kw: (Kw!("SIZE"), Space),
     /// 2026.2 takes `SIZE 10` and `SIZE (10)` in embedded SQL; only dynamic SQL needs `SIZE ((10))`.
-    pub size: Nested<Ranged<Literal>, Space>,
+    pub size: Nested<Ranged<Literal>>,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -1959,7 +1957,7 @@ pub enum TopOrder {
 pub enum TopCount {
     All(Space, Kw!("ALL")),
     #[sugar]
-    Num(Nested<Count, Space>),
+    Num(Space, Nested<Count>),
 }
 
 impl Desugar for QuerySpecification {
@@ -2035,21 +2033,17 @@ impl Desugar for QuerySpecification {
                                 FromClauseCore {
                                     keyword: Default::default(),
                                     options: Vec::new(),
+                                    space: Default::default(),
                                     tables: TableReferenceListCore {
                                         first: TableReferenceCore::Join(JoinedTableCore {
-                                            primary: GappedCore::Paren(
-                                                Some(Default::default()),
-                                                ParenthesizedTableCore::Query(
-                                                    parenthesized(Box::new(
-                                                        QueryExpressionBodyCore(VecSep::one(
-                                                            QueryTermCore::QuerySpecification(
-                                                                Ranged::new(start, order, end),
-                                                            ),
-                                                        )),
+                                            primary: Either::Left(ParenthesizedTableCore::Query(
+                                                parenthesized(Box::new(QueryExpressionBodyCore(
+                                                    VecSep::one(QueryTermCore::QuerySpecification(
+                                                        Ranged::new(start, order, end),
                                                     )),
-                                                    None,
-                                                ),
-                                            ),
+                                                ))),
+                                                None,
+                                            )),
                                             joins: Vec::new(),
                                         }),
                                     },
@@ -2074,7 +2068,7 @@ impl Desugar for QuerySpecification {
 fn top_fetch(top: &Ranged<Kw!("TOP")>, count: TopCount) -> Option<(Space, FetchFirstClauseCore)> {
     match count {
         TopCount::All(..) => None,
-        TopCount::Num(count) => Some((Default::default(), fetch(top, count.desugar()))),
+        TopCount::Num(_, count) => Some((Default::default(), fetch(top, count.desugar()))),
     }
 }
 
@@ -2104,8 +2098,8 @@ pub enum SelectOption {
     ProfileAll(Kw!("%PROFILE_ALL")),
     NoRuntime(Kw!("%NORUNTIME")),
     DoRuntime(Kw!("%DORUNTIME")),
-    RowLimit(Kw!("%ROWLIMIT"), Nested<Count, Space>),
-    RowOffset(Kw!("%ROWOFFSET"), Nested<Count, Space>),
+    RowLimit(Kw!("%ROWLIMIT"), Space, Nested<Count>),
+    RowOffset(Kw!("%ROWOFFSET"), Space, Nested<Count>),
 }
 
 /// A count: a literal, a host variable with its colon or `?`; 2026.2 takes `OFFSET (:n)`, `FETCH NEXT 'x' ROWS
@@ -2150,7 +2144,8 @@ pub type IntoList = Prefix<Kw!("%INTOLIST"), (Space, Ranged<TargetSpecification>
 pub struct FromClause {
     pub keyword: Kw!("FROM"),
     pub options: Vec<(Space, FromOption)>,
-    pub tables: TableReferenceList<Space>,
+    pub space: Space,
+    pub tables: TableReferenceList,
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
@@ -2195,39 +2190,30 @@ pub enum IndexSpecification {
     All(StringEq!("*")),
 }
 
-#[derive(Grammar, Cloned, Sugar)]
-pub struct TableReferenceList<B: Grammar + Default = ()> {
-    pub first: TableReference<B>,
+#[derive(Grammar, Clone, Sugar)]
+pub struct TableReferenceList {
+    pub first: TableReference,
     #[sugar]
     pub rest: Vec<(ArgSep, Ranged<TableReference>)>,
 }
 
 /// `FROM a, b` is `FROM a CROSS JOIN b`, b's own joins after it: 2026.2 reads `t, u LEFT JOIN v ON …` as
 /// `t CROSS JOIN u LEFT JOIN v ON …`, the ON seeing u and v alone, the rows of `t CROSS JOIN (u LEFT JOIN v …)`.
-impl<B: Grammar + Default + Desugar> Desugar for TableReferenceList<B>
-where
-    B::Core: Default,
-{
+impl Desugar for TableReferenceList {
     fn desugar(self) -> Self::Core {
         let TableReferenceCore::Join(mut first) = self.first.desugar();
         for (_, entry) in self.rest {
-            let (primary, joins) = match entry.ranged {
-                TableReference::Join(table) => (table.primary.after(), table.joins),
-                TableReference::OJSyntax(_, _, table, _) => (table.primary, table.joins),
-            };
-            let table = JoinedTable {
-                primary,
-                joins: Vec::new(),
-            };
+            let TableReferenceCore::Join(mut table) = entry.ranged.desugar();
+            let joins = std::mem::take(&mut table.joins);
             let cross = JoinCore::Cross {
                 cross_kw: Default::default(),
-                table: Box::new(table.desugar()),
+                table: Box::new(table),
             };
             first.joins.push((
                 Default::default(),
                 Ranged::new(entry.start, cross, entry.end),
             ));
-            first.joins.extend(joins.desugar());
+            first.joins.extend(joins);
         }
         TableReferenceListCore {
             first: TableReferenceCore::Join(first),
@@ -2235,15 +2221,15 @@ where
     }
 }
 
-/// A joined table, or the ODBC `{oj …}` escape around one, after the blank `B` its place gives it.
-#[derive(Grammar, Cloned, Sugar, Desugar)]
-pub enum TableReference<B: Grammar + Default = ()> {
-    Join(JoinedTable<B>),
+/// A joined table, or the ODBC `{oj …}` escape around one.
+#[derive(Grammar, Clone, Sugar, Desugar)]
+pub enum TableReference {
+    Join(JoinedTable),
     #[sugar(outer_join_escape)]
     OJSyntax(
-        Option<B>,
         OuterJoinEscapeOpen,
-        JoinedTable<Space>,
+        Space,
+        JoinedTable,
         OuterJoinEscapeClose,
     ),
 }
@@ -2252,49 +2238,37 @@ pub type OuterJoinEscapeOpen = (StringEq!("{"), Space, Kw!("OJ"));
 
 pub type OuterJoinEscapeClose = (Space, StringEq!("}"));
 
-fn outer_join_escape<B: Grammar + Default + Desugar>(
-    _: Option<B>,
+fn outer_join_escape(
     _: OuterJoinEscapeOpen,
-    table: JoinedTable<Space>,
+    _: Space,
+    table: JoinedTable,
     _: OuterJoinEscapeClose,
-) -> TableReferenceCore<B>
-where
-    B::Core: Default,
-{
-    TableReferenceCore::Join(table.after().desugar())
+) -> TableReferenceCore {
+    TableReferenceCore::Join(table.desugar())
 }
 
-#[derive(Grammar, Cloned, Sugar, Desugar)]
-pub struct JoinedTable<B: Grammar + Default = ()> {
-    pub primary: TablePrimary<B>,
+#[derive(Grammar, Clone, Sugar, Desugar)]
+pub struct JoinedTable {
+    pub primary: TablePrimary,
     pub joins: Vec<(Space, Ranged<Join>)>,
-}
-
-impl<B: Grammar + Default> JoinedTable<B> {
-    pub fn after<C: Grammar + Default>(self) -> JoinedTable<C> {
-        JoinedTable {
-            primary: self.primary.after(),
-            joins: self.joins,
-        }
-    }
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum Join {
     Cross {
-        cross_kw: Kw!("CROSS JOIN"),
-        table: Box<JoinedTable<Space>>,
+        cross_kw: (Kw!("CROSS JOIN"), Space),
+        table: Box<JoinedTable>,
     },
     Natural {
         natural_kw: (Kw!("NATURAL"), Space),
         join_type: JoinType,
-        join_kw: Kw!("JOIN"),
-        table: Box<JoinedTable<Space>>,
+        join_kw: (Kw!("JOIN"), Space),
+        table: Box<JoinedTable>,
     },
     Qualified {
         join_type: JoinType,
-        join_kw: Kw!("JOIN"),
-        table: Box<JoinedTable<Space>>,
+        join_kw: (Kw!("JOIN"), Space),
+        table: Box<JoinedTable>,
         spec: (Space, JoinSpecification),
     },
 }
@@ -2316,8 +2290,8 @@ pub enum OuterJoinType {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum JoinSpecification {
     On {
-        on_kw: Kw!("ON"),
-        condition: BooleanValueExpression<Space>,
+        on_kw: (Kw!("ON"), Space),
+        condition: BooleanValueExpression,
     },
     Using {
         using_kw: (Kw!("USING"), Space),
@@ -2325,9 +2299,8 @@ pub enum JoinSpecification {
     },
 }
 
-pub type TablePrimary<B = ()> = Gapped<B, NamedTable, ParenthesizedTable>;
-
-pub type TablePrimaryCore<B = ()> = GappedCore<B, NamedTable, ParenthesizedTable>;
+/// A table in parentheses, or a named one.
+pub type TablePrimary = Either<ParenthesizedTable, NamedTable>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum NamedTable {
@@ -2396,11 +2369,11 @@ pub struct TableValuedFunction {
     >,
 }
 
-pub type WhereClause = Prefix<Ranged<Kw!("WHERE")>, BooleanValueExpression<Space>>;
+pub type WhereClause = Prefix<(Ranged<Kw!("WHERE")>, Space), BooleanValueExpression>;
 
 pub type GroupByClause = Prefix<(Ranged<Kw!("GROUP BY")>, Space), VecSep<ValueExpression, ArgSep>>;
 
-pub type HavingClause = Prefix<Ranged<Kw!("HAVING")>, BooleanValueExpression<Space>>;
+pub type HavingClause = Prefix<(Ranged<Kw!("HAVING")>, Space), BooleanValueExpression>;
 
 pub type OrderByClause =
     Prefix<(Ranged<Kw!("ORDER BY")>, Space), VecSep<Ranged<SortSpecification>, ArgSep>>;
@@ -2444,7 +2417,7 @@ fn limit(
 ) -> RowLimitCore {
     let fetch = match count {
         LimitCount::All(..) => None,
-        LimitCount::Num(count) => Some((Default::default(), fetch(&kw, count.desugar()))),
+        LimitCount::Num(_, count) => Some((Default::default(), fetch(&kw, count.desugar()))),
     };
     RowLimitCore::OffsetFetch {
         offset: offset.desugar(),
@@ -2453,17 +2426,18 @@ fn limit(
 }
 
 /// `FETCH n`, the FETCH standing at the keyword it replaces.
-fn fetch<K>(kw: &Ranged<K>, count: NestedCore<Count, Space>) -> FetchFirstClauseCore {
+fn fetch<K>(kw: &Ranged<K>, count: NestedCore<Count>) -> FetchFirstClauseCore {
     FetchFirstClauseCore {
         keyword: Ranged::new(kw.start, Default::default(), kw.end),
+        space: Default::default(),
         count,
     }
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct ResultOffsetClause {
-    pub kw: Ranged<Kw!("OFFSET")>,
-    pub count: Nested<Count, Space>,
+    pub kw: (Ranged<Kw!("OFFSET")>, Space),
+    pub count: Nested<Count>,
     #[sugar]
     pub rows: Option<(Space, RowOrRows)>,
 }
@@ -2473,7 +2447,8 @@ pub struct FetchFirstClause {
     pub keyword: Ranged<Kw!("FETCH")>,
     #[sugar]
     pub direction: Option<(Space, Either<Kw!("FIRST"), Kw!("NEXT")>)>,
-    pub count: Nested<Count, Space>,
+    pub space: Space,
+    pub count: Nested<Count>,
     #[sugar]
     pub rows: Option<(Space, RowOrRows)>,
     #[sugar]
@@ -2571,12 +2546,12 @@ pub enum TableOrSubquery {
 pub enum InsertColumnsAndSource {
     ColumnList(ColumnList),
     Query {
-        columns: Option<ColumnReferenceList>,
-        query: (Space, SourceQuery),
+        columns: Option<(ColumnReferenceList, Space)>,
+        query: SourceQuery,
     },
     DefaultValues {
-        columns: Option<ColumnReferenceList>,
-        kw: (Space, Kw!("DEFAULT VALUES")),
+        columns: Option<(ColumnReferenceList, Space)>,
+        kw: Kw!("DEFAULT VALUES"),
     },
 }
 
@@ -2589,12 +2564,12 @@ pub enum ColumnList {
         assignments: (Space, VecSep<Ranged<SetClause>, ArgSep>),
     },
     Columns {
-        columns: Option<ColumnReferenceList>,
-        values: (Space, ValuesClause),
+        columns: Option<(ColumnReferenceList, Space)>,
+        values: ValuesClause,
     },
 }
 
-/// `SET a = 1, b = 2` reads as `(a,b)VALUES(1,2)`.
+/// `SET a = 1, b = 2` reads as `(a, b) VALUES (1, 2)`.
 fn set_clause_list(
     _: Kw!("SET"),
     (_, list): (Space, VecSep<Ranged<SetClause>, ArgSep>),
@@ -2602,20 +2577,19 @@ fn set_clause_list(
     let (columns, values) = (list.items.into_iter())
         .map(|a| (a.ranged.column.desugar(), a.ranged.value.desugar()))
         .unzip();
-    let values = ValuesClauseCore {
-        values_kw: Default::default(),
-        space: Space::none(),
-        spec: ValuesSpecificationCore::ValueExpression(parenthesized(commas(values))),
-    };
     ColumnListCore::Columns {
-        columns: Some((Space::none(), parenthesized(commas(columns)))),
-        values: (Space::none(), values),
+        columns: Some((parenthesized(commas(columns)), Default::default())),
+        values: ValuesClauseCore {
+            values_kw: Default::default(),
+            space: Default::default(),
+            spec: ValuesSpecificationCore::ValueExpression(parenthesized(commas(values))),
+        },
     }
 }
 
 pub type ColumnNameList = Parenthesized<VecSep<Ranged<Ident>, ArgSep>>;
 
-pub type ColumnReferenceList = Args<VecSep<Ranged<ColumnReference>, ArgSep>>;
+pub type ColumnReferenceList = Parenthesized<VecSep<Ranged<ColumnReference>, ArgSep>>;
 
 pub type ColumnReferenceListCore = <ColumnReferenceList as Sugar>::Core;
 
@@ -2664,15 +2638,15 @@ pub enum UpdateStatementBody {
     },
 }
 
-pub type DmlWhereClause = Prefix<Ranged<Kw!("WHERE")>, WhereCondition>;
+pub type DmlWhereClause = Prefix<(Ranged<Kw!("WHERE")>, Space), WhereCondition>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum WhereCondition {
-    BooleanValueExpression(BooleanValueExpression<Space>),
+    BooleanValueExpression(BooleanValueExpression),
     CurrentOf {
-        current_of: (Space, Kw!("CURRENT OF"), Space),
+        current_of: (Kw!("CURRENT OF"), Space),
         ident: Ident,
-        condition: Option<(Space, Prefix<Kw!("AND"), BooleanValueExpression<Space>>)>,
+        condition: Option<(Space, Prefix<(Kw!("AND"), Space), BooleanValueExpression>)>,
     },
 }
 
@@ -2743,8 +2717,8 @@ pub enum TransactionMode {
     ReadOnly(Kw!("READ ONLY")),
     ReadWrite(Kw!("READ WRITE")),
     DiagnosticsSize {
-        kw: Kw!("DIAGNOSTICS SIZE"),
-        size: Nested<Count, Space>,
+        kw: (Kw!("DIAGNOSTICS SIZE"), Space),
+        size: Nested<Count>,
     },
 }
 
@@ -3291,10 +3265,10 @@ pub enum DDL {
         scope: BuildScope,
     },
     CancelQuery {
-        kw: Kw!("CANCEL QUERY"),
-        id: Nested<Count, Space>,
+        kw: (Kw!("CANCEL QUERY"), Space),
+        id: Nested<Count>,
         cancel_scope: Option<(Space, CancelQueryScope)>,
-        timeout: Option<(Space, Kw!("TIMEOUT"), Nested<Count, Space>)>,
+        timeout: Option<(Space, Kw!("TIMEOUT"), Space, Nested<Count>)>,
     },
     Collect {
         kw: (Kw!("COLLECT"), Space),
@@ -3407,7 +3381,7 @@ pub enum Created {
         as_kw: (Space, Kw!("AS"), Space),
         with_clause: Option<(WithClause, Space)>,
         query: SourceQuery,
-        options: Option<(Space, TableOptionList)>,
+        options: Option<TableOptionList>,
     },
     User {
         kw: (Kw!("USER"), Space),
@@ -3495,7 +3469,7 @@ pub enum Created {
         if_not_exists: IfNotExists,
         table_name: TableName,
         elements: Args<VecSep<TableElement, ArgSep>>,
-        options: Option<(Space, TableOptionList)>,
+        options: Option<TableOptionList>,
     },
 }
 
@@ -3817,7 +3791,7 @@ pub enum FreezeScope {
     Scope(StatisticsScope),
 }
 
-pub type CancelQueryScope = Prefix<Kw!("IDENTIFIED BY"), Nested<Count, Space>>;
+pub type CancelQueryScope = Prefix<(Kw!("IDENTIFIED BY"), Space), Nested<Count>>;
 
 pub type ModelWithClause = Prefix<(Kw!("WITH"), Space), Parenthesized<ColumnNameAndTypeList>>;
 
@@ -4730,8 +4704,8 @@ pub struct ColumnDefinition {
 pub enum ColumnDataType {
     DataType(DataType),
     Identity {
-        data_type: Option<DataType>,
-        identity: (Space, Identity),
+        data_type: Option<(DataType, Space)>,
+        identity: Identity,
     },
 }
 
@@ -4761,7 +4735,7 @@ pub type FillFactor = Option<(
     Ranged<Literal>,
 )>;
 
-pub type TablePrimaryKey = Prefix<(Kw!("PRIMARY KEY"), Space), TableUniqueSpecification>;
+pub type TablePrimaryKey = Prefix<Kw!("PRIMARY KEY"), TableUniqueSpecification>;
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct ExtentSizeClause {
@@ -4804,23 +4778,23 @@ pub struct CoshardClause {
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum TableOptionList {
     WithOptions {
-        shard: Option<(Shard, Space)>,
-        partition: Option<(PartitionOption, Space)>,
-        with_kw: (Kw!("WITH"), Space),
+        shard: Option<(Space, Shard)>,
+        partition: Option<(Space, PartitionOption)>,
+        with_kw: (Space, Kw!("WITH"), Space),
         options: VecSep<TableOption, ArgSep>,
-        informix: Option<(Space, InformixCompatibility)>,
+        informix: InformixCompatibility,
     },
     Shard {
-        shard: Shard,
+        shard: (Space, Shard),
         partition: Option<(Space, PartitionOption)>,
     },
-    Partition(PartitionOption),
+    Partition(Space, PartitionOption),
     InformixCompat(InformixCompatibility),
 }
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub struct InformixCompatibility {
-    pub in_on: Option<(InOrOn, Space, NameOrLiteral)>,
+    pub in_on: Option<(Space, InOrOn, Space, NameOrLiteral)>,
     pub extent_size: Option<(Space, Kw!("EXTENT SIZE"), Space, Ranged<Literal>)>,
     pub next_size: Option<(Space, Kw!("NEXT SIZE"), Space, Ranged<Literal>)>,
 }
@@ -5021,7 +4995,7 @@ pub struct DataTypeArgs(pub Vec<Either<Parenthesized<Box<DataTypeArgs>>, StringO
 
 #[derive(Grammar, Clone, Sugar, Desugar)]
 pub enum DataTypeSpecification {
-    HashParen(Parenthesized<Vec<(StringEq!("#"), Space)>>),
+    HashParen(Parenthesized<Option<VecSep<StringEq!("#"), Space>>>),
     Binary {
         kw: Kw!("BINARY"),
         varying: Option<(Space, Kw!("VARYING"))>,
@@ -5570,7 +5544,7 @@ mod sugar {
     #[derive(Grammar, Clone)]
     pub enum LimitCount {
         All(Space, Kw!("ALL")),
-        Num(Nested<Count, Space>),
+        Num(Space, Nested<Count>),
     }
 
     #[derive(Grammar, Clone)]

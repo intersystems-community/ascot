@@ -82,8 +82,8 @@ pub(crate) trait Resolver {
 fn literal_or_host(expr: &ValueExpressionCore) -> bool {
     expr.rest.is_empty()
         && match &expr.first {
-            OperandCore::Paren(_, inner) => literal_or_host(&inner.wrapped),
-            OperandCore::Plain(_, term) => matches!(
+            Either::Left(inner) => literal_or_host(&inner.wrapped),
+            Either::Right(term) => matches!(
                 term.ranged,
                 ValueExpressionPrimaryCore::Literal(_)
                     | ValueExpressionPrimaryCore::HostVariable(_)
@@ -230,8 +230,8 @@ impl Walker<'_> {
         self.current().aliases.push(alias);
     }
 
-    fn columns(&mut self, columns: &Option<ColumnReferenceListCore>) {
-        for column in columns.iter().flat_map(|list| list.1.wrapped.items.iter()) {
+    fn columns(&mut self, columns: &Option<(ColumnReferenceListCore, Space)>) {
+        for column in columns.iter().flat_map(|list| list.0.wrapped.items.iter()) {
             self.column(column)
         }
     }
@@ -447,12 +447,12 @@ impl<T: Walk> Walk for Vec1<T> {
     }
 }
 
-impl<T: tygr::Grammar + Sugar, B: tygr::Grammar + Default + Sugar> Walk for NestedCore<T, B>
+impl<T: tygr::Grammar + Sugar> Walk for NestedCore<T>
 where
     T::Core: Walk,
 {
     fn walk(&self, w: &mut Walker) {
-        let NestedCore::Bare(_, t) = self;
+        let NestedCore::Bare(t) = self;
         t.walk(w)
     }
 }

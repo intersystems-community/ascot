@@ -1,8 +1,9 @@
 //! The desugaring into the core form of the SQL grammar: a node a rule synthesizes stands at the source
 //! of the node it replaces, and a leaf keeps its own.
 
+use either::Either;
 use tygr::{Parse, Ranged};
-use tygr_objectscript::sql::desugar::{Desugar, Sugar};
+use tygr_objectscript::sql::desugar::Desugar;
 use tygr_objectscript::sql::*;
 
 fn core_query(text: &str) -> QuerySpecificationCore {
@@ -17,10 +18,8 @@ fn core_query(text: &str) -> QuerySpecificationCore {
     query.ranged
 }
 
-fn term_of<B: tygr::Grammar + Default + Sugar>(
-    expr: &ValueExpressionCore<B>,
-) -> &Ranged<ValueExpressionPrimaryCore> {
-    let OperandCore::Plain(_, term) = &expr.first else {
+fn term_of(expr: &ValueExpressionCore) -> &Ranged<ValueExpressionPrimaryCore> {
+    let Either::Right(term) = &expr.first else {
         panic!("parentheses")
     };
     term
@@ -53,7 +52,7 @@ fn synthesized_nodes_stand_at_the_source_they_replace() {
     let BuiltinCore::Trim(_, (_, args)) = &**trim else {
         panic!("{text}")
     };
-    let TrimArgsCore::Full(_, chars, ..) = &args.wrapped;
+    let TrimArgsCore::Full(_, _, chars, ..) = &args.wrapped;
     assert_eq!(at(term_of(chars)), "TRIM(b)");
     let ValueExpressionPrimaryCore::Call(call) = &item_term(&query, 1).ranged else {
         panic!("{text}")
@@ -70,16 +69,16 @@ fn synthesized_nodes_stand_at_the_source_they_replace() {
         .prefixed
         .first
         .first;
-    let BooleanFactorCore::Plain(_, not) = condition else {
+    let Either::Right(not) = condition else {
         panic!("{text}")
     };
-    let FactorCore::Not(_, inner) = &not.ranged else {
+    let FactorCore::Not(_, _, inner) = &not.ranged else {
         panic!("{text}")
     };
-    let BooleanFactorCore::Paren(_, paren) = &**inner else {
+    let Either::Left(paren) = &**inner else {
         panic!("{text}")
     };
-    let BooleanFactorCore::Plain(_, factor) = &paren.wrapped.first.first else {
+    let Either::Right(factor) = &paren.wrapped.first.first else {
         panic!("{text}")
     };
     assert_eq!(&text[factor.range()], "d NOT IN (1, 2)");
@@ -100,13 +99,13 @@ fn leaves_keep_their_source() {
     let text = "SELECT {d '2020-01-01'} FROM t WHERE a = 1 LIMIT 10";
     let (clauses, fetch) = limit(text);
     assert_eq!(&text[fetch.keyword.range()], "LIMIT");
-    let NestedCore::Bare(_, count) = &fetch.count;
+    let NestedCore::Bare(count) = &fetch.count;
     let CountCore::Literal(count) = count else {
         panic!("{text}")
     };
     assert_eq!(&text[count.range()], "10");
     assert_eq!(
-        &text[clauses.where_clause.as_ref().unwrap().1.prefix.range()],
+        &text[clauses.where_clause.as_ref().unwrap().1.prefix.0.range()],
         "WHERE"
     );
     let SelectItemCore::Expr { expr, .. } = &clauses.select_list.items[0].ranged else {
