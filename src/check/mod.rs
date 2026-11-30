@@ -2974,6 +2974,11 @@ impl CheckExprInner for Expr {
     ) -> Result<PowerTy, QuasiTypeError> {
         self.deref().to_power_ty(env, flow)
     }
+
+    fn to_ty<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<Ty, QuasiTypeError> {
+        let end = self.ops.last().map_or(self.base.end, |op| op.end);
+        Ok(Ranged::new(self.base.start, self.deref(), end).to_ty(env, flow)?)
+    }
 }
 
 impl<X: Grammar, Y> CheckExprInner for GenericExpr<X, Y> {
