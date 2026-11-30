@@ -2101,12 +2101,20 @@ fn check_while<'a>(
     // The condition is re-evaluated every iteration, so it's part of each loop pass: the first
     // (throwaway) pass primes whatever it writes (e.g. a `$LISTNEXT` by-ref pointer), and the
     // second re-applies its refinement to the state the body left behind. The loop is left where
-    // the last pass found it false.
+    // the pass after the last would find it false: quietly, not `primed`, so `while 1` has no exit.
     let if_false = std::cell::RefCell::new(None);
-    flow.with_loop(range, false, false, env, |flow| {
-        let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
-        if_false.replace(Some(exit));
-        block.check(env, flow)
+    let condition = |flow: &mut Flow<'a>| check_and(&cnds.first, &cnds.remaining, env, flow, false);
+    flow.with_loop(range, false, true, env, |flow| {
+        let mut next = flow.split();
+        condition(flow)?;
+        block.check(env, flow)?;
+        flow.merge_continues(range)?;
+        next.merge(flow.split()).with_range(|| range)?;
+        let mark = env.soft_diagnostics_mark();
+        let exit = env.with_hints_suppressed(|| condition(&mut next));
+        env.soft_diagnostics_since(mark);
+        if_false.replace(Some(exit?));
+        Ok(())
     })?;
     match if_false.into_inner() {
         Some(if_false) => flow.merge_loop_exit(if_false),
@@ -2121,13 +2129,18 @@ fn check_do_while<'a>(
     block: &impl CheckCommand,
     cnds: &WhileConditions,
 ) -> Result<(), QuasiTypeError> {
-    flow.with_loop(range, false, false, env, |flow| block.check(env, flow))?;
-    // See `check_while`: prime with a throwaway evaluation before the real one below.
-    flow.primed(env, |flow| {
-        check_and(&cnds.first, &cnds.remaining, env, flow, false)
+    let if_false = std::cell::RefCell::new(None);
+    flow.with_loop(range, false, true, env, |flow| {
+        block.check(env, flow)?;
+        flow.merge_continues(range)?;
+        let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
+        if_false.replace(Some(exit));
+        Ok(())
     })?;
-    let if_false = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
-    flow.merge(if_false)
+    match if_false.into_inner() {
+        Some(if_false) => flow.merge_loop_exit(if_false),
+        None => Ok(()),
+    }
 }
 
 fn check_for<'a>(
@@ -2302,8 +2315,18 @@ fn check_pc<'a>(
         let pc_ty = Ranged::new(pc.start, pc_ty, pc.end);
         let text = || pc.as_ref().map(Deref::deref).print();
         ranged_quasi_ty_to_ty(env, flow, &pc_ty, Some(&text)).map_err(QuasiTypeError::WithRange)?;
-        let old_flow = flow.split_on(pc_ty.into_inner(), true);
-        and_then(flow)?;
+        let range = env.range(&pc_ty);
+        let old_flow = flow.with_range(range, |flow| flow.split_on(pc_ty.into_inner(), true));
+        let skipped = old_flow.is_live() && !flow.is_live();
+        if !skipped {
+            and_then(flow)?;
+        } else if let Err(err) = and_then(flow).with_range(|| flow.range()) {
+            // A1203 would claim every path has quit; IRIS runs what follows a skipped command.
+            if !matches!(err.kind, TypeErrorKind::Unreachable) {
+                env.soft_diagnostic(err);
+            }
+            flow.mark_incomplete();
+        }
         flow.merge(old_flow)
     } else {
         and_then(flow)
@@ -2963,6 +2986,11 @@ impl CheckExprInner for Expr {
         flow: &mut Flow<'a>,
     ) -> Result<PowerTy, QuasiTypeError> {
         self.deref().to_power_ty(env, flow)
+    }
+
+    fn to_ty<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<Ty, QuasiTypeError> {
+        let end = self.ops.last().map_or(self.base.end, |op| op.end);
+        Ok(Ranged::new(self.base.start, self.deref(), end).to_ty(env, flow)?)
     }
 }
 
