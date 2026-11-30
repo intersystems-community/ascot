@@ -260,15 +260,19 @@ pub type Paren<T> = Wrap<StringEq!("("), T, StringEq!(")")>;
 
 pub type Brace<T> = Wrap<StringEq!("{"), T, StringEq!("}")>;
 
+pub type Ellipsis = StringEq!("...");
+// `args...` ends its list (IRIS: ERROR #1010; #5559 in a class), except in `$ZF(-100)`.
+pub type LastEllipsis<Rest = MGap> = (Ellipsis, FollowedBy<(Rest, StringEq!(")"))>);
+
 #[derive(Grammar)]
-pub enum MthArg {
+pub enum MthArg<E = LastEllipsis> {
     ByRef {
         dot: StringEq!("."),
         target: SetTarget,
     },
     Expr {
         expr: Ranged<Expr>,
-        expand: Option<StringEq!("...")>,
+        expand: Option<E>,
     },
 }
 
@@ -287,7 +291,7 @@ pub type ColExp = Prefix<MGapXMGap<StringEq!(":")>, Ranged<Expr>>;
 // trying `ExpColExp` and then `Expr` as separate alternatives re-parsed every argument, doubling
 // the work at each nesting level.
 #[derive(Grammar)]
-pub enum FunArgSource {
+pub enum FunArgSource<E = LastEllipsis> {
     ColonDefault(ColExp),
     Star {
         kw: StringEq!("*"),
@@ -295,7 +299,7 @@ pub enum FunArgSource {
     },
     Expr {
         expr: Ranged<Expr>,
-        tail: Option<Either<(MGapXMGap<StringEq!(":")>, Ranged<Expr>), StringEq!("...")>>,
+        tail: Option<Either<(MGapXMGap<StringEq!(":")>, Ranged<Expr>), E>>,
     },
     ByRef {
         dot: StringEq!("."),
@@ -315,7 +319,7 @@ pub enum FunArg {
     Normal {
         expr: Expr,
         // `args...`, meaningful only where a method argument is expected.
-        expand: Option<StringEq!("...")>,
+        expand: Option<LastEllipsis>,
     },
     ByRef {
         dot: StringEq!("."),
@@ -1572,14 +1576,15 @@ pub struct OpenArg {
     pub mnespace: Option<Prefix<StringEq!(":"), Expr>>,
 }
 
-pub type IOParameters = VecSep<IOParameter, StringEq!(":")>;
+// IRIS takes a gap only beside a value, not beside a `/KEY` or an omitted parameter.
+pub type IOParameters = MGapXMGap<VecSep<IOParameter, MGapXMGap<StringEq!(":")>>>;
 
 #[derive(Grammar)]
-pub struct IOParameter {
+pub struct IOParameter<Val = VecSep<Expr, StringEq!(",")>> {
     pub key: Option<(StringEq!("/"), Identifier)>,
     pub eq: Option<StringEq!("=")>,
     // `/args="-c","%U:%G",File`: a list for a parameter that takes one.
-    pub val: Option<VecSep<Expr, StringEq!(",")>>,
+    pub val: Option<Val>,
     pub ddd: Option<StringEq!("...")>,
 }
 
@@ -1609,8 +1614,8 @@ pub struct CloseArg {
 
 #[derive(Grammar)]
 pub enum CloseParameters {
-    One(OSString),
-    Many(Paren<VecSep<IOParameter, StringEq!(":")>>),
+    Many(Paren<IOParameters>),
+    One(IOParameter<Expr>),
 }
 
 #[derive(Grammar)]
@@ -2354,9 +2359,16 @@ pub struct Data(Vec<DataUnit>);
 #[tygr(hidden)]
 pub enum DataUnit {
     Txt(StringOf1<IsDataSafe>),
-    Str(JSDQString<Never>),
+    // On IRIS a string ends with its line; only a final backslash or Python's `"""` carries it on.
+    Str(Either<DocString, LineString>),
+    Quote(DQ),
     Brs(StringEq!("{"), Vec<DataUnit>, StringEq!("}")),
 }
+type TQ = StringEq!("\"\"\"");
+type DocOpen = Suffix<TQ, FollowedBy<(Vec<Either<LineString, IsNotDQOrNL>>, BareNL)>>;
+type DocString = Wrap<DocOpen, Raw<Vec<(NotFollowedBy<Either<TQ, ForeignBodyEnd>>, AnyChar)>>, TQ>;
+type LineString =
+    Wrap<DQ, Raw<Vec<Either<(BS, Either<StringEq!("\r\n"), AnyChar>), IsNotDQOrBSOrNL>>>, DQ>;
 
 char_class!(pub IsDataSafe, "xdata_safe", |ch| !matches!(
     ch,
@@ -3230,7 +3242,7 @@ pub struct FormalList(pub VecSep<Ranged<Formal>, Raw<(Space, StringEq!(","), Spa
 pub struct Formal {
     pub call_type: Option<Suffix<CallType, Space1>>,
     pub name: Ranged<LocalVariableName>,
-    pub variadic: Option<StringEq!("...")>,
+    pub variadic: Option<LastEllipsis<(Option<As<Type>>, Space)>>,
     pub as_type: Option<As<Type>>,
     pub default: Option<FormalDefault>,
 }
@@ -3715,7 +3727,7 @@ pub struct TryCommand {
 pub struct HCommand {
     pub kw: KwH,
     pub pc: Option<PostCondition>,
-    pub e: Option<CommandArgument<Expr>>,
+    pub e: Option<CommandArgument<VecSep<Expr, CommaSep<LGap>>>>,
 }
 
 #[derive(Grammar)]
@@ -3883,7 +3895,7 @@ keyword_command! {
         >,
     >;
     HaltCommand: KwHalt;
-    HangCommand: KwHang, e: CommandArgument<Expr>;
+    HangCommand: KwHang, e: CommandArgument<VecSep<Expr, CommaSep<LGap>>>;
     JobCommand: KwJob, args: CommandArgument<VecSep<JobArgument, CommaSep<LGap>>>;
     TStartCommand: KwTStart;
     TCommitCommand: KwTCommit;
@@ -5428,7 +5440,7 @@ pub enum FunctionCall {
         selector: Wrap<SGap, StringEq!("-100"), SGap>,
         flags: More<ArgOf<Expr>>,
         program: More<ArgOf<Expr>>,
-        args: Vec<More<ArgOf<Option<MthArg>>>>,
+        args: Vec<More<ArgOf<Option<MthArg<Ellipsis>>>>>,
         rp: StringEq!(")"),
     },
     ZFm1 {
@@ -6859,7 +6871,7 @@ pub type SpaceThen<T> = Prefix<SpaceOrTab, T>;
 pub struct ParameterEntry {
     pub by_ref: Option<StringEq!("&")>,
     pub param: Ranged<LocalVariableName>,
-    pub expand: Option<StringEq!("...")>,
+    pub expand: Option<LastEllipsis>,
     pub default: Option<Prefix<Raw<Wrap<MGap, StringEq!("="), MGap>>, LabelDefault>>,
 }
 

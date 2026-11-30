@@ -33,6 +33,18 @@ use crate::{
 // (%occInclude, %msql, %cspInclude, ...) but not %occErrors; a routine gets nothing.
 pub(crate) const CLASS_IMPLICIT_INCLUDES: &[&str] = &["%systemInclude"];
 
+// IRIS 2026.2: including any of these loads %systemInclude in its place, redefining nothing.
+const LOADS_SYSTEM_INCLUDE: &[&str] = &[
+    "%cspInclude",
+    "%msql",
+    "%occCacheDirect",
+    "%occCompiler",
+    "%occExtent",
+    "%occInclude",
+    "%occReference",
+    "%occTransaction",
+];
+
 // Macro name -> (arg list, if any; body text).
 #[derive(Clone)]
 pub struct MacroDefinition {
@@ -146,6 +158,9 @@ struct Origin {
 
 // Deeper than any real `#define` chain; a self-referential macro would otherwise expand forever.
 const MAX_MACRO_DEPTH: usize = 200;
+// Measured on IRIS 2026.2: it expands 65536 macro references on one line and refuses the next.
+const MAX_LINE_MACROS: usize = 65536;
+const MAX_STRING_LENGTH: usize = 3_641_144;
 
 impl Origin {
     fn top_level(range: std::ops::Range<usize>) -> Self {
@@ -339,16 +354,22 @@ impl SourceMap {
             return Some((&first.1, first.1.range.clone(), Fidelity::Inexact));
         }
         if !self.unbroken(i, j) {
-            let start = if first.2 {
+            let mut start = if first.2 {
                 at(first, start)
             } else {
                 first.1.range.start
             };
-            let end = if last.2 {
+            let mut end = if last.2 {
                 at(last, end)
             } else {
                 last.1.range.end
             };
+            // A body can paste a later argument before an earlier one.
+            if start > end {
+                let pieces = (self.vec[i..=j].iter()).filter(|piece| piece.1.uri == first.1.uri);
+                start = pieces.clone().map(|piece| piece.1.range.start).min()?;
+                end = pieces.map(|piece| piece.1.range.end).max()?;
+            }
             return Some((&first.1, start..end, Fidelity::Inexact));
         }
         // The document's own edges are no macro's.
@@ -604,6 +625,7 @@ impl WorkspaceStruct {
         todos: &mut TodoList<'_>,
         dones: &mut DoneList,
     ) -> Result<(), tygr::Error> {
+        let mut substitutions = 0;
         while let Some((unit, origin, precise)) = todos.pop() {
             match unit.as_ref() {
                 MacroedUnit::Plain(unit) => dones.push_plain(&unit.print(), &origin, precise),
@@ -630,11 +652,26 @@ impl WorkspaceStruct {
                                     .include_directives
                                     .push((origin.range.clone(), included_name.print()));
                             }
-                            dones.include_names.insert(included_name.print());
+                            // The cell is taken while the set itself expands: asking again panics.
+                            if LOADS_SYSTEM_INCLUDE.contains(&included_name.print().as_str())
+                                && !dones.include_names.contains("%systemInclude")
+                                && self.implicit_definitions.try_borrow_mut().is_ok()
+                            {
+                                let (set, names) = self.implicit_class_definitions();
+                                dones.include_names.extend(names);
+                                for (name, definition) in set {
+                                    if !definitions.contains_key(&name) {
+                                        definitions.insert(name, definition);
+                                    }
+                                }
+                            }
+                            let loaded = !dones.include_names.insert(included_name.print())
+                                && LOADS_SYSTEM_INCLUDE.contains(&included_name.print().as_str());
                             match self.resolve_include(&included_name.print()) {
                                 // IRIS processes a repeated `#include` once; this also ends
                                 // include cycles.
-                                Ok(Some(include)) if dones.included.contains_key(&include.0) => {}
+                                Ok(Some(include))
+                                    if loaded || dones.included.contains_key(&include.0) => {}
                                 Ok(Some(include)) => {
                                     let (inc_uri, inc_text, inc_units) = &*include;
                                     dones.note_included_file(inc_uri.clone(), inc_text);
@@ -680,6 +717,9 @@ impl WorkspaceStruct {
                         if origin.uri.is_none() {
                             dones.invocations.push(origin.range.clone());
                         }
+                        if origin.depth == 0 {
+                            substitutions = 0;
+                        }
                         let MacroCallStruct { name, args } = ddd.deref();
                         // The unit's own offsets, counted from its `$$$`, mapped into `origin`.
                         let unit_start = name.0.start - 3;
@@ -698,14 +738,28 @@ impl WorkspaceStruct {
                             );
                         }
                         let items = match def {
-                            Some(_) if origin.depth >= MAX_MACRO_DEPTH => {
+                            Some(_)
+                                if origin.depth >= MAX_MACRO_DEPTH
+                                    || substitutions == MAX_LINE_MACROS
+                                    || unit.print().encode_utf16().count() > MAX_STRING_LENGTH =>
+                            {
+                                substitutions = MAX_LINE_MACROS + 1;
                                 dones.note_unresolved(
                                     TypeErrorKind::MacroExpansionTooDeep { name: name.print() },
                                     &origin,
                                 );
-                                None
+                                (!compile_time).then(|| {
+                                    dones.push(&unit.print(), &origin, precise);
+                                    Vec::new()
+                                })
                             }
                             Some(def) if def.is_compile_time() => None,
+                            Some(_) if substitutions > MAX_LINE_MACROS => {
+                                dones.push(&format!("$$${}", name.print()), &origin, false);
+                                let args = <Vec<MacroedUnit>>::parse(&args.print())?.into_iter();
+                                let item = |unit| (Cow::Owned(unit), origin.clone(), false);
+                                Some(args.map(item).collect())
+                            }
                             // `$$$M` for an `M()` declared with no parameters: the parentheses
                             // are optional at the call. `$$$M(args)` on a parameterless `M` keeps
                             // the argument list: the body is typically a method name the
@@ -790,6 +844,7 @@ impl WorkspaceStruct {
                             }
                             _ => None,
                         };
+                        substitutions += usize::from(items.is_some());
                         // Not substituted -- `name` either isn't a `#define`d macro at all, is
                         // compile-time evaluated (e.g. `$$$ERROR`, resolved by `check::mod`
                         // instead) or its arity didn't match. Left as literal text, but its own
@@ -1054,6 +1109,8 @@ impl WorkspaceStruct {
                     let (inc_uri, inc_text, inc_units) = &*include;
                     let mut dones = DoneList::default();
                     dones.note_included_file(inc_uri.clone(), inc_text);
+                    let implicit = CLASS_IMPLICIT_INCLUDES.iter().map(|name| name.to_string());
+                    dones.include_names.extend(implicit);
                     let mut todos = TodoList::new(precise_items(inc_units, |range| {
                         Origin::top_level(0..0).for_included_file(inc_uri.clone(), range)
                     }));
