@@ -97,7 +97,7 @@ fn literal_or_host(expr: &ValueExpressionCore) -> bool {
 fn text(ident: &Ident) -> String {
     match ident {
         Ident::Simple(name) => name.print(),
-        Ident::Delimited(name) => name.print().trim_matches('"').replace("\"\"", "\""),
+        Ident::Delimited(name) => crate::check::types::unquoted(&name.print()),
     }
 }
 
