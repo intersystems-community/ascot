@@ -327,7 +327,7 @@ interface common {
     // overrides it field by field for one; `function` and `function-<name>` do the same for
     // intrinsic functions, `variable` and `variable-<name>` for system variables.
     record style {
-        // The format version it is written for; none is `1.0`.
+        // The format version it is written for, one that STYLE.md lists; none is `0.0.0`.
         version: option<string>,
         // An `If`, `Else` or `For` that governs the rest of its line instead of a `{ }` block.
         allow-braceless-control-flow: option<bool>,

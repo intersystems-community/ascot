@@ -94,9 +94,12 @@ values applied in order:
 const quiet = await createWorkspace(undefined, undefined, ["off:hint,information"]);
 ```
 
-`createWorkspace` and `setStyle` reject a style whose `version` is of another major than `1`,
-such as `"2.0"`, or whose `indent.unit` isn't spaces or a tab; `setStyle` then leaves the style
-in force. A key that `Style` doesn't declare is ignored, where the command line refuses a style
+`createWorkspace` and `setStyle` reject a style whose `version` this package doesn't read, such
+as `"0.2.0"`, or whose `indent.unit` isn't spaces or a tab; `setStyle` then leaves the style in
+force. The package reads `"0.1.0"` and the versions that share its first two numbers, and
+`"0.0.0"`, which a style without `version` is;
+[STYLE.md](https://github.com/intersystems-community/ascot/blob/main/STYLE.md#version) lists the
+versions. A key that `Style` doesn't declare is ignored, where the command line refuses a style
 file that holds one, and a `version` that is a number, not a string, is a `TypeError`.
 
 Load every file of a project into one `Workspace` so cross-file references resolve, and
