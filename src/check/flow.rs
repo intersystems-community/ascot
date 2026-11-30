@@ -305,7 +305,9 @@ impl<'a> Flow<'a> {
 
     // `label` returns for this flow, so its returns are held to this flow's.
     pub(crate) fn share_output(&self, label: &OnceCell<OutputCell>) {
-        let _ = label.set(self.shared.output.clone());
+        if self.is_live() {
+            let _ = label.set(self.shared.output.clone());
+        }
     }
 
     // Falling off the end of a body is a tail call of the label that follows it: that label

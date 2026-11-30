@@ -2305,16 +2305,14 @@ fn check_pc<'a>(
         let range = env.range(&pc_ty);
         let old_flow = flow.with_range(range, |flow| flow.split_on(pc_ty.into_inner(), true));
         let skipped = old_flow.is_live() && !flow.is_live();
-        match and_then(flow) {
-            Err(err) if skipped => {
-                let err = err.into_error(|| flow.range());
-                // A1203 would claim every path has quit; IRIS runs what follows a skipped command.
-                if !matches!(err.kind, TypeErrorKind::Unreachable) {
-                    env.soft_diagnostic(err);
-                }
-                flow.mark_incomplete();
+        if !skipped {
+            and_then(flow)?;
+        } else if let Err(err) = and_then(flow).with_range(|| flow.range()) {
+            // A1203 would claim every path has quit; IRIS runs what follows a skipped command.
+            if !matches!(err.kind, TypeErrorKind::Unreachable) {
+                env.soft_diagnostic(err);
             }
-            checked => checked?,
+            flow.mark_incomplete();
         }
         flow.merge(old_flow)
     } else {
