@@ -74,7 +74,7 @@ pub(crate) trait Resolver {
         vec!["SQLUser".to_string()]
     }
     fn table(&self, schema: &str, table: &str) -> Lookup<Option<Columns>>;
-    fn procedure(&self, schema: &str, name: &str) -> Lookup<ProcInfo>;
+    fn procedure(&self, schema: &str, name: &str) -> Lookup<Option<ProcInfo>>;
     fn report(&self, kind: TypeErrorKind, range: &Range<usize>);
 }
 
@@ -622,7 +622,8 @@ mod tests {
         on_both(text, None).0
     }
 
-    // Two tables and a view, a method and a class query; what gets reported, as `CODE at offset`.
+    // Two tables and a view, a method, a class query and a name two declarations claim; what gets
+    // reported, as `CODE at offset`.
     struct Mock(std::cell::RefCell<Vec<String>>);
 
     impl Resolver for Mock {
@@ -641,18 +642,19 @@ mod tests {
             }
         }
 
-        fn procedure(&self, _: &str, name: &str) -> Lookup<ProcInfo> {
+        fn procedure(&self, _: &str, name: &str) -> Lookup<Option<ProcInfo>> {
             match name.to_ascii_uppercase().as_str() {
-                "T_COUNT" => Lookup::Found(ProcInfo {
+                "T_COUNT" => Lookup::Found(Some(ProcInfo {
                     is_query: false,
                     takes: 0,
                     variadic: false,
-                }),
-                "T_BYNAME" => Lookup::Found(ProcInfo {
+                })),
+                "T_BYNAME" => Lookup::Found(Some(ProcInfo {
                     is_query: true,
                     takes: 1,
                     variadic: false,
-                }),
+                })),
+                "T_BOTH" => Lookup::Found(None),
                 _ => Lookup::Missing,
             }
         }
@@ -684,6 +686,8 @@ mod tests {
             "INSERT INTO Demo.T (Name) SELECT Name FROM Demo.U",
             "SELECT %ID, x__classname FROM Demo.T t WHERE t.* IS NULL",
             "SELECT Demo.T_Count() FROM Demo.T",
+            // A name two declarations claim is found, and checked no further.
+            "SELECT Demo.T_Both(1, 2) FROM Demo.T_Both()",
             // A function without a schema may be a built-in.
             "SELECT Nope() FROM Demo.T",
             "THROUGH FOREIGN SERVER s SELECT Nope FROM Demo.Nope",
