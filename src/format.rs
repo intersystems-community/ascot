@@ -155,6 +155,8 @@ struct Pass<'a> {
     // Behind a macro call IRIS computes that stands as a command: it may govern the rest of its
     // line (measured: `##expression("if 0 ")` before a `For` block).
     behind_call: bool,
+    // Where the edits found so far start a new line.
+    breaks: Vec<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -190,6 +192,7 @@ impl<'a> Pass<'a> {
             findings: vec![],
             offsets: false,
             behind_call: false,
+            breaks: vec![],
         }
     }
 
@@ -595,7 +598,8 @@ impl<'a> Pass<'a> {
     // the span is whitespace alone (a comment or `#` line in it stays where it is) and, for a
     // break, `indent` gives the added line's indentation. Nothing joins a line that holds a macro
     // call left as written: what IRIS puts there may end in a comment that would swallow what
-    // follows (measured: `#define N ##expression(42) // n`).
+    // follows (measured: `#define N ##expression(42) // n`). A line break that an edit of this
+    // walk puts between the call and the gap parts them, so one run of the formatter is final.
     fn gap(
         &mut self,
         wanted: bool,
@@ -606,12 +610,13 @@ impl<'a> Pass<'a> {
         ctx: Ctx,
     ) {
         let between = self.slice(span.clone());
-        let start = self.base + span.start;
+        let (start, end) = (self.base + span.start, self.base + span.end);
         let line = |offset| self.map.expanded_olc.position(offset).line;
         let kept = &self.map.kept[..self.map.kept.partition_point(|&end| end <= start)];
-        if ctx.line
-            || between.contains('\n') == wanted
-            || !wanted && kept.last().is_some_and(|&end| line(end) == line(start))
+        let held = |&call: &usize| {
+            line(call) == line(start) && !self.breaks.iter().any(|at| (call..=start).contains(at))
+        };
+        if ctx.line || between.contains('\n') == wanted || !wanted && kept.last().is_some_and(held)
         {
             return;
         }
@@ -620,7 +625,11 @@ impl<'a> Pass<'a> {
             false => Some(" ".to_string()),
         };
         let fix = fix.filter(|_| ctx.block && between.trim().is_empty());
+        let (breaks, found) = (wanted && fix.is_some(), self.findings.len());
         self.report(kind(Break(wanted)), at, span, fix);
+        if breaks && found < self.findings.len() {
+            self.breaks.push(end);
+        }
     }
 }
 
