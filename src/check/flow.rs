@@ -1120,7 +1120,9 @@ impl<'a> Flow<'a> {
         let node = match source.to_maybe_ty(env) {
             MaybeTy::Undefined => None,
             MaybeTy::Plain(_) => Some(source),
-            MaybeTy::Maybe(_) => Some(env.merge_power_ty(self.handle_get(local.clone())?, source)),
+            MaybeTy::Maybe(ty) => {
+                Some(env.merge_power_ty(self.handle_get(local.clone())?, ty.into()))
+            }
         };
         if let Some(node) = node {
             self.handle_set(local.clone(), node, range)?;
