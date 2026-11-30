@@ -730,7 +730,8 @@ impl CheckExprInner for cos::FunctionCall {
                 ..
             } => {
                 require_public(env, flow, reference.deref(), "$QUERY", true)?;
-                if let Left(local) = target_as_local(env, flow, reference)? {
+                if let Left(mut local) = target_as_local(env, flow, reference)? {
+                    local.subs.push(Ty::Any);
                     flow.handle_get(local)?;
                 }
                 check_read_args(env, flow, [arg(direction)], "%String")?;
@@ -1849,6 +1850,10 @@ fn check_data<'a>(
         Right(_) => return check_data_opaque(env, flow, target),
     };
     let new_ty = flow.handle_get(variable.clone())?.to_maybe_ty(env);
+    if new_ty.maybe_undefined() {
+        let (name, subs) = (variable.name.clone(), vec![Ty::Any]);
+        flow.handle_get(Local { name, subs })?;
+    }
     let maybe_subscript = flow.subscriptable(&variable.name)?;
     let var = flow.fresh();
     let mut cases = vec![];
