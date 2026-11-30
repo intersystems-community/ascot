@@ -151,8 +151,10 @@ fn workspace_roots(params: &serde_json::Value) -> Vec<PathBuf> {
     roots
 }
 
+// `to_file_path` does not check the scheme: it gives `git:/dir/Foo.cls` the path `/dir/Foo.cls`.
 fn uri_to_path(uri: &str) -> Option<PathBuf> {
-    url::Url::parse(uri).ok()?.to_file_path().ok()
+    let url = url::Url::parse(uri).ok()?;
+    url.to_file_path().ok().filter(|_| url.scheme() == "file")
 }
 
 // The workspace key for a document the client names. Clients spell `file:` uris differently
@@ -774,5 +776,7 @@ mod tests {
     fn a_non_file_uri_is_its_own_key() {
         let uri: Uri = "untitled:Untitled-1".parse().unwrap();
         assert_eq!(workspace_key(&uri), "untitled:Untitled-1");
+        let uri: Uri = "git:/dir/Foo.cls?ref".parse().unwrap();
+        assert_eq!(workspace_key(&uri), "git:/dir/Foo.cls?ref");
     }
 }
