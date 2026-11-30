@@ -425,7 +425,8 @@ type_error_kinds! {
     /// another class. IRIS accepts the declared class or a subclass of it, and refuses any other
     /// class or a dropped return type (`ERROR #5478`). An object class's subclass is reported too:
     /// a caller that knows only the superclass may pass the declared class, and the override then
-    /// fails when it runs. Use the classes the superclass declares.
+    /// fails when it runs. An `Output` formal argument may name a subclass, since the method only
+    /// produces its value. Use the classes the superclass declares.
     ///
     /// ```objectscript rejected
     /// Class Demo.OverrideRefused Extends %Persistent
@@ -2781,7 +2782,9 @@ type_error_kinds! {
     /// happens when it is assigned under a condition or killed on one branch. A `$Data`, `$Order`
     /// or `$ListNext` call that found nothing to fetch also leaves its value argument undefined.
     /// IRIS compiles the code and raises `<UNDEFINED>` when a branch without the value runs. Assign
-    /// the variable on every branch, or read it through `$Get`.
+    /// the variable on every branch, or read it through `$Get`. The value of a call to a method
+    /// that declares no return type is reported too: the call gets what the method returns, and
+    /// IRIS raises `<COMMAND>` when it returns nothing. Declare the return type with `As`.
     ///
     /// ```objectscript raises=<UNDEFINED> do ##class(Demo.MaybeUndefined).Label(1)
     /// Class Demo.MaybeUndefined

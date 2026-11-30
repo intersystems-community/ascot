@@ -414,6 +414,7 @@ macro_rules! leaf {
 }
 leaf!(
     Integer,
+    DataTypeCore,
     VectorDataTypeCore,
     QuotableCore<TimestampAddInterval>,
     QuotableCore<TimestampDiffInterval>,

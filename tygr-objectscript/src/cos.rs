@@ -957,14 +957,17 @@ pub trait Keyword: Grammar {
     const ABBR: Option<&'static str>;
 }
 
+// IRIS reads a name to its last letter: `ZPM` is not `ZP`, nor `$ZVERNUM` `$ZV`.
+type Name<T> = (T, NotFollowedBy<IsAlphabetic>);
+
 macro_rules! keywords {
     ($kind:ident, $names:ident [$($extra:literal),*]; $($name:ident: $full:literal $(/ $abbr:literal $(not before $next:ty)?)?;)*) => {
         $(
             #[derive(Grammar)]
             #[tygr(inline)]
             pub enum $name {
-                Full(StringEqCI!($full)),
-                $(Abbr(StringEqCI!($abbr) $(, NotFollowedBy<$next>)?),)?
+                Full(Name<StringEqCI!($full)>),
+                $(Abbr(Name<StringEqCI!($abbr)> $(, NotFollowedBy<$next>)?),)?
             }
 
             impl Keyword for $name {
@@ -1690,73 +1693,71 @@ pub struct ElseBranch {
 
 #[derive(Grammar)]
 pub enum SpecialVariable {
-    DEVICE(Either<StringEqCI!("DEVICE"), StringEqCI!("D")>),
+    DEVICE(Name<Either<StringEqCI!("DEVICE"), StringEqCI!("D")>>),
 
-    ESTACK(Either<StringEqCI!("ESTACK"), StringEqCI!("ES")>),
-    ETRAP(Either<StringEqCI!("ETRAP"), StringEqCI!("ET")>),
-    ECODE(Either<StringEqCI!("ECODE"), StringEqCI!("EC")>),
+    ESTACK(Name<Either<StringEqCI!("ESTACK"), StringEqCI!("ES")>>),
+    ETRAP(Name<Either<StringEqCI!("ETRAP"), StringEqCI!("ET")>>),
+    ECODE(Name<Either<StringEqCI!("ECODE"), StringEqCI!("EC")>>),
 
-    HALT(StringEqCI!("HALT")),
-    HOROLOG(Either<StringEqCI!("HOROLOG"), StringEqCI!("H")>),
+    HALT(Name<StringEqCI!("HALT")>),
+    HOROLOG(Name<Either<StringEqCI!("HOROLOG"), StringEqCI!("H")>>),
 
-    IO(Either<StringEqCI!("IO"), StringEqCI!("I")>),
+    IO(Name<Either<StringEqCI!("IO"), StringEqCI!("I")>>),
 
-    JOB(Either<StringEqCI!("JOB"), StringEqCI!("J")>),
+    JOB(Name<Either<StringEqCI!("JOB"), StringEqCI!("J")>>),
 
-    KEY(Either<StringEqCI!("KEY"), StringEqCI!("K")>),
+    KEY(Name<Either<StringEqCI!("KEY"), StringEqCI!("K")>>),
 
-    MvSysRetCode(StringEqCI!("mvsysretcode")),
-    MVAM(StringEqCI!("MVAM")),
-    MVVM(StringEqCI!("MVVM")),
-    MVSM(StringEqCI!("MVSM")),
+    MvSysRetCode(Name<StringEqCI!("mvsysretcode")>),
+    MVAM(Name<StringEqCI!("MVAM")>),
+    MVVM(Name<StringEqCI!("MVVM")>),
+    MVSM(Name<StringEqCI!("MVSM")>),
 
-    NAMESPACE(StringEqCI!("NAMESPACE")),
+    NAMESPACE(Name<StringEqCI!("NAMESPACE")>),
 
-    PRINCIPAL(Either<StringEqCI!("PRINCIPAL"), StringEqCI!("P")>),
+    PRINCIPAL(Name<Either<StringEqCI!("PRINCIPAL"), StringEqCI!("P")>>),
 
-    QUIT(Either<StringEqCI!("QUIT"), StringEqCI!("Q")>),
+    QUIT(Name<Either<StringEqCI!("QUIT"), StringEqCI!("Q")>>),
 
-    ROLES(StringEqCI!("ROLES")),
+    ROLES(Name<StringEqCI!("ROLES")>),
 
-    // `ST` followed by a letter is `$STORAGE`, below.
-    STACK(Either<StringEqCI!("STACK"), (StringEqCI!("ST"), NotFollowedBy<IsAlphabetic>)>),
-    SYSTEM(Either<StringEqCI!("SYSTEM"), StringEqCI!("SY")>),
-    STORAGE(Either<StringEqCI!("STORAGE"), StringEqCI!("S")>),
+    STACK(Name<Either<StringEqCI!("STACK"), StringEqCI!("ST")>>),
+    SYSTEM(Name<Either<StringEqCI!("SYSTEM"), StringEqCI!("SY")>>),
+    STORAGE(Name<Either<StringEqCI!("STORAGE"), StringEqCI!("S")>>),
 
-    THROWOBJ(StringEqCI!("THROWOBJ")),
-    TLEVEL(Either<StringEqCI!("TLEVEL"), StringEqCI!("TL")>),
-    THIS(StringEqCI!("THIS")),
-    TID(StringEqCI!("TID")),
-    TEST(Either<StringEqCI!("TEST"), (StringEqCI!("T"), NotFollowedBy<IsAlphabetic>)>),
+    THROWOBJ(Name<StringEqCI!("THROWOBJ")>),
+    TLEVEL(Name<Either<StringEqCI!("TLEVEL"), StringEqCI!("TL")>>),
+    THIS(Name<StringEqCI!("THIS")>),
+    TID(Name<StringEqCI!("TID")>),
+    TEST(Name<Either<StringEqCI!("TEST"), StringEqCI!("T")>>),
 
-    USERNAME(StringEqCI!("USERNAME")),
+    USERNAME(Name<StringEqCI!("USERNAME")>),
 
-    X(StringEqCI!("X")),
-    Y(StringEqCI!("Y")),
+    X(Name<StringEqCI!("X")>),
+    Y(Name<StringEqCI!("Y")>),
 
-    ZCHILD(Either<StringEqCI!("ZCHILD"), StringEqCI!("ZC")>),
-    ZEOF(StringEqCI!("ZEOF")),
-    ZEOS(StringEqCI!("ZEOS")),
-    ZERROR(Either<StringEqCI!("ZERROR"), StringEqCI!("ZE")>),
-    ZHOROLOG(Either<StringEqCI!("ZHOROLOG"), StringEqCI!("ZH")>),
-    ZIO(Either<StringEqCI!("ZIO"), (StringEqCI!("ZI"), NotFollowedBy<IsAlphabetic>)>),
-    ZJOB(Either<StringEqCI!("ZJOB"), StringEqCI!("ZJ")>),
-    ZMODE(Either<StringEqCI!("ZMODE"), StringEqCI!("ZM")>),
-    ZNAME(Either<StringEqCI!("ZNAME"), (StringEqCI!("ZN"), NotFollowedBy<IsAlphabetic>)>),
-    ZNSPACE(StringEqCI!("ZNSPACE")),
-    ZORDER(Either<StringEqCI!("ZORDER"), StringEqCI!("ZO")>),
-    // `ZP` followed by a letter is `$ZPI` or `$ZPOS`, below.
-    ZPARENT(Either<StringEqCI!("ZPARENT"), (StringEqCI!("ZP"), NotFollowedBy<IsAlphabetic>)>),
-    ZPI(StringEqCI!("ZPI")),
-    ZPOS(Either<StringEqCI!("ZPOSITION"), StringEqCI!("ZPOS")>),
-    ZREFERENCE(Either<StringEqCI!("ZREFERENCE"), StringEqCI!("ZR")>),
-    ZSTORAGE(Either<StringEqCI!("ZSTORAGE"), StringEqCI!("ZS")>),
-    ZTIMESTAMP(Either<StringEqCI!("ZTIMESTAMP"), StringEqCI!("ZTS")>),
-    ZTIMEZONE(Either<StringEqCI!("ZTIMEZONE"), StringEqCI!("ZTZ")>),
-    ZTRAP(Either<StringEqCI!("ZTRAP"), StringEqCI!("ZT")>),
-    ZVERSION(Either<StringEqCI!("ZVERSION"), StringEqCI!("ZV")>),
-    ZA(StringEqCI!("ZA")),
-    ZB(StringEqCI!("ZB")),
+    ZCHILD(Name<Either<StringEqCI!("ZCHILD"), StringEqCI!("ZC")>>),
+    ZEOF(Name<StringEqCI!("ZEOF")>),
+    ZEOS(Name<StringEqCI!("ZEOS")>),
+    ZERROR(Name<Either<StringEqCI!("ZERROR"), StringEqCI!("ZE")>>),
+    ZHOROLOG(Name<Either<StringEqCI!("ZHOROLOG"), StringEqCI!("ZH")>>),
+    ZIO(Name<Either<StringEqCI!("ZIO"), StringEqCI!("ZI")>>),
+    ZJOB(Name<Either<StringEqCI!("ZJOB"), StringEqCI!("ZJ")>>),
+    ZMODE(Name<Either<StringEqCI!("ZMODE"), StringEqCI!("ZM")>>),
+    ZNAME(Name<Either<StringEqCI!("ZNAME"), StringEqCI!("ZN")>>),
+    ZNSPACE(Name<StringEqCI!("ZNSPACE")>),
+    ZORDER(Name<Either<StringEqCI!("ZORDER"), StringEqCI!("ZO")>>),
+    ZPARENT(Name<Either<StringEqCI!("ZPARENT"), StringEqCI!("ZP")>>),
+    ZPI(Name<StringEqCI!("ZPI")>),
+    ZPOS(Name<Either<StringEqCI!("ZPOSITION"), StringEqCI!("ZPOS")>>),
+    ZREFERENCE(Name<Either<StringEqCI!("ZREFERENCE"), StringEqCI!("ZR")>>),
+    ZSTORAGE(Name<Either<StringEqCI!("ZSTORAGE"), StringEqCI!("ZS")>>),
+    ZTIMESTAMP(Name<Either<StringEqCI!("ZTIMESTAMP"), StringEqCI!("ZTS")>>),
+    ZTIMEZONE(Name<Either<StringEqCI!("ZTIMEZONE"), StringEqCI!("ZTZ")>>),
+    ZTRAP(Name<Either<StringEqCI!("ZTRAP"), StringEqCI!("ZT")>>),
+    ZVERSION(Name<Either<StringEqCI!("ZVERSION"), StringEqCI!("ZV")>>),
+    ZA(Name<StringEqCI!("ZA")>),
+    ZB(Name<StringEqCI!("ZB")>),
     // Anything else spelled like one: accepted here, reported by the checker.
     Unknown(StringOf1<IsAlphabetic>),
 }
@@ -1937,6 +1938,8 @@ char_class!(pub IsSymbolRest, "letter/digit/%", |ch| {
     is_letter(ch) || ch.is_ascii_digit() || ch == '%'
 });
 char_class!(pub IsKeywordValue, "keyword name (i.e., letters, digits, or one of \"_%./-\")", |ch| is_letter(ch) || ch.is_ascii_digit() || matches!(ch, '_' | '/' | '-' | '%' | '.'));
+// Not `is_whitespace`: IRIS 2026.2 reads U+00A0 or U+3000 as a character of the value, not a space.
+char_class!(pub IsKeywordText, "keyword text (i.e., anything but a space or one of `\"(),:;=[]{}`)", |ch| !matches!(ch, ' ' | '\t' | '\n' | '\r' | '"' | '(' | ')' | ',' | ':' | ';' | '=' | '[' | ']' | '{' | '}'));
 char_class!(pub IsWhitespace, "whitespace", |ch| ch.is_whitespace());
 char_class!(pub IsNotNL, "not_newline", |ch| ch != '\n');
 
@@ -2390,13 +2393,8 @@ pub struct TypeParam {
 type WithSpace<X> = (X, Space);
 
 #[derive(Grammar)]
-pub enum KeywordValueEnum {
-    // `Data = (Tags(ELEMENTS))` names a collection's subvalues as an index key does, but IRIS
-    // reads this form case-sensitively, unlike the `On` clause's.
-    Atom(
-        StringOf1<IsKeywordValue>,
-        Option<Either<StringEq!("(KEYS)"), StringEq!("(ELEMENTS)")>>,
-    ),
+pub enum KeywordValueEnum<Bare> {
+    Atom(Bare),
     String(OSString),
     OS(StringEq!("{"), OSText, StringEq!("}")),
     Paren(
@@ -2407,7 +2405,16 @@ pub enum KeywordValueEnum {
 }
 
 #[derive(Grammar)]
-pub struct KeywordValue(Raw<KeywordValueEnum>);
+pub struct KeywordValue<Bare = KeywordName>(Raw<KeywordValueEnum<Bare>>);
+
+// `Data = (Tags(ELEMENTS))` names a collection's subvalues as an index key does, but IRIS
+// reads this form case-sensitively, unlike the `On` clause's.
+pub type KeywordName = (
+    StringOf1<IsKeywordValue>,
+    Option<Either<StringEq!("(KEYS)"), StringEq!("(ELEMENTS)")>>,
+);
+pub type KeywordText = KeywordValue<StringOf1<IsKeywordText>>;
+pub type KeywordSqlName = KeywordValue<Either<(sql::Identifier, KeywordEnd), KeywordName>>;
 
 // The class may be `..#NAME`, a class parameter's value, in ascot's declarations (see
 // `SignatureType`).
@@ -2555,13 +2562,13 @@ pub enum ClassKeyword {
     // `""` is how IRIS writes "no class type", on every non-persistent class it exports.
     ClassType(Valued<StringEqCI!("ClassType"), Either<ClassType, StringEq!("\"\"")>>),
     ClientDataType(Valued<StringEqCI!("ClientDataType"), KeywordValue>),
-    ClientName(Valued<StringEqCI!("ClientName"), KeywordValue>),
+    ClientName(Valued<StringEqCI!("ClientName"), KeywordText>),
     CompileAfter(Valued<StringEqCI!("CompileAfter"), KeywordValue>),
     DdlAllowed(Flag<StringEqCI!("DdlAllowed")>),
     DependsOn(Valued<StringEqCI!("DependsOn"), KeywordValue>),
     Deprecated(Flag<StringEqCI!("Deprecated")>),
     Final(Flag<StringEqCI!("Final")>),
-    GeneratedBy(Valued<StringEqCI!("GeneratedBy"), KeywordValue>),
+    GeneratedBy(Valued<StringEqCI!("GeneratedBy"), KeywordText>),
     Hidden(Flag<StringEqCI!("Hidden")>),
     Inheritance(Valued<StringEqCI!("Inheritance"), Inheritance>),
     Language(Valued<StringEqCI!("Language"), MethodLanguage>),
@@ -2576,10 +2583,10 @@ pub enum ClassKeyword {
     SoapBindingStyle(Valued<StringEqCI!("SoapBindingStyle"), KeywordValue>),
     SoapBodyUse(Valued<StringEqCI!("SoapBodyUse"), KeywordValue>),
     SqlCategory(Valued<StringEqCI!("SqlCategory"), KeywordValue>),
-    SqlRowIdName(Valued<StringEqCI!("SqlRowIdName"), KeywordValue>),
+    SqlRowIdName(Valued<StringEqCI!("SqlRowIdName"), KeywordSqlName>),
     SqlRowIdPrivate(Flag<StringEqCI!("SqlRowIdPrivate")>),
-    SqlTableName(Valued<StringEqCI!("SqlTableName"), KeywordValue>),
-    StorageStrategy(Valued<StringEqCI!("StorageStrategy"), KeywordValue>),
+    SqlTableName(Valued<StringEqCI!("SqlTableName"), KeywordSqlName>),
+    StorageStrategy(Valued<StringEqCI!("StorageStrategy"), KeywordText>),
     System(Valued<StringEqCI!("System"), KeywordValue>),
     ViewQuery(Valued<StringEqCI!("ViewQuery"), KeywordValue>),
 }
@@ -2633,9 +2640,9 @@ impl HasMemberKeyword for ProjectionKeyword {
 pub enum MethodKeyword {
     Member(MemberKeyword),
     Abstract(Flag<StringEqCI!("Abstract")>),
-    ClientName(Valued<StringEqCI!("ClientName"), KeywordValue>),
+    ClientName(Valued<StringEqCI!("ClientName"), KeywordText>),
     CodeMode(Valued<StringEqCI!("CodeMode"), CodeMode>),
-    ExternalProcName(Valued<StringEqCI!("ExternalProcName"), KeywordValue>),
+    ExternalProcName(Valued<StringEqCI!("ExternalProcName"), KeywordText>),
     Final(Flag<StringEqCI!("Final")>),
     ForceGenerate(Flag<StringEqCI!("ForceGenerate")>),
     GenerateAfter(Valued<StringEqCI!("GenerateAfter"), KeywordValue>),
@@ -2648,14 +2655,14 @@ pub enum MethodKeyword {
     Requires(Valued<StringEqCI!("Requires"), KeywordValue>),
     ReturnResultsets(Flag<StringEqCI!("ReturnResultsets")>),
     ServerOnly(Valued<StringEqCI!("ServerOnly"), Bit>),
-    SoapAction(Valued<StringEqCI!("SoapAction"), KeywordValue>),
+    SoapAction(Valued<StringEqCI!("SoapAction"), KeywordText>),
     SoapBindingStyle(Valued<StringEqCI!("SoapBindingStyle"), KeywordValue>),
     SoapBodyUse(Valued<StringEqCI!("SoapBodyUse"), KeywordValue>),
-    SoapMessageName(Valued<StringEqCI!("SoapMessageName"), KeywordValue>),
-    SoapNameSpace(Valued<StringEqCI!("SoapNameSpace"), KeywordValue>),
-    SoapRequestMessage(Valued<StringEqCI!("SoapRequestMessage"), KeywordValue>),
-    SoapTypeNameSpace(Valued<StringEqCI!("SoapTypeNameSpace"), KeywordValue>),
-    SqlName(Valued<StringEqCI!("SqlName"), KeywordValue>),
+    SoapMessageName(Valued<StringEqCI!("SoapMessageName"), KeywordText>),
+    SoapNameSpace(Valued<StringEqCI!("SoapNameSpace"), KeywordText>),
+    SoapRequestMessage(Valued<StringEqCI!("SoapRequestMessage"), KeywordText>),
+    SoapTypeNameSpace(Valued<StringEqCI!("SoapTypeNameSpace"), KeywordText>),
+    SqlName(Valued<StringEqCI!("SqlName"), KeywordSqlName>),
     SqlProc(Flag<StringEqCI!("SqlProc")>),
     SqlRoutine(Valued<StringEqCI!("SqlRoutine"), KeywordValue>),
     WebMethod(Flag<StringEqCI!("WebMethod")>),
@@ -2678,7 +2685,7 @@ pub enum PropertyKeyword {
     Aliases(Valued<StringEqCI!("Aliases"), KeywordValue>),
     Calculated(Flag<StringEqCI!("Calculated")>),
     Cardinality(Valued<StringEqCI!("Cardinality"), Cardinality>),
-    ClientName(Valued<StringEqCI!("ClientName"), KeywordValue>),
+    ClientName(Valued<StringEqCI!("ClientName"), KeywordText>),
     Collection(Valued<StringEqCI!("Collection"), KeywordValue>),
     ComputeLocalOnly(Flag<StringEqCI!("ComputeLocalOnly")>),
     Deferred(Flag<StringEqCI!("Deferred")>),
@@ -2696,8 +2703,8 @@ pub enum PropertyKeyword {
     SqlComputeCode(Valued<StringEqCI!("SqlComputeCode"), KeywordValue>),
     SqlComputed(Flag<StringEqCI!("SqlComputed")>),
     SqlComputeOnChange(Valued<StringEqCI!("SqlComputeOnChange"), KeywordValue>),
-    SqlFieldName(Valued<StringEqCI!("SqlFieldName"), KeywordValue>),
-    SqlListDelimiter(Valued<StringEqCI!("SqlListDelimiter"), KeywordValue>),
+    SqlFieldName(Valued<StringEqCI!("SqlFieldName"), KeywordSqlName>),
+    SqlListDelimiter(Valued<StringEqCI!("SqlListDelimiter"), KeywordText>),
     SqlListType(Valued<StringEqCI!("SqlListType"), KeywordValue>),
     Transient(Flag<StringEqCI!("Transient")>),
 }
@@ -2707,10 +2714,10 @@ pub enum PropertyKeyword {
 pub enum ParameterKeyword {
     Member(MemberKeyword),
     Abstract(Flag<StringEqCI!("Abstract")>),
-    Constraint(Valued<StringEqCI!("Constraint"), KeywordValue>),
+    Constraint(Valued<StringEqCI!("Constraint"), KeywordText>),
     Encoded(Flag<StringEqCI!("Encoded")>),
     Final(Flag<StringEqCI!("Final")>),
-    Flags(Valued<StringEqCI!("Flags"), KeywordValue>),
+    Flags(Valued<StringEqCI!("Flags"), KeywordText>),
 }
 
 #[derive(Grammar)]
@@ -2737,7 +2744,7 @@ pub enum IndexKeyword {
     IdKey(Flag<StringEqCI!("IdKey")>),
     PrimaryKey(Flag<StringEqCI!("PrimaryKey")>),
     ShardKey(Flag<StringEqCI!("ShardKey")>),
-    SqlName(Valued<StringEqCI!("SqlName"), KeywordValue>),
+    SqlName(Valued<StringEqCI!("SqlName"), KeywordSqlName>),
     Type(Valued<StringEqCI!("Type"), IndexType>),
     Unique(Flag<StringEqCI!("Unique")>),
 }
@@ -2746,17 +2753,17 @@ pub enum IndexKeyword {
 #[derive(Grammar)]
 pub enum QueryKeyword {
     Member(MemberKeyword),
-    ClientName(Valued<StringEqCI!("ClientName"), KeywordValue>),
+    ClientName(Valued<StringEqCI!("ClientName"), KeywordText>),
     Final(Flag<StringEqCI!("Final")>),
     Private(Flag<StringEqCI!("Private")>),
     Requires(Valued<StringEqCI!("Requires"), KeywordValue>),
     SoapBindingStyle(Valued<StringEqCI!("SoapBindingStyle"), KeywordValue>),
     SoapBodyUse(Valued<StringEqCI!("SoapBodyUse"), KeywordValue>),
-    SoapNameSpace(Valued<StringEqCI!("SoapNameSpace"), KeywordValue>),
-    SqlName(Valued<StringEqCI!("SqlName"), KeywordValue>),
+    SoapNameSpace(Valued<StringEqCI!("SoapNameSpace"), KeywordText>),
+    SqlName(Valued<StringEqCI!("SqlName"), KeywordSqlName>),
     SqlProc(Flag<StringEqCI!("SqlProc")>),
     SqlView(Flag<StringEqCI!("SqlView")>),
-    SqlViewName(Valued<StringEqCI!("SqlViewName"), KeywordValue>),
+    SqlViewName(Valued<StringEqCI!("SqlViewName"), KeywordSqlName>),
     WebMethod(Flag<StringEqCI!("WebMethod")>),
 }
 
@@ -2769,10 +2776,10 @@ pub enum TriggerKeyword {
     Final(Flag<StringEqCI!("Final")>),
     Foreach(Valued<StringEqCI!("Foreach"), KeywordValue>),
     Language(Valued<StringEqCI!("Language"), KeywordValue>),
-    NewTable(Valued<StringEqCI!("NewTable"), KeywordValue>),
-    OldTable(Valued<StringEqCI!("OldTable"), KeywordValue>),
+    NewTable(Valued<StringEqCI!("NewTable"), KeywordSqlName>),
+    OldTable(Valued<StringEqCI!("OldTable"), KeywordSqlName>),
     Order(Valued<StringEqCI!("Order"), KeywordValue>),
-    SqlName(Valued<StringEqCI!("SqlName"), KeywordValue>),
+    SqlName(Valued<StringEqCI!("SqlName"), KeywordSqlName>),
     Time(Valued<StringEqCI!("Time"), KeywordValue>),
     UpdateColumnList(Valued<StringEqCI!("UpdateColumnList"), KeywordValue>),
 }
@@ -2784,16 +2791,16 @@ pub enum ForeignKeyKeyword {
     NoCheck(Flag<StringEqCI!("NoCheck")>),
     OnDelete(Valued<StringEqCI!("OnDelete"), KeywordValue>),
     OnUpdate(Valued<StringEqCI!("OnUpdate"), KeywordValue>),
-    SqlName(Valued<StringEqCI!("SqlName"), KeywordValue>),
+    SqlName(Valued<StringEqCI!("SqlName"), KeywordSqlName>),
 }
 
 /// KEY=ROBJ_xdata.
 #[derive(Grammar)]
 pub enum XDataKeyword {
     Member(MemberKeyword),
-    MimeType(Valued<StringEqCI!("MimeType"), KeywordValue>),
-    SchemaSpec(Valued<StringEqCI!("SchemaSpec"), KeywordValue>),
-    XMLNamespace(Valued<StringEqCI!("XMLNamespace"), KeywordValue>),
+    MimeType(Valued<StringEqCI!("MimeType"), KeywordText>),
+    SchemaSpec(Valued<StringEqCI!("SchemaSpec"), KeywordText>),
+    XMLNamespace(Valued<StringEqCI!("XMLNamespace"), KeywordText>),
 }
 
 /// KEY=ROBJ_projection.
@@ -2880,7 +2887,7 @@ pub struct IncludeGeneratorCode {
 
 #[derive(Grammar)]
 pub struct Extends {
-    keyword: Raw<(Space1, StringEqCI!("Extends"), Space1)>,
+    keyword: Raw<(Space1, StringEqCI!("Extends"), AfterAs)>,
     pub class_list: ClassList,
 }
 
@@ -2939,7 +2946,7 @@ impl Index {
 #[derive(Grammar)]
 #[tygr(inline)]
 pub struct IndexOn {
-    keyword: Raw<(Space1, StringEqCI!("On"), Space1)>,
+    keyword: Raw<(Space1, StringEqCI!("On"), AfterAs)>,
     properties: IndexPropertyList,
     // A functional index's class, with its parameters: `As %iFind.Index.Basic(LANGUAGE = "en")`.
     index_class: Option<As<Type>>,
@@ -3195,7 +3202,7 @@ pub enum MethodKind {
 
 #[derive(Grammar)]
 pub struct FormalSpec {
-    open: Raw<(StringEq!("("), Space)>,
+    open: Raw<(Space, StringEq!("("), Space)>,
     formals: Option<FormalList>,
     close: Raw<(Space, StringEq!(")"))>,
 }
@@ -3284,7 +3291,7 @@ pub struct As<Type: Grammar> {
     pub ann: Type,
 }
 
-// `As%String`, without the space: IRIS takes it at class level and in a bare `#dim`.
+// `As%String`, `Extends(A)`, `On(X)`: IRIS takes each without the space, `As` in a bare `#dim` too.
 type AfterAs = Either<Space1, NotFollowedBy<IsLetterOrNumberIncludingUnicode>>;
 
 impl<T: Grammar> Deref for As<T> {
@@ -4993,11 +5000,12 @@ fun_args!("$LISTNEXT" ListNextArgs {
     value: More<ArgOf<Variable>>,
 });
 
+// An empty value keeps its element. IRIS refuses a blank there (`"a", ,"c"`); the grammar doesn't.
 fun_args!("$LISTUPDATE" ListUpdateArgs {
     list: ArgOf<Expr>,
     position: More<ArgOf<Expr>>,
-    value: More<ArgOf<CondValue>>,
-    rest: Vec<More<ArgOf<CondValue>>>,
+    value: More<ArgOf<Option<CondValue>>>,
+    rest: Vec<More<ArgOf<Option<CondValue>>>>,
 });
 
 // An optional argument may be left out of the middle: `$LOCATE(s, re,, start)`.
@@ -6812,31 +6820,29 @@ pub enum RoutineType {
 
 pub type RoutineTypeSpec = Wrap<StringEq!("["), RoutineAttributes, StringEq!("]")>;
 
-/// `[Type=INT]`, or with `Generated`, how IRIS exports a routine it generated: `[Type=INT,Generated]`
-/// from a namespace, `[Generated]` alone when the type is the file's. Undocumented, and parsed for
-/// what it is.
+/// `[Type=INT]`, with `LanguageMode=6` on a routine whose mode is not 0 and `Generated` on one IRIS
+/// generated: `[Type=INT,LanguageMode=6,Generated]` from a namespace, without the type when it is
+/// the file's. IRIS reads them in any order. `Generated` is undocumented and parsed for what it is.
 #[derive(Grammar)]
-pub enum RoutineAttributes {
-    Typed {
-        routine_type: Prefix<Raw<(StringEqCI!("Type"), StringEq!("="))>, RoutineType>,
-        generated: Option<Raw<(StringEq!(","), StringEqCI!("Generated"))>>,
-    },
+pub struct RoutineAttributes(VecSep<RoutineAttribute, StringEq!(",")>);
+
+#[derive(Grammar)]
+pub enum RoutineAttribute {
+    Type(Prefix<Raw<(StringEqCI!("Type"), StringEq!("="))>, RoutineType>),
+    LanguageMode(Raw<(StringEqCI!("LanguageMode"), StringEq!("="), Digits)>),
     Generated(StringEqCI!("Generated")),
 }
 
 impl RoutineAttributes {
     pub fn routine_type(&self) -> Option<&RoutineType> {
-        match self {
-            RoutineAttributes::Typed { routine_type, .. } => Some(routine_type),
-            RoutineAttributes::Generated(_) => None,
-        }
+        self.0.items.iter().find_map(|attribute| match attribute {
+            RoutineAttribute::Type(routine_type) => Some(&**routine_type),
+            _ => None,
+        })
     }
 
     pub fn generated(&self) -> bool {
-        match self {
-            RoutineAttributes::Typed { generated, .. } => generated.is_some(),
-            RoutineAttributes::Generated(_) => true,
-        }
+        (self.0.items.iter()).any(|attribute| matches!(attribute, RoutineAttribute::Generated(_)))
     }
 }
 
