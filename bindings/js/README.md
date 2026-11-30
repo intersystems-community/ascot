@@ -181,6 +181,7 @@ as in the Language Server Protocol.
 | `setStyle(style)`                               | every uri: a new style, or `undefined` for none, stales every check; rejects an invalid one |
 | `setInlayHints(options)`                        | every uri: a new spelling of the hints stales every check                                   |
 | `setDiagnostics(filter)`                        | every uri: a new filter may change every report                                             |
+| `processDocs(n)`                                | `Progress`: checks up to `n` documents that have no current check; `0` only reports         |
 | `diagnostics(uri)`                              | `Diagnostic[]`                                                                              |
 | `inlayHint(uri, range)`                         | `InlayHint[]`                                                                               |
 | `definition(uri, position)`                     | `LocationLink \| undefined`: the whole declaration to reveal, the name to select            |
@@ -198,6 +199,22 @@ from the package.
 
 Calls are serialized: one runs at a time, and the rest queue behind it, across every
 `Workspace` created by this package, since they share one wasm instance.
+
+Documents are also checked in the background: once no call has been made for 300 ms, the
+package checks those that have no current check, one after another, so that a later
+`references` or `diagnostics` finds the work done. A call never waits for more than the one
+document in progress, and puts the rest off by the same 300 ms. The host calls nothing;
+`processDocs(0)` reports the progress, as `processed` of `total` documents, and
+`processDocs(n)` lets a host check ahead itself. After either, the checking starts or goes on
+at once.
+
+The checking makes lookups the host did not ask for. A lookup must therefore settle, since
+every later call waits behind it; and one that fails leaves what it was for taken on trust, as
+in any call, until `setEnv` or an edit stales that check.
+
+Dispose of a workspace that is no longer needed, `workspace[Symbol.dispose]()`: one that is
+only dropped is checked to the end first. Waiting for the 300 ms never keeps a Node process
+alive, but checking that has begun can, until it is done.
 
 ## License
 

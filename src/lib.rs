@@ -210,6 +210,15 @@ impl DocCache {
         }
         name
     }
+
+    // Whether `ensure_checked` still has something to compute: an include file has no check of
+    // its own, and details that are an `Err` have no slot to keep one in.
+    fn pending(&self) -> bool {
+        matches!(
+            self.details,
+            None | Some(Ok(DocDetails::Cls(_, None) | DocDetails::Rtn(_, None)))
+        )
+    }
 }
 
 // The output of actually running the checker: diagnostics, inlay hints, and go-to-definition
@@ -1211,6 +1220,22 @@ impl bindings::GuestWorkspace for Workspace {
         Ok(self.uris())
     }
 
+    fn process_docs(&self, n: u32) -> bindings::Progress {
+        let this = self.borrow();
+        let pending = || {
+            (this.doc_cache.iter())
+                .filter(|(_, doc)| doc.as_ref().is_ok_and(|cell| cell.borrow().pending()))
+        };
+        for (uri, _) in pending().take(n as usize) {
+            this.ensure_checked(uri);
+        }
+        let total = this.doc_cache.len();
+        bindings::Progress {
+            processed: (total - pending().count()) as u32,
+            total: total as u32,
+        }
+    }
+
     fn diagnostics(&self, uri: String) -> Vec<bindings::Diagnostic> {
         self.begin_request();
         let this = self.borrow();
@@ -1825,6 +1850,38 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_expansion_is_retried_when_an_include_it_met_changes() {
+        let workspace = Workspace::new();
+        let mac_uri = "Main.mac".to_string();
+        let inc_uri = "Shared.inc".to_string();
+        // Parses only once `$$$Open` expands to a command with its brace.
+        workspace.open(
+            mac_uri.clone(),
+            "ROUTINE Main\n#include Shared\n\t$$$Open\n\tWrite 1\n\t}\n\tQuit\n".to_string(),
+        );
+        let include = |body: &str| format!("ROUTINE Shared [Type=INC]\n#define Open {body}\n");
+        let clean = || workspace.diagnostics(mac_uri.clone()).is_empty();
+        assert!(!clean());
+        let (braced, bare) = ("If $Random(2) {", "If $Random(2)");
+        for (body, parses) in [(braced, true), (bare, false), (braced, true)] {
+            let affected = workspace.open(inc_uri.clone(), include(body));
+            assert!(affected.contains(&mac_uri), "{body}: {affected:?}");
+            assert_eq!(clean(), parses, "{body}");
+        }
+        assert!(workspace.close(inc_uri).contains(&mac_uri));
+        assert!(!clean());
+        // A new environment may hold the include.
+        let mut declarations = declared::Declarations::default();
+        let source = bindings::Source {
+            text: include(braced),
+            uri: None,
+        };
+        declarations.includes.insert("Shared".to_string(), source);
+        workspace.set_iris(Some(Box::new(declarations)));
+        assert!(clean());
+    }
+
+    #[test]
     fn opening_a_missing_class_later_invalidates_its_users() {
         let workspace = Workspace::new();
         let base_uri = "Base.cls".to_string();
@@ -1846,6 +1903,60 @@ mod tests {
             .collect();
         assert!(affected.contains(&sub_uri), "{affected:?}");
         assert_clean(&workspace, &sub_uri);
+    }
+
+    #[test]
+    fn process_docs_checks_the_documents_that_have_no_current_check() {
+        let workspace = Workspace::new();
+        for (uri, text) in [
+            ("A.cls", "Class Test.A {\n}\n"),
+            ("R.mac", "ROUTINE R\n\tQuit\n"),
+            ("I.inc", "ROUTINE I [Type=INC]\n#define X 1\n"),
+            // Neither parses: the first from its header on, the second past it.
+            ("Header.cls", "Clas Test.Header {\n}\n"),
+            ("Body.cls", "Class Test.Body {\nProperty\n}\n"),
+        ] {
+            workspace.open(uri.to_string(), text.to_string());
+        }
+        let progress = |n| {
+            let bindings::Progress { processed, total } = workspace.process_docs(n);
+            (processed, total)
+        };
+        // A header that doesn't parse leaves nothing to compute, and `n = 0` computes nothing.
+        assert_eq!(progress(0), (1, 5));
+        assert_eq!(progress(0), (1, 5));
+        assert_eq!(progress(1), (2, 5));
+        assert_eq!(progress(10), (5, 5));
+        assert_eq!(progress(1), (5, 5));
+    }
+
+    #[test]
+    fn what_stales_a_check_makes_its_document_pending_again() {
+        let (workspace, base_uri, _) = base_and_sub();
+        workspace.open("R.mac".to_string(), "ROUTINE R\n\tQuit\n".to_string());
+        // How many documents need no check, before and after checking them all.
+        let rechecked = || {
+            let before = workspace.process_docs(0).processed;
+            (before, workspace.process_docs(10).processed)
+        };
+        assert_eq!(rechecked(), (0, 3));
+        // `Sub` calls into the class edited; the routine doesn't.
+        workspace.open(
+            base_uri.clone(),
+            "Class Test.Base {\nClassMethod Foo() {\n Quit\n}\n}\n".to_string(),
+        );
+        assert_eq!(rechecked(), (1, 3));
+        workspace.set_env(vec![]).unwrap();
+        assert_eq!(rechecked(), (0, 3));
+        let _ = workspace.set_style(None);
+        assert_eq!(rechecked(), (0, 3));
+        workspace.set_inlay_hints(Default::default());
+        assert_eq!(rechecked(), (0, 3));
+        // The filter applies as `diagnostics` reports, so every check stays.
+        workspace.set_diagnostics(vec!["off:all".into()]).unwrap();
+        assert_eq!(rechecked(), (3, 3));
+        workspace.close(base_uri);
+        assert_eq!(rechecked(), (1, 2));
     }
 
     #[test]
