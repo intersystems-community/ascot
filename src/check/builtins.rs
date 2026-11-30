@@ -9,10 +9,11 @@
 use super::*;
 
 // Which functions refuse an empty argument, by position, as measured on IRIS: the first, the
-// second, and any later one. A function not listed for a position isn't checked there.
+// second, any later one, and the last. A function not listed for a position isn't checked there.
 const FIRST: u8 = 1;
 const SECOND: u8 = 2;
 const LATER: u8 = 4;
+const LAST: u8 = 8;
 
 const NO_EMPTY: &[(&str, u8)] = &[
     ("Ascii", FIRST | SECOND),
@@ -45,7 +46,7 @@ const NO_EMPTY: &[(&str, u8)] = &[
     ("ListNext", SECOND),
     ("ListSame", FIRST | SECOND),
     ("ListToString", FIRST | LATER),
-    ("ListUpdate", SECOND),
+    ("ListUpdate", SECOND | LAST),
     ("Locate", FIRST | SECOND),
     ("MV", FIRST),
     ("Match", FIRST | SECOND),
@@ -154,7 +155,8 @@ fn check_empty_args(call: &cos::FunctionCall) -> Result<(), QuasiTypeError> {
             1 => SECOND,
             _ => LATER,
         };
-        if arg.is_none() && positions & at != 0 {
+        let last = if i + 1 == args.items.len() { LAST } else { 0 };
+        if arg.is_none() && positions & (at | last) != 0 {
             let function = format!("${}", name.full.to_uppercase());
             return Err(TypeErrorKind::OmittedArgument {
                 function,
@@ -615,6 +617,7 @@ impl CheckExprInner for cos::FunctionCall {
                 let _ = list.deref().to_ty(env, flow)?;
                 let _ = position.deref().deref().to_ty(env, flow)?;
                 for v in std::iter::once(value.deref().deref()).chain(each_arg(rest)) {
+                    let Some(v) = v.deref() else { continue };
                     check_read_args(env, flow, [v.cond.as_deref(), Some(&v.value)], "%List")?;
                 }
                 Ok(Ty::from("%List").into())
@@ -810,6 +813,7 @@ impl CheckExprInner for cos::FunctionCall {
                         }
                         // The code may assign it: whatever was known of it is gone.
                         cos::MthArg::ByRef { target, .. } => {
+                            check_dottable(env, target, env.range(param));
                             if let Some(variable) = target.as_variable()
                                 && let Left(local) = variable.as_local(env, flow)?
                             {
