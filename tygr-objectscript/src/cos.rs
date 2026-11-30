@@ -2354,13 +2354,16 @@ pub struct Data(Vec<DataUnit>);
 #[tygr(hidden)]
 pub enum DataUnit {
     Txt(StringOf1<IsDataSafe>),
-    Str(JSDQString<Never>),
+    // IRIS ends a string with its line; in text/plain `6" pipe` and `it's {a}, isn't it` hold none.
+    Str(Either<LineString<DQ>, (LineString<SQ>, NotFollowedBy<IsAlphabetic>)>),
+    Quote(Either<DQ, SQ>),
     Brs(StringEq!("{"), Vec<DataUnit>, StringEq!("}")),
 }
+type LineString<Q> = Wrap<Q, Raw<Vec<Either<(BS, AnyChar), (NotFollowedBy<Q>, IsNotNL)>>>, Q>;
 
 char_class!(pub IsDataSafe, "xdata_safe", |ch| !matches!(
     ch,
-    '"' | '{' | '}'
+    '"' | '\'' | '{' | '}'
 ));
 
 #[derive(Grammar)]
