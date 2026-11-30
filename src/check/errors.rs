@@ -425,7 +425,8 @@ type_error_kinds! {
     /// another class. IRIS accepts the declared class or a subclass of it, and refuses any other
     /// class or a dropped return type (`ERROR #5478`). An object class's subclass is reported too:
     /// a caller that knows only the superclass may pass the declared class, and the override then
-    /// fails when it runs. Use the classes the superclass declares.
+    /// fails when it runs. An `Output` formal argument may name a subclass, since the method only
+    /// produces its value. Use the classes the superclass declares.
     ///
     /// ```objectscript rejected
     /// Class Demo.OverrideRefused Extends %Persistent
@@ -2306,6 +2307,30 @@ type_error_kinds! {
         found: String,
         expected: String,
     },
+    /// Under `{"allowBracelessControlFlow":false}`, this `If`, `Else` or `For` governs the rest of
+    /// its line instead of a `{ }` block. IRIS compiles this legacy form. Put the commands it
+    /// governs in a block, as in `If x { Set y = 1 }`. The legacy `If` sets `$TEST` and the legacy
+    /// `Else` reads it, while the block forms do neither, so rewriting one by hand needs a look at
+    /// whether `$TEST` is used afterwards. An argumentless `If` becomes `If $TEST { }`, and an
+    /// `Else` that follows no `If`, as after a timed `Lock`, becomes `If '$TEST { }`.
+    ///
+    /// ```objectscript style={"allowBracelessControlFlow":false}
+    /// Class Demo.BracelessControlFlow
+    /// {
+    ///
+    /// ClassMethod Countdown(from As %Integer)
+    /// {
+    ///     For i = from:-1:1 Write i, ! //! S2684
+    ///     If from < 1 Write "Nothing to count", ! //! S2684
+    ///     Else  Write "Liftoff", ! //! S2684
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "S2684"]
+    #[severity = Warning]
+    #[message = "Give this `{keyword}` a `{{ }}` block"]
+    BracelessControlFlow { keyword: &'static str },
     /// Under `{"allowQuitForReturn":false}`, this `Quit` stands in no loop, `Try` or `Catch` block,
     /// and an `If` block does not count as one. Such a `Quit` leaves the method, procedure or
     /// label, which is what `Return` does. Write `Return` instead. Keep `Quit` for leaving a loop,
@@ -2757,7 +2782,9 @@ type_error_kinds! {
     /// happens when it is assigned under a condition or killed on one branch. A `$Data`, `$Order`
     /// or `$ListNext` call that found nothing to fetch also leaves its value argument undefined.
     /// IRIS compiles the code and raises `<UNDEFINED>` when a branch without the value runs. Assign
-    /// the variable on every branch, or read it through `$Get`.
+    /// the variable on every branch, or read it through `$Get`. The value of a call to a method
+    /// that declares no return type is reported too: the call gets what the method returns, and
+    /// IRIS raises `<COMMAND>` when it returns nothing. Declare the return type with `As`.
     ///
     /// ```objectscript raises=<UNDEFINED> do ##class(Demo.MaybeUndefined).Label(1)
     /// Class Demo.MaybeUndefined

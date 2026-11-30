@@ -1013,7 +1013,7 @@ fn never_returns(ty: &Ty, member: &str) -> bool {
 // (e.g. `$$$ISERR`/`If`), so silently dropping it here is usually a real mistake.
 // An override is reached through the superclass's signature, so it keeps it: no formal argument
 // dropped or required past the superclass's, each in the mode declared (A1841, a warning, IRIS
-// compiling it), each of the class declared,
+// compiling it), each of the class declared, or of a subclass where it is `Output`,
 // judged as an assignment is so the datatypes are interchangeable, and a return class the caller
 // can use as the declared one (A3604, an error: IRIS refuses all but the narrowed argument, which
 // fails when run). `args` and `out` carry the types qualified, `method` the ranges.
@@ -1090,6 +1090,8 @@ fn check_override(
                         };
                         refuse(difference, ranged.range);
                     }
+                    Some(true)
+                        if arg.it.mode == Some(RefMode::Output) && serves(&has, &declares) => {}
                     Some(true) if !(serves(&declares, &has) && serves(&has, &declares)) => {
                         let difference = OverrideDifference::Narrower {
                             arg: arg_name,
@@ -1168,11 +1170,11 @@ fn check_do_case<'a>(
     case: &cos::DoCase,
 ) -> Result<(), QuasiTypeError> {
     report_style(env, [case.kw.spelled()], &[]);
-    let _ = case.target.wrapped.to_power_ty(env, flow)?;
+    let _ = case.target.wrapped.to_ty(env, flow)?;
     for arm in &case.arms {
         let arm = arm.prefixed.wrapped.deref();
         if let Some(value) = &arm.case {
-            let _ = value.to_power_ty(env, flow)?;
+            let _ = value.to_ty(env, flow)?;
         }
         arm.entry_ref.check(env, flow)?;
     }
@@ -1209,10 +1211,10 @@ fn check_goto_case<'a>(
     for (i, arg) in cases.items(env).enumerate() {
         match arg.deref() {
             Some(cos::FunArg::Normal { expr: selector, .. }) if i == 0 => {
-                let _ = selector.to_power_ty(env, flow)?;
+                let _ = arg.as_ref().map(|_| selector).to_ty(env, flow)?;
             }
             Some(cos::FunArg::ColonNormal(cos::ExpColExp { e1, e2, .. })) if i > 0 => {
-                let _ = e1.to_power_ty(env, flow)?;
+                let _ = e1.to_ty(env, flow)?;
                 goto(flow, e2)?;
             }
             Some(cos::FunArg::ColonDefault(default)) if i > 0 => goto(flow, default)?,
@@ -1865,6 +1867,7 @@ impl CheckCommandInner for cos::Command {
                                                 expr.to_ty(env, flow)?;
                                             }
                                             cos::MthArg::ByRef { target, .. } => {
+                                                check_dottable(env, target, flow.range());
                                                 if let Some(variable) = target.as_variable()
                                                     && let Left(local) =
                                                         variable.as_local(env, flow)?
@@ -3477,8 +3480,9 @@ fn check_member<'a>(
     }
 }
 
+// `None`: no return type is declared, and IRIS hands back the `Quit`'s value or raises <COMMAND>.
 fn defined(ty: Option<Ty>) -> Result<PowerTy, QuasiTypeError> {
-    ty.map(PowerTy::from).ok_or_else(QuasiTypeError::undefined)
+    Ok(ty.map_or(MaybeTy::Maybe(Ty::Any).into(), PowerTy::from))
 }
 
 // `..P` where IRIS wants a variable (`$GET`, `MERGE`, `SET $LISTBUILD(...) =`): a MultiDimensional
@@ -3875,8 +3879,8 @@ fn check_macro_arg_as_expr<'a>(
             reason: "expected an expression".into(),
         })
     })?;
-    let expr = expr.into_inner().into_inner();
-    expr.to_ty(&env.shifted(arg.start), flow).map(drop)
+    let expr = expr.into_inner();
+    Ok(expr.to_ty(&env.shifted(arg.start), flow).map(drop)?)
 }
 
 impl CheckExprInner for Variable {
@@ -4047,14 +4051,15 @@ fn check_label_call<'a>(
     let offset = offset.map(|offset| offset.to_ty(env, flow)).transpose()?;
     let routine = routine
         .map(|routine| plain_name(env, flow, &routine.name))
-        .transpose()?
-        .flatten();
+        .transpose()?;
+    // `label^@routine`: IRIS looks `label` up in the routine named when the line runs.
+    let label = label.filter(|_| routine != Some(None));
     call_label(
         env,
         flow,
         label,
         offset.is_some(),
-        routine,
+        routine.flatten(),
         args,
         range,
         extrinsic,

@@ -1055,6 +1055,8 @@ pub enum Builtin {
     XmlElement(XMLElement),
     XmlForest(XMLForest),
     Cast(Kw!("CAST"), Args<Box<CastArgs>>),
+    /// A column definition's type, not CAST's: 2026.2 runs `CONVERT(DOUBLE PRECISION, a)` and `CONVERT(Nope, a)`.
+    Convert(Kw!("CONVERT"), Args<RRO<DataType>>),
     DateAdd(Kw!("DATEADD"), Args<RRR<Nested<DatePart>>>),
     DateDiff(Kw!("DATEDIFF"), Args<RRR<Nested<DatePart>>>),
     DateName(Kw!("DATENAME"), Args<RR<Nested<DatePart>>>),

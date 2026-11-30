@@ -9,6 +9,7 @@ A style is a JSON file passed with `--style <file>` to `analyze`, `format` and `
   "function": { "form": "long", "case": "pascal" },
   "functionListbuild": { "form": "short" },
   "variable": { "form": "long", "case": "upper" },
+  "allowBracelessControlFlow": false,
   "allowQuitForReturn": false,
   "allowRequiredAfterOptional": false,
   "conditionAnd": "double-ampersand",
@@ -38,6 +39,7 @@ With `form` alone, any casing passes; with `case` alone, the form written is kep
 
 | Key | Values | Reports |
 |---|---|---|
+| `allowBracelessControlFlow` | `true`, `false` | Under `false`, an `If`, `Else` or `For` that governs the rest of its line instead of a `{ }` block: `If x Set y = 1`, `Else  Set y = 2`, `For i=1:1:3 Write i`. The formatter adds no braces: the legacy `If` sets `$TEST` and the legacy `Else` reads it, which the block forms do not. |
 | `allowQuitForReturn` | `true`, `false` | Under `false`, a `Quit` that leaves the method or procedure, where `Return` belongs. A `Quit` that leaves a loop or a `Try` block is what `Quit` is for. |
 | `allowRequiredAfterOptional` | `true`, `false` | Under `false`, a formal argument without a default after one with a default: `M(a As %String = "", b As %String)`. IRIS compiles it; a caller passing the first argument alone leaves the required one undefined. |
 | `conditionAnd` | `double-ampersand`, `comma` | Conditions of `If`, `ElseIf` and `While` joined the other way: `If a, b` under `double-ampersand`, `If a && b` under `comma`. |
