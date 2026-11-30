@@ -6253,6 +6253,15 @@
   "%UnitTest.TestCase": {
    "header": "Class %UnitTest.TestCase",
    "members": [
+    { "header": "Method AssertEqualsViaMacro(autoquoted, value1, value2, description = …) As %Boolean" },
+    { "header": "Method AssertFilesSameViaMacro(autoquoted, file1, file2, description = …) As %Boolean" },
+    { "header": "Method AssertFilesSQLUnorderedSameViaMacro(autoquoted, file1, file2, description = …, ignoreOrderBy = 0, skipPlan = \"\", noheader = 0) As %Boolean" },
+    { "header": "Method AssertNotEqualsViaMacro(autoquoted, value1, value2, description = …) As %Boolean" },
+    { "header": "Method AssertNotTrueViaMacro(autoquoted, value, description = …) As %Boolean" },
+    { "header": "Method AssertStatusEqualsViaMacro(autoquoted, value1, value2, description = …) As %Boolean" },
+    { "header": "Method AssertStatusNotOKViaMacro(autoquoted, status, description = …) As %Boolean" },
+    { "header": "Method AssertStatusOKViaMacro(autoquoted, status, description = …) As %Boolean" },
+    { "header": "Method AssertTrueViaMacro(autoquoted, value, description = …) As %Boolean" },
     { "header": "ClassMethod fileLines(file) As %String" },
     { "header": "ClassMethod parseSQLFile(file, Output parsed, ignoreOrderBy, noheader)" }
    ]
