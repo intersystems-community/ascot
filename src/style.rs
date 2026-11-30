@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use tygr_objectscript::cos::{KeywordKind, KeywordUse};
 
 /// The style format's version: a style is readable while its major part matches, and one without
-/// a version is read as this one.
+/// a version is read as 1.0.
 pub const STYLE_VERSION: &str = "1.0";
 
 // A `Style`, resolved once per workspace: `rules` as given, keyword styles merged.

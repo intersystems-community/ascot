@@ -327,7 +327,7 @@ interface common {
     // overrides it field by field for one; `function` and `function-<name>` do the same for
     // intrinsic functions, `variable` and `variable-<name>` for system variables.
     record style {
-        // The format version it is written for, such as `1.0`; none is the current one.
+        // The format version it is written for; none is `1.0`.
         version: option<string>,
         // `Return` leaves a method or procedure; `Quit` is for loops and `Try` blocks.
         allow-quit-for-return: option<bool>,
@@ -717,8 +717,8 @@ interface exported {
         // doesn't read is the error, and the old sources stay.
         set-env: func(env: list<env>) -> result<list<string>, string>;
         // Replaces the keyword style; returns every uri, since every check applied the old one. A
-        // style of another format version, or one whose values do not hold, is the error, and the
-        // style in force stays.
+        // style of a format version this ascot doesn't read, or with an `indent.unit` that isn't
+        // spaces or a tab, is the error, and the style in force stays.
         set-style: func(style: option<style>) -> result<list<string>, string>;
         // Replaces how inlay hints are spelled; returns every uri, since every check keeps its
         // hints.
