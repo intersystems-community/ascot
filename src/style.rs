@@ -177,8 +177,11 @@ fn check_version(version: &Value) -> Result<(), String> {
     match version {
         Value::Null => Ok(()),
         Value::String(v) if major(v) == major(STYLE_VERSION) => Ok(()),
-        _ => Err(format!(
+        Value::String(_) => Err(format!(
             "this style is format {version}; this ascot reads \"{STYLE_VERSION}\""
+        )),
+        _ => Err(format!(
+            "a style's `version` is a string, such as \"{STYLE_VERSION}\""
         )),
     }
 }
@@ -416,11 +419,18 @@ mod tests {
             assert!(parse(&json).is_ok(), "{json}");
         }
         // Whatever else the style holds: `rule` may be a key of the format it was written in.
-        for version in [r#""2.0""#, r#""10.0""#, r#""""#, "1"] {
+        for version in [r#""2.0""#, r#""10.0""#, r#""""#] {
             let err = parse(&format!(r#"{{"version": {version}, "rule": true}}"#)).unwrap_err();
             assert_eq!(
                 err,
                 format!(r#"this style is format {version}; this ascot reads "{STYLE_VERSION}""#)
+            );
+        }
+        for version in ["1.0", "1", "true"] {
+            let err = parse(&format!(r#"{{"version": {version}, "rule": true}}"#)).unwrap_err();
+            assert_eq!(
+                err,
+                format!(r#"a style's `version` is a string, such as "{STYLE_VERSION}""#)
             );
         }
     }
