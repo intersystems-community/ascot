@@ -34,6 +34,7 @@ interface common {
 
     // LSP's FormattingOptions.
     record formatting-options {
+        // A size over 255 counts as 255, the most `ascot format --indent` takes.
         tab-size: u32,
         insert-spaces: bool,
     }

@@ -1132,7 +1132,9 @@ impl bindings::GuestWorkspace for Workspace {
         let Some(style) = &this.style else {
             return Some(vec![]);
         };
-        let spaces = " ".repeat(options.tab_size as usize);
+        // Every line an edit adds carries the indent, and 4 GB of it ends a wasm instance: bounded
+        // as `ascot format --indent` is.
+        let spaces = " ".repeat(options.tab_size.min(255) as usize);
         let indent = if options.insert_spaces {
             spaces.as_str()
         } else {
@@ -3136,6 +3138,20 @@ mod tests {
         let edits = &actions[0].edit.as_ref().unwrap().changes[0].1;
         assert_eq!(edits[0].new_text, "\n        ");
         assert_eq!(workspace.format(uri, OPTIONS).as_ref(), Some(edits));
+    }
+
+    #[test]
+    fn format_takes_a_tab_size_over_255_as_255() {
+        let workspace = styled(r#"{"openBrace": {"newlineAfter": true}}"#);
+        let uri = "Wide.cls".to_string();
+        let text = "Class Test.Wide {\nClassMethod Foo(x)\n{\n If x { Set y = 1 }\n}\n}\n";
+        workspace.open(uri.clone(), text.to_string());
+        let options = bindings::FormattingOptions {
+            tab_size: u32::MAX,
+            insert_spaces: true,
+        };
+        let edits = workspace.format(uri, options).unwrap();
+        assert_eq!(edits[0].new_text, format!("\n {}", " ".repeat(255)));
     }
 
     #[test]
