@@ -326,24 +326,29 @@ impl AtelierContext {
             let (Some(held), Some(versions)) = (held, versions) else {
                 return read();
             };
-            let mut version = versions.as_ref().map_err(String::clone)?.get(cls).cloned();
+            let version = versions.as_ref().map_err(String::clone)?.get(cls);
             let found = matches!(held.answer, Ok(Some(_)));
-            // IRIS removes a compiled class's row for an instant in every compile: one found
-            // before is gone only if a second query has no row either.
-            if found && version.is_none() {
-                version = self.class_versions(&[cls])?.remove(cls);
-            }
-            match version {
-                None => Ok((Ok(None), String::new())),
-                Some(version) if found && version == held.version => {
-                    Ok((held.answer.clone(), version))
-                }
-                Some(_) => read(),
-            }
+            let kept = || (held.answer.clone(), held.version.clone());
+            let answer = match version {
+                None => (Ok(None), String::new()),
+                Some(version) if found && *version == held.version => kept(),
+                Some(_) => read()?,
+            };
+            // A compile removes the row of each class it compiles until it ends (IRIS 2026.2:
+            // 40 ms for 150 small classes): one found before is gone only if its definition
+            // is, and keeps its copy to the next request otherwise.
+            let compiling = found && matches!(answer.0, Ok(None)) && self.defined(cls)?;
+            Ok(if compiling { kept() } else { answer })
         };
         let (held, changed) = self.held(&self.cls_cache, cls, versions.is_some(), Err, ask)?;
         self.note(DocKind::Cls, cls, changed);
         held.answer
+    }
+
+    // Whether `cls` has a definition, which a compile of it leaves in place.
+    fn defined(&self, cls: &str) -> Result<bool, String> {
+        let sql = "SELECT Name FROM %Dictionary.ClassDefinition WHERE Name = ?";
+        Ok(!self.rows(sql, &[cls])?.is_empty())
     }
 
     // The `TimeChanged` of each of `classes` there is: every compile of a class changes it.
@@ -409,8 +414,17 @@ impl AtelierContext {
             schema: schema.to_string(),
             name: name.to_string(),
         };
-        let ask = |_: Option<&Held<SqlClass>>| {
-            let class = self.first_name(&queries, &[schema, name])?;
+        let ask = |held: Option<&Held<SqlClass>>| {
+            let mut class = self.first_name(&queries, &[schema, name])?;
+            let old = held.and_then(|held| held.answer.class.clone().ok()?);
+            // The class a name stood for has no row while it compiles, and the name none: it
+            // stands while that class has a definition, and is asked again once the row is back.
+            if let (None, Some(old)) = (&class, old) {
+                class = match self.class_versions(&[&old])?.is_empty() {
+                    true => self.defined(&old)?.then_some(old),
+                    false => self.first_name(&queries, &[schema, name])?,
+                };
+            }
             Ok((sql(Ok(class)), String::new()))
         };
         let failed = |err| sql(Err(err));
@@ -1144,8 +1158,9 @@ pub(crate) struct FakeServer {
     tables: Mutex<HashMap<String, String>>,
     // How many more readings of a class's members a compile of the class follows.
     compiles: AtomicU64,
-    // By name: how many more answers say there is no such class or document.
-    gone: Mutex<HashMap<String, u64>>,
+    // By name: how many more answers are right, and how many after them say there is no such
+    // document, or no row of such a class.
+    gone: Mutex<HashMap<String, (u64, u64)>>,
     requests: Mutex<Vec<String>>,
     down: AtomicBool,
     // The requests that fail as all do when it is down: those that start with one of these.
@@ -1182,7 +1197,13 @@ impl FakeServer {
 
     // The next `answers` about `name` say there is none, as IRIS does while it compiles or saves.
     pub(crate) fn gone(&self, name: &str, answers: u64) {
-        self.gone.lock().unwrap().insert(name.to_string(), answers);
+        self.gone_after(0, name, answers);
+    }
+
+    // The same once `right` more answers about it are given.
+    pub(crate) fn gone_after(&self, right: u64, name: &str, answers: u64) {
+        let mut gone = self.gone.lock().unwrap();
+        gone.insert(name.to_string(), (right, answers));
     }
 
     pub(crate) fn down(&self, down: bool) {
@@ -1217,9 +1238,12 @@ impl FakeServer {
 
     fn is_gone(&self, name: &str) -> bool {
         let mut gone = self.gone.lock().unwrap();
-        let answers = gone.entry(name.to_string()).or_default();
-        let is_gone = *answers > 0;
-        *answers = answers.saturating_sub(1);
+        let (right, answers) = gone.entry(name.to_string()).or_default();
+        let is_gone = *right == 0 && *answers > 0;
+        match *right {
+            0 => *answers = answers.saturating_sub(1),
+            _ => *right -= 1,
+        }
         is_gone
     }
 }
@@ -1243,6 +1267,9 @@ impl Atelier for std::sync::Arc<FakeServer> {
         } else if sql.contains("FROM %Dictionary.CompiledClass WHERE Name") {
             let row = json!({"Name": name, "ClassType": "persistent"});
             (format!("class {name}"), one(classes.get(name).map(|_| row)))
+        } else if sql.contains("FROM %Dictionary.ClassDefinition") {
+            let row = classes.get(name).map(|_| json!({"Name": name}));
+            (format!("defined {name}"), one(row))
         } else if sql.contains("FROM %Dictionary.CompiledMethod WHERE Parent") {
             let row = |method: &&str| {
                 json!({
@@ -1268,6 +1295,7 @@ impl Atelier for std::sync::Arc<FakeServer> {
             };
             let table = format!("{name}.{}", params[1]).to_ascii_uppercase();
             let class = self.tables.lock().unwrap().get(&table).cloned();
+            let class = class.filter(|class| !self.is_gone(class));
             let row = class.map(|class| json!({"Name": class}));
             (format!("{kind} {name}.{}", params[1]), one(row))
         } else if sql.contains("StudioOpenDialog") {
@@ -1384,14 +1412,14 @@ mod tests {
         assert_eq!(server.requests(), [query]);
         assert!(iris.changed(&names).is_empty());
         assert!(server.requests().is_empty());
-        // One that changed is read again; one that is gone is asked about once more.
+        // One that changed is read again; one that is gone is asked for its definition.
         server.class("Lib.C7", "v2", &["Bar"]);
         server.remove("Lib.C8");
         iris.begin_request();
         assert_eq!(iris.changed(&names), names[6..8]);
         let asked = server.requests();
         assert_eq!(asked[1..7], reading("Lib.C7"));
-        assert_eq!(asked[7..], ["versions Lib.C8"]);
+        assert_eq!(asked[7..], ["defined Lib.C8"]);
         assert_eq!(methods(&iris, "Lib.C7"), ["Bar"]);
         assert!(methods(&iris, "Lib.C8").is_empty());
         assert!(server.requests().is_empty());
@@ -1461,20 +1489,36 @@ mod tests {
         let appeared = [vec!["versions Lib.A".to_string()], reading("Lib.A")].concat();
         assert_eq!(server.requests(), appeared);
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
-        // One without a row is asked about once more: a compile removes the row for an instant.
-        let twice = ["versions Lib.A", "versions Lib.A"];
-        server.gone("Lib.A", 1);
+        // One without a row keeps its copy while it has a definition: it is compiling.
+        let asked = ["versions Lib.A", "defined Lib.A"];
+        server.gone("Lib.A", 2);
+        for _ in 0..2 {
+            iris.begin_request();
+            assert!(iris.changed(&name).is_empty());
+            assert_eq!(server.requests(), asked);
+            assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
+        }
+        // The same when the row goes while the class, compiled since, is read again.
+        server.class("Lib.A", "v2", &["Bar"]);
+        server.gone_after(1, "Lib.A", 1);
         iris.begin_request();
         assert!(iris.changed(&name).is_empty());
-        assert_eq!(server.requests(), twice);
+        let read = ["versions Lib.A", "versions Lib.A", "defined Lib.A"];
+        assert_eq!(server.requests(), read);
+        assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
+        iris.begin_request();
+        assert_eq!(iris.changed(&name), name);
+        assert_eq!(methods(&iris, "Lib.A"), ["Bar"]);
+        // Without a definition either, it is gone.
         server.remove("Lib.A");
+        server.requests();
         iris.begin_request();
         assert_eq!(iris.changed(&name), name);
         assert!(methods(&iris, "Lib.A").is_empty());
-        assert_eq!(server.requests(), twice);
+        assert_eq!(server.requests(), asked);
         iris.begin_request();
         assert!(iris.changed(&name).is_empty());
-        assert_eq!(server.requests(), twice[1..]);
+        assert_eq!(server.requests(), asked[..1]);
     }
 
     #[test]
@@ -1611,6 +1655,23 @@ mod tests {
         assert_eq!(iris.find_cls_by_sql("lib", "thing"), found);
         assert!(iris.changed(&name).is_empty());
         assert!(server.requests().is_empty());
+        // While its class compiles, without a row and with a definition, the name stands; with
+        // the row back, it is asked again.
+        let asked = ["table Lib.Thing", "rows Lib", "versions Lib.A"];
+        server.class("Lib.A", "v1", &[]);
+        for (answers, then) in [(2, "defined Lib.A"), (1, "table Lib.Thing")] {
+            server.gone("Lib.A", answers);
+            iris.begin_request();
+            assert!(iris.changed(&name).is_empty());
+            assert_eq!(server.requests(), [&asked[..], &[then]].concat());
+            assert_eq!(iris.find_cls_by_sql("Lib", "Thing"), found);
+        }
+        // A class that is compiled and no longer the table is believed.
+        server.remove("LIB.THING");
+        iris.begin_request();
+        assert_eq!(iris.changed(&name), name);
+        assert_eq!(server.requests(), [&asked[..], &asked[..2]].concat());
+        assert_eq!(iris.find_cls_by_sql("Lib", "Thing"), Ok(None));
     }
 
     #[test]

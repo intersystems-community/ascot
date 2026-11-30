@@ -3745,6 +3745,32 @@ mod tests {
         assert!(has_check(&workspace, "Use.cls"));
     }
 
+    // A compile removes the class's row, and with it the table's, until it ends.
+    #[test]
+    fn a_class_that_compiles_on_the_server_is_not_gone_and_its_table_neither() {
+        let text = "Class Demo.Use {\nClassMethod M() {\n do ##class(Lib.A).Foo()\n &sql(DELETE FROM Lib.Thing)\n}\n}\n";
+        let (server, workspace) = served(&[("Use.cls", text)]);
+        server.class("Lib.A", "v1", &["Foo"]);
+        server.table("LIB.THING", "Lib.A");
+        assert_clean(&workspace, "Use.cls");
+        server.requests();
+        // The class and the table are each asked about, then for the class's definition.
+        let about = ["versions Lib.A", "defined Lib.A"];
+        let mut compiling = [&about[..], &about, &["table Lib.Thing", "rows Lib"]].concat();
+        compiling.extend(["doc %systemInclude.inc"]);
+        compiling.sort();
+        for _ in 0..2 {
+            server.gone("Lib.A", 3);
+            assert_clean(&workspace, "Use.cls");
+            assert!(has_check(&workspace, "Use.cls"));
+            let mut asked = server.requests();
+            asked.sort();
+            assert_eq!(asked, compiling);
+        }
+        server.class("Lib.A", "v2", &["Bar"]);
+        assert_eq!(messages(&workspace, "Use.cls").len(), 1);
+    }
+
     #[test]
     fn a_call_asks_one_query_about_all_the_classes_a_document_took_from_the_server() {
         let (server, workspace) = served(&[("None.mac", "ROUTINE None\n\tQuit\n")]);

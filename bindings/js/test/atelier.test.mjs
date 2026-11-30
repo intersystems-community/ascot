@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Atelier, createWorkspace } from "../dist/index.js";
 
-// A server holding classes (their `TimeChanged` and class methods) and documents (their `ts`
-// and text).
+// A server holding classes (their `TimeChanged` and class methods; without a row while one is
+// `compiling`) and documents (their `ts` and text).
 class FakeAtelier extends Atelier {
   classes = new Map();
   docs = new Map();
@@ -29,8 +29,11 @@ class FakeAtelier extends Atelier {
     if (sql.startsWith("SELECT Name, TimeChanged")) {
       this.request(`versions ${params.join()}`);
       rows = [...new Set(params)]
-        .filter((name) => this.classes.has(name))
+        .filter((name) => this.classes.has(name) && !this.classes.get(name).compiling)
         .map((name) => ({ Name: name, TimeChanged: this.classes.get(name).version }));
+    } else if (sql.includes("FROM %Dictionary.ClassDefinition")) {
+      this.request(`defined ${name}`);
+      if (cls) rows = [{ Name: name }];
     } else if (sql.includes("FROM %Dictionary.CompiledClass WHERE Name")) {
       this.request(`class ${name}`);
       if (cls) rows = [{ Name: name }];
@@ -90,12 +93,18 @@ test("a class changed on the server is checked against again, unedited", async (
     ...reading("Lib.A"),
     "doc %systemInclude.inc",
   ]);
-  // One that is gone is asked about once more before it is believed.
+  // One without a row is gone only if its definition is: a compile removes the row until it ends.
+  const gone = ["versions Lib.A", "defined Lib.A", "doc %systemInclude.inc"];
+  server.classes.get("Lib.A").compiling = true;
+  assert.deepEqual(await messages(workspace, "Use.cls"), [
+    "Cannot find member 'Foo' in Class 'Lib.A'; did you mean: Bar?",
+  ]);
+  assert.deepEqual(server.asked(), gone);
   server.classes.delete("Lib.A");
   assert.deepEqual(await messages(workspace, "Use.cls"), [
     "Cannot find class 'Lib.A' in the workspace or on the IRIS instance",
   ]);
-  assert.deepEqual(server.asked(), ["versions Lib.A", "versions Lib.A", "doc %systemInclude.inc"]);
+  assert.deepEqual(server.asked(), gone);
   server.classes.set("Lib.A", { version: "v3", methods: ["Foo"] });
   assert.deepEqual(await messages(workspace, "Use.cls"), []);
 });
