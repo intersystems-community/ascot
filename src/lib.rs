@@ -2029,7 +2029,7 @@ mod tests {
         for (i, uri) in uris.iter().enumerate().rev() {
             workspace.open(uri.clone(), format!("Class Test.C{i} {{\n}}\n"));
         }
-        assert_eq!(workspace.set_style(None), uris);
+        assert_eq!(workspace.set_inlay_hints(Default::default()), uris);
         let symbols = workspace.workspace_symbol(String::new());
         let listed: Vec<&String> = symbols.iter().map(|s| &s.location.uri).collect();
         assert_eq!(listed, uris.iter().collect::<Vec<_>>());
