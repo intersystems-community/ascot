@@ -165,6 +165,7 @@ jobs:
             bindings/js/lib/*.ascot.decls
             bindings/js/lib/*.js
             bindings/js/lib/*.d.ts
+            bindings/js/lib/style.json
           if-no-files-found: error
 
   # Only humans are accountable for this work, so an AI credit in a commit or the PR is noise.

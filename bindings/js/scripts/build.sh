@@ -53,6 +53,7 @@ npx jco transpile "$COMPONENT" \
 		"iris:ascot/exported#[method]workspace.query-mem" \
 		"iris:ascot/exported#[method]workspace.document-symbol" \
 		"iris:ascot/exported#[method]workspace.workspace-symbol" \
+		"iris:ascot/exported#[method]workspace.code-actions" \
 	-o "$GEN"
 
 # The pre-built declarations of the IRIS release this ascot defaults to, the copy under

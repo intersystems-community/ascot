@@ -31,7 +31,7 @@ use crate::details::{
 };
 use crate::diagnostic_filter::Filter;
 use crate::{
-    Definitions, DocKind, MacroDefinitions, Name, SourceMap, WorkspaceStruct, bindings, cos,
+    Definitions, DocKind, MacroDefinitions, Name, SourceMap, WorkspaceStruct, bindings,
     macro_expand::Fidelity,
 };
 use std::marker::PhantomData;
@@ -1321,31 +1321,33 @@ impl<'a> WorkspaceEnv<'a> {
             if let Some((package, _)) = context.rsplit_once('.') {
                 candidates.push(format!("{package}.{name}"));
             }
-            // The `Import`s of the context, then of the ancestors it inherits them from. Finding
-            // the ancestors resolves the context's `Extends`, so while that is under way only its
-            // own apply.
-            let classes: Vec<Option<Class>> =
-                if self.qualifying.borrow_mut().insert(context.to_string()) {
-                    let classes = self.ancestry(context).map(|(_, class)| class).collect();
-                    self.qualifying.borrow_mut().remove(context);
-                    classes
-                } else {
-                    vec![self.resolve(context)]
-                };
-            for class in classes.into_iter().flatten() {
-                let imports = match &class {
-                    Class::Workspace(_, details) => details.imports.clone(),
-                    Class::Iris(info) => info.import.clone().unwrap_or_default(),
-                    Class::Unknown(_) => vec![],
-                };
-                candidates.extend(imports.iter().map(|p| format!("{p}.{name}")));
-            }
+            candidates.extend(self.imports(context).iter().map(|p| format!("{p}.{name}")));
         }
         candidates.push(format!("User.{name}"));
         candidates
             .into_iter()
             .find(|candidate| self.class_exists(candidate))
             .unwrap_or(name)
+    }
+
+    // The `Import`s of the context, then of the ancestors it inherits them from. Finding the
+    // ancestors resolves the context's `Extends`, so while that is under way only its own apply.
+    pub(crate) fn imports(&self, context: &str) -> Vec<String> {
+        let classes: Vec<Option<Class>> =
+            if self.qualifying.borrow_mut().insert(context.to_string()) {
+                let classes = self.ancestry(context).map(|(_, class)| class).collect();
+                self.qualifying.borrow_mut().remove(context);
+                classes
+            } else {
+                vec![self.resolve(context)]
+            };
+        (classes.into_iter().flatten())
+            .flat_map(|class| match &class {
+                Class::Workspace(_, details) => details.imports.clone(),
+                Class::Iris(info) => info.import.clone().unwrap_or_default(),
+                Class::Unknown(_) => vec![],
+            })
+            .collect()
     }
 
     pub(crate) fn class_exists(&self, cls: &str) -> bool {
@@ -1579,10 +1581,14 @@ impl<'a> WorkspaceEnv<'a> {
     // cross-class method call. Falls back to `IrisContext::get_rtn` when `name` isn't
     // open in the workspace. `Ok(None)` when the routine can't be parsed (a grammar gap), so its
     // labels are simply unknown; `Err` says why its labels are out of reach.
-    pub(crate) fn resolve_rtn_labels(&self, name: &str) -> Result<Option<Labels>, QuasiTypeError> {
+    pub(crate) fn resolve_rtn_labels(
+        &self,
+        name: &str,
+        own: &str,
+    ) -> Result<Option<Labels>, QuasiTypeError> {
         if let Some(uri) = self.resolve_uri(DocKind::Rtn, name) {
             let rtn = self.workspace.rtn_details(&uri).ok();
-            return Ok(rtn.map(|rtn| labels_of(&rtn.map, &rtn.routine, Some(&uri))));
+            return Ok(rtn.map(|rtn| labels_of(&rtn, Some(&uri), uri == own)));
         }
         let Some(iris) = self.workspace.iris.as_ref() else {
             return Err(TypeErrorKind::CannotFindRoutine {
@@ -1755,6 +1761,10 @@ impl<'a> WorkspaceEnv<'a> {
         // Nearest first. Not IRIS's exact MRO, but any shared ancestor is a sound upper bound.
         let y_ancestors: HashSet<String> = self.ancestry(&y.name).map(|(cls, _)| cls).collect();
         let x_ancestors: Vec<String> = self.ancestry(&x.name).map(|(cls, _)| cls).collect();
+        // Depth-first, a later superclass comes after the ancestors it shares with an earlier one.
+        if x_ancestors.contains(&y.name) {
+            return ClassTy::from(y.name.clone());
+        }
         let shared = x_ancestors.into_iter().find(|a| y_ancestors.contains(a));
         ClassTy::from(shared.unwrap_or_else(|| "%Any".to_string()))
     }
@@ -2100,18 +2110,22 @@ pub(crate) fn scoped_labels(uri: &str, labels: &[(&RoutineElementDetails, bool)]
         .collect()
 }
 
-/// Builds `routine`'s label map, each declared in the routine's own lines, for whoever is not
+/// Builds `rtn`'s label map, each declared in the routine's own lines, for whoever is not
 /// checking it: `WorkspaceEnv::resolve_rtn_labels` (another routine's `label^routine`),
-/// `include_labels` and `routine_info`; the routine's own check relocates its `ScopedLabels`.
-pub(crate) fn labels_of(map: &SourceMap, routine: &cos::Routine, uri: Option<&str>) -> Labels {
-    routine
+/// `include_labels` and `routine_info`; the routine's own check (`own`) relocates them itself.
+pub(crate) fn labels_of(rtn: &crate::RtnDetails, uri: Option<&str>, own: bool) -> Labels {
+    rtn.routine
         .subroutines
         .iter()
         .flat_map(|subs| subs.items.iter())
-        .filter_map(|elem| crate::details::routine_element_kind(&map.expanded_olc, elem))
+        .filter_map(|elem| crate::details::routine_element_kind(&rtn.map.expanded_olc, elem))
         .map(|details| {
             let mut proc = details.to_ty_procedure(uri);
-            proc.declared_at = proc.declared_at.and_then(|range| map.map_in_source(range));
+            let args = (proc.normal_args.iter_mut().map(|arg| &mut arg.declared_at))
+                .chain(proc.variadic_arg.iter_mut().map(|arg| &mut arg.declared_at));
+            for at in args.chain([&mut proc.declared_at]).filter(|_| !own) {
+                *at = at.and_then(|range| rtn.map.map_in_source(range));
+            }
             (
                 details.name.it.clone(),
                 TyProcedureOrAny::Procedure(Arc::new(proc)),
@@ -2297,6 +2311,10 @@ impl<'a> CodeEnv<'a> {
         let (_, fidelity) = map.map_range(node.start + self.offset..node.end + self.offset)?;
         Some(fidelity)
     }
+
+    pub(crate) fn expanded_before(&self, offset: usize) -> &str {
+        (self.base.source_map).map_or("", |map| &map.expanded_text[..offset + self.offset])
+    }
 }
 
 impl<'a> Deref for CodeEnv<'a> {
@@ -2362,7 +2380,7 @@ impl<'a> CodeEnv<'a> {
         match (routine, label) {
             // `label^routine`: resolved against that routine's own labels -- in the workspace,
             // or via IRIS (see `resolve_rtn_labels`).
-            (Some(routine), Some(label)) => match self.resolve_rtn_labels(&routine) {
+            (Some(routine), Some(label)) => match self.resolve_rtn_labels(&routine, self.uri()) {
                 // A routine IRIS has without source: the curated signatures still cover the
                 // labels the system macros call.
                 Err(
@@ -2389,7 +2407,7 @@ impl<'a> CodeEnv<'a> {
                 },
             },
             (Some(routine), None) => self
-                .resolve_rtn_labels(&routine)
+                .resolve_rtn_labels(&routine, self.uri())
                 .map(|_| TyProcedureOrAny::Any),
             // No explicit routine: the current one.
             (None, Some(label)) => match self.label_entry(&label) {
