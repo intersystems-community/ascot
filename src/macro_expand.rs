@@ -146,6 +146,9 @@ struct Origin {
 
 // Deeper than any real `#define` chain; a self-referential macro would otherwise expand forever.
 const MAX_MACRO_DEPTH: usize = 200;
+// Measured on IRIS 2026.2: it expands 65536 macro references on one line and refuses the next.
+const MAX_LINE_MACROS: usize = 65536;
+const MAX_STRING_LENGTH: usize = 3_641_144;
 
 impl Origin {
     fn top_level(range: std::ops::Range<usize>) -> Self {
@@ -610,6 +613,7 @@ impl WorkspaceStruct {
         todos: &mut TodoList<'_>,
         dones: &mut DoneList,
     ) -> Result<(), tygr::Error> {
+        let mut substitutions = 0;
         while let Some((unit, origin, precise)) = todos.pop() {
             match unit.as_ref() {
                 MacroedUnit::Plain(unit) => dones.push_plain(&unit.print(), &origin, precise),
@@ -686,6 +690,9 @@ impl WorkspaceStruct {
                         if origin.uri.is_none() {
                             dones.invocations.push(origin.range.clone());
                         }
+                        if origin.depth == 0 {
+                            substitutions = 0;
+                        }
                         let MacroCallStruct { name, args } = ddd.deref();
                         // The unit's own offsets, counted from its `$$$`, mapped into `origin`.
                         let unit_start = name.0.start - 3;
@@ -704,7 +711,12 @@ impl WorkspaceStruct {
                             );
                         }
                         let items = match def {
-                            Some(_) if origin.depth >= MAX_MACRO_DEPTH => {
+                            Some(_)
+                                if origin.depth >= MAX_MACRO_DEPTH
+                                    || substitutions == MAX_LINE_MACROS
+                                    || unit.print().encode_utf16().count() > MAX_STRING_LENGTH =>
+                            {
+                                substitutions = MAX_LINE_MACROS + 1;
                                 dones.note_unresolved(
                                     TypeErrorKind::MacroExpansionTooDeep { name: name.print() },
                                     &origin,
@@ -712,6 +724,12 @@ impl WorkspaceStruct {
                                 None
                             }
                             Some(def) if def.is_compile_time() => None,
+                            Some(_) if substitutions > MAX_LINE_MACROS => {
+                                dones.push(&format!("$$${}", name.print()), &origin, false);
+                                let args = <Vec<MacroedUnit>>::parse(&args.print())?.into_iter();
+                                let item = |unit| (Cow::Owned(unit), origin.clone(), false);
+                                Some(args.map(item).collect())
+                            }
                             // `$$$M` for an `M()` declared with no parameters: the parentheses
                             // are optional at the call. `$$$M(args)` on a parameterless `M` keeps
                             // the argument list: the body is typically a method name the
@@ -796,6 +814,7 @@ impl WorkspaceStruct {
                             }
                             _ => None,
                         };
+                        substitutions += usize::from(items.is_some());
                         // Not substituted -- `name` either isn't a `#define`d macro at all, is
                         // compile-time evaluated (e.g. `$$$ERROR`, resolved by `check::mod`
                         // instead) or its arity didn't match. Left as literal text, but its own
