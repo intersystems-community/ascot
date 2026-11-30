@@ -33,7 +33,7 @@ use crate::{
 // (%occInclude, %msql, %cspInclude, ...) but not %occErrors; a routine gets nothing.
 pub(crate) const CLASS_IMPLICIT_INCLUDES: &[&str] = &["%systemInclude"];
 
-// IRIS 2026.2: including any of these also loads the rest of %systemInclude, redefining nothing.
+// IRIS 2026.2: including any of these loads %systemInclude in its place, redefining nothing.
 const LOADS_SYSTEM_INCLUDE: &[&str] = &[
     "%cspInclude",
     "%msql",
@@ -652,7 +652,6 @@ impl WorkspaceStruct {
                                     .include_directives
                                     .push((origin.range.clone(), included_name.print()));
                             }
-                            dones.include_names.insert(included_name.print());
                             // The cell is taken while the set itself expands: asking again panics.
                             if LOADS_SYSTEM_INCLUDE.contains(&included_name.print().as_str())
                                 && !dones.include_names.contains("%systemInclude")
@@ -666,10 +665,13 @@ impl WorkspaceStruct {
                                     }
                                 }
                             }
+                            let loaded = !dones.include_names.insert(included_name.print())
+                                && LOADS_SYSTEM_INCLUDE.contains(&included_name.print().as_str());
                             match self.resolve_include(&included_name.print()) {
                                 // IRIS processes a repeated `#include` once; this also ends
                                 // include cycles.
-                                Ok(Some(include)) if dones.included.contains_key(&include.0) => {}
+                                Ok(Some(include))
+                                    if loaded || dones.included.contains_key(&include.0) => {}
                                 Ok(Some(include)) => {
                                     let (inc_uri, inc_text, inc_units) = &*include;
                                     dones.note_included_file(inc_uri.clone(), inc_text);
