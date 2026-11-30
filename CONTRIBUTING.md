@@ -98,7 +98,7 @@ syntax, plus `drop` (members the compiler doesn't accept), `type` (what the clas
 (a hierarchy's root that nothing instantiates, though IRIS doesn't mark it) and `generics` (the
 parameters that type members as `..#NAME`). A header may say `As This` for the
 receiver's class, and a formal `= …` where callers may leave it out though it has no default to
-state, as with `%ToJSON(outstrm As %Stream.Object = …)`: passing a stream means something else
+state, as with `%ToJSON(outstrm As %Any = …)`: passing a stream or a file name means something else
 than passing nothing. The script checks that each override keeps the member's kind and argument
 names, so an override can only change types, modes, defaults and the return type. The same file
 is embedded in ascot and applied over a live instance. Its `sources` name lines of include files

@@ -3181,6 +3181,12 @@
     { "header": "Method StackAsArray(Output array) As %Status" }
    ]
   },
+  "%Exception.CPPException": {
+   "header": "Class %Exception.CPPException",
+   "members": [
+    { "header": "Property InnerException As %Exception.AbstractException" }
+   ]
+  },
   "%Exception.EMAPI": {
    "header": "Class %Exception.EMAPI",
    "members": [
@@ -3199,7 +3205,8 @@
   "%Exception.StatusException": {
    "header": "Class %Exception.StatusException",
    "members": [
-    { "header": "Method SQLMessageString(pLevel As %Integer = 0) As %String [ Deprecated ]" }
+    { "header": "Method SQLMessageString(pLevel As %Integer = 0) As %String [ Deprecated ]" },
+    { "header": "Property NextException As %Exception.AbstractException" }
    ]
   },
   "%Exception.SystemException": {
@@ -3623,15 +3630,15 @@
     { "header": "Method %IsModified() As %Boolean" },
     { "header": "Method %Remove(key As %DataType) As %Any" },
     { "header": "Method %Set(key As %DataType, value As %Any, type As %String = \"\") As This" },
-    { "header": "ClassMethod %FromJSON(str As %RawString) As This" },
-    { "header": "ClassMethod %FromJSONFile(filename As %RawString, TranslateTable As %String = \"UTF8\") As This" },
-    { "header": "ClassMethod %FromJSONStats(str As %RawString, stats As %RawString) As This" },
+    { "header": "ClassMethod %FromJSON(str As %RawString) As %DynamicAbstractObject" },
+    { "header": "ClassMethod %FromJSONFile(filename As %RawString, TranslateTable As %String = \"UTF8\") As %DynamicAbstractObject" },
+    { "header": "ClassMethod %FromJSONStats(str As %RawString, Output stats As %RawString) As %DynamicAbstractObject" },
     { "header": "ClassMethod %FromObject(source As %Any) As This" },
     { "header": "ClassMethod %FromObjectMulti(oref As %Any, property As %String) As This" },
     { "header": "ClassMethod %FromObjectSwizzle(oref As %Any, property As %String) As This" },
     { "header": "ClassMethod %FromPVA(global As %String, keymap As %DynamicKeyMap = \"\", flags As %Integer = 0) As This" },
     { "header": "Method %GetSwizzleObject(force As %Integer = 0, Output oid As %ObjectIdentity) As %Status" },
-    { "header": "Method %ToJSON(outstrm As %Stream.Object = …) As %String" },
+    { "header": "Method %ToJSON(outstrm As %Any = …) As %String" },
     { "header": "Method ConvertStreamToValue(value) As This" },
     { "header": "ClassMethod fromPVA(gloref As %RawString, keymap As %DynamicKeyMap = \"\") As This" },
     { "header": "Method put(key As %DataType, value As %Any, type As %String) As This" },
@@ -3648,6 +3655,7 @@
     { "header": "Method %Get(key As %Integer, default As %Any = \"\", type As %String = \"\") As %Any" },
     { "header": "Method %OnNew(initvalue As %RawString = \"\") As %Status" },
     { "header": "Method %Push(value As %Any, type As %String = \"\") As This" },
+    { "header": "Method %Remove(pos As %Integer) As %Any" },
     { "header": "Method %Set(key As %Integer, value As %Any, type As %String = \"\") As This" },
     { "header": "Method add(value As %Any) As This" },
     { "header": "Method addAll(value As %AbstractSet) As This" },
@@ -3674,6 +3682,7 @@
     { "header": "Method %DispatchMethod(methodName As %String(PATTERN=\"1.E1(1\"\"Get\"\",1\"\"Set\"\")\"), args As %Any = \"\") As %Any" },
     { "header": "Method %Get(key As %String, default As %Any = \"\", type As %String = \"\") As %Any" },
     { "header": "Method %OnNew(initvalue As %RawString = \"\") As %Status" },
+    { "header": "Method %Remove(key As %String) As %Any" },
     { "header": "Method %Set(key As %String, value As %Any, type As %String = \"\") As This" }
    ]
   },
@@ -3706,7 +3715,8 @@
   "%Library.FileStreamAdaptor": {
    "header": "Class %Library.FileStreamAdaptor",
    "members": [
-    { "header": "Method %SaveData(Output sid As %String) As %Status" }
+    { "header": "Method %SaveData(Output sid As %String) As %Status" },
+    { "header": "Method CopyFrom(source As %Stream.Object) As %Status" }
    ]
   },
   "%Library.FilemanDate": {
@@ -3817,6 +3827,7 @@
    "header": "Class %Library.GlobalStreamAdaptor",
    "members": [
     { "header": "Method %SaveData(Output sid As %String) As %Status" },
+    { "header": "Method CopyFrom(source As %Stream.Object) As %Status" },
     { "header": "Method Read(ByRef len As %Integer, Output sc As %Status) As %RawString" },
     { "header": "Method ReadLine(ByRef len As %Integer = 32656, Output sc As %Status, Output eol As %Boolean) As %RawString" }
    ]
@@ -3958,6 +3969,13 @@
     { "header": "ClassMethod %OnDetermineClass(oid As %ObjectIdentity, Output class As %String) As %Status" },
     { "header": "ClassMethod %Open(oid As %ObjectIdentity, concurrency As %Integer = -1, ByRef sc As %Status = {$$$OK}) As This" },
     { "header": "ClassMethod %OpenId(id As %String = \"\", concurrency As %Integer = -1, ByRef sc As %Status = {$$$OK}) As This" }
+   ]
+  },
+  "%Library.PopulateUtils": {
+   "header": "Class %Library.PopulateUtils",
+   "members": [
+    { "header": "ClassMethod Date(min As %Date = \"\", max As %Integer = \"\") As %Date" },
+    { "header": "ClassMethod TimeStamp(min As %TimeStamp = \"\", max As %TimeStamp = \"\") As %String" }
    ]
   },
   "%Library.PosixTime": {
@@ -4424,6 +4442,7 @@
   "%Net.MIMEReader": {
    "header": "Class %Net.MIMEReader",
    "members": [
+    { "header": "Method OpenStream(source As %Stream.Object) As %Status" },
     { "header": "Property inputStream As %Stream.Object" }
    ]
   },
@@ -4436,7 +4455,8 @@
   "%Net.MIMEWriter": {
    "header": "Class %Net.MIMEWriter",
    "members": [
-    { "header": "Method OutputNoEncoding(stream As %Stream.Object) As %Status" }
+    { "header": "Method OutputNoEncoding(stream As %Stream.Object) As %Status" },
+    { "header": "Method OutputToStream(ByRef export As %Stream.Object) As %Status" }
    ]
   },
   "%Net.MQRecv": {
@@ -5729,6 +5749,8 @@
   "%SYSTEM.Encryption": {
    "header": "Class %SYSTEM.Encryption",
    "members": [
+    { "header": "ClassMethod AESCBCDecrypt(ciphertext As %String, key As %String, IV As %String = \"\") As %String" },
+    { "header": "ClassMethod AESCBCEncrypt(plaintext As %String, key As %String, IV As %String = \"\") As %String" },
     { "header": "ClassMethod GenCryptRand(Length As %Integer, RequireBestEntropy As %Boolean = \"\") As %String" },
     { "header": "ClassMethod KMSCreateEncryptionKey(File As %String, Server As %String, ServerKeyID As %String, KeyLength As %Integer, ByRef Backup As %String, Region As %String = \"\", Description As %String = \"\", ByRef Env As %String, Output Status As %Status) As %String" },
     { "header": "ClassMethod RSADecrypt(Ciphertext As %String, Key As %String, Password As %String, Encoding As %Integer = \"\") As %String" },
@@ -5775,13 +5797,23 @@
    "members": [
     { "header": "ClassMethod Compile(ByRef classes As %String = \"\", qspec As %String = \"\", Output errorlog As %String, recurse As %Boolean = 0) As %Status" },
     { "header": "ClassMethod CompileList(ByRef list As %String = \"\", qspec As %String = \"\", Output errorlog As %String, Output updatedlist As %String) As %Status" },
+    { "header": "ClassMethod CompilePackage(package As %String = \"\", qspec As %String = \"\", ByRef errorlog As %String = \"\") As %Status" },
     { "header": "ClassMethod Delete(ByRef classes As %String = \"\", qspec As %String = \"\", Output errorlog As %String) As %Status" },
     { "header": "ClassMethod Export(ByRef items As %String = \"\", ByRef filename As %String = \"\", qspec As %String = \"\", Output errorlog As %String, Charset As %String = \"\") As %Status" },
+    { "header": "ClassMethod ExportPackage(package As %String = \"\", ByRef filename As %String = \"\", qspec As %String = \"\", ByRef errorlog As %String = \"\", Charset As %String = \"\") As %Status" },
+    { "header": "ClassMethod ExportToStream(items As %String = \"\", ByRef stream As %Stream.Object = \"\", qspec As %String = \"\", ByRef errorlog As %String = \"\", Charset As %String = \"\") As %Status" },
+    { "header": "ClassMethod ExportUDL(itemname As %String = \"\", filename As %String = \"\", qspec As %String = \"\", ByRef errorlog As %String = \"\", Charset As %String = \"\") As %Status" },
     { "header": "ClassMethod GetClassList(Output items As %String, qspec As %String = \"\") As %Status" },
+    { "header": "ClassMethod GetDependencies(ByRef class As %String, Output included As %String, qspec As %String = \"\") As %Status" },
     { "header": "ClassMethod GetPackageList(Output items As %String, package As %String, qspec As %String = \"\") As %Status" },
-    { "header": "ClassMethod ImportDir(dir As %String = \"\", wildcards As %String, qspec As %String = \"\", ByRef errorlog As %String, recurse As %Boolean = 0, ByRef imported As %String, listonly As %Boolean, ByRef selectedlist As %String) As %Any [ Deprecated ]" },
+    { "header": "ClassMethod Import(path As %String = \"\", qualifiers As %Any = \"\", ByRef selectedItems As %String = \"\", Output errors As %String, Output imported As %String) As %Status" },
+    { "header": "ClassMethod ImportDir(dir As %String = \"\", wildcards As %String = \"\", qspec As %String = \"\", ByRef errorlog As %String = \"\", recurse As %Boolean = 0, Output imported As %String, listonly As %Boolean = 0, ByRef selectedlist As %String = \"\") As %Any [ Deprecated ]" },
     { "header": "ClassMethod Load(file As %String = \"\", qspec As %String = \"\", ByRef errorlog As %String = \"\", ByRef loadedlist As %String = \"\", listonly As %Boolean = 0, ByRef selecteditems As %String = \"\", displayname As %String = \"\", charset As %String = \"\", ByRef description As %String = \"\") As %Status [ Deprecated ]" },
-    { "header": "ClassMethod LoadStream(stream As %Stream.Object, qspec As %String = \"\", ByRef errorlog As %String, Output loadedlist As %String, listonly As %Boolean = \"\", selecteditems As %String = \"\", displayname As %String = \"\", charset As %String = \"\") As %Status" },
+    { "header": "ClassMethod LoadDir(dir As %String = \"\", qspec As %String = \"\", ByRef errorlog As %String = \"\", recurse As %Boolean = 0, Output loadedlist As %String) As %Status [ Deprecated ]" },
+    { "header": "ClassMethod LoadStream(stream As %Stream.Object, qspec As %String = \"\", ByRef errorlog As %String = \"\", Output loadedlist As %String, listonly As %Boolean = \"\", selecteditems As %String = \"\", displayname As %String = \"\", charset As %String = \"\") As %Status" },
+    { "header": "ClassMethod New(ClassName As %String = \"\") As %Library.Any" },
+    { "header": "ClassMethod Open(ClassName As %String = \"\", oid As %String = \"\") As %Library.Any" },
+    { "header": "ClassMethod OpenId(ClassName As %String = \"\", id As %String = \"\") As %Library.Any" },
     { "header": "ClassMethod SetConcurrencyMode(value As %Integer = 1, Output pStatus As %Status) As %Integer" },
     { "header": "ClassMethod SetTransactionMode(value As %Integer = 1, Output pStatus As %Status) As %Integer" }
    ]
@@ -5802,7 +5834,9 @@
    "header": "Class %SYSTEM.SQL",
    "members": [
     { "header": "ClassMethod ClearStatistics(Scope As %SmallInt = 1, ScopeArgument As %String = \"\", Output Errors As %String) [ Deprecated ]" },
+    { "header": "ClassMethod Explain(ByRef sql As %String, qualifiers As %Any = \"{}\", ByRef dynArgs As %RawString = \"\", Output plan As %Any) As %Status" },
     { "header": "ClassMethod FreezePlans(Action As %SmallInt = 1, Scope As %SmallInt = 1, ScopeArgument As %String = \"\", Output Errors As %String) [ Deprecated ]" },
+    { "header": "ClassMethod PurgeQueries(qualifiers As %Any = \"{}\") As %Status" },
     { "header": "ClassMethod QueryToTable(ByRef query As %String, table As %String, display As %Boolean = 0, Output error As %String) As %String [ Deprecated ]" },
     { "header": "ClassMethod SetIdentityInsert(value As %Integer = 1, Output pStatus As %Status) As %Integer [ Deprecated ]" },
     { "header": "ClassMethod SetIsolationMode(value As %Integer = 1, Output pStatus As %Status) As %Integer [ Deprecated ]" },
@@ -5819,6 +5853,7 @@
   "%SYSTEM.SQL.Schema": {
    "header": "Class %SYSTEM.SQL.Schema",
    "members": [
+    { "header": "ClassMethod ExportDDL(schema As %String = \"*\", table As %String = \"*\", ByRef file As %String, qualifiers As %Any = \"{}\") As %Status" },
     { "header": "ClassMethod GetAllColumns(tablename As %String = \"\", Output byName As %String, Output byNumber As %String) As %Status" },
     { "header": "ClassMethod GetVisibleColumns(tablename As %String = \"\", Output byName As %String, Output byNumber As %String) As %Status" },
     { "header": "ClassMethod ProcedureExists(procname As %String = \"\", Output metadata As %String) As %Boolean" },
@@ -5924,6 +5959,7 @@
    "header": "Class %Stream.FileBinary",
    "members": [
     { "header": "Method %SaveData(Output sid As %String) As %Status" },
+    { "header": "Method CopyFrom(source As %Stream.Object) As %Status" },
     { "header": "Method Read(ByRef len As %Integer = 32000, Output sc As %Status) As %Binary" },
     { "header": "Method ReadLine(ByRef len As %Integer = 32000, Output sc As %Status, Output eol As %Boolean, Output term As %String) As %Binary" },
     { "header": "Method ReadLineIntoStream(Output sc As %Status) As %AbstractStream" }
@@ -5952,15 +5988,15 @@
   "%Stream.NullBinary": {
    "header": "Class %Stream.NullBinary",
    "members": [
-    { "header": "Method Read(Output len As %Integer = 32000, Output sc As %Status) As %Binary" },
-    { "header": "Method ReadLine(Output len As %Integer = 32000, Output sc As %Status, Output eol As %Boolean) As %Binary" }
+    { "header": "Method Read(ByRef len As %Integer = 32000, Output sc As %Status) As %Binary" },
+    { "header": "Method ReadLine(ByRef len As %Integer = 32000, Output sc As %Status, Output eol As %Boolean) As %Binary" }
    ]
   },
   "%Stream.NullCharacter": {
    "header": "Class %Stream.NullCharacter",
    "members": [
-    { "header": "Method Read(Output len As %Integer = 32000, Output sc As %Status) As %String" },
-    { "header": "Method ReadLine(Output len As %Integer = 32000, Output sc As %Status, Output eol As %Boolean) As %String" }
+    { "header": "Method Read(ByRef len As %Integer = 32000, Output sc As %Status) As %String" },
+    { "header": "Method ReadLine(ByRef len As %Integer = 32000, Output sc As %Status, Output eol As %Boolean) As %String" }
    ]
   },
   "%Stream.Object": {
@@ -5971,8 +6007,8 @@
     { "header": "ClassMethod %LOBPrefetchInternal(soid As %ObjectIdentity, prefetchsize As %Integer, Output data As %String) As %Integer" },
     { "header": "ClassMethod %Open(soid As %ObjectIdentity, concurrency As %Integer = -1, ByRef sc As %Status = {$$$OK}) As This" },
     { "header": "ClassMethod %OpenId(id As %String, concurrency As %Integer = -1, ByRef sc As %Status = {$$$OK}) As This" },
-    { "header": "Method Read(Output len As %Integer = 32656, Output sc As %Status) As %RawString" },
-    { "header": "Method ReadLine(Output len As %Integer = 32000, Output sc As %Status, Output eol As %Boolean) As %RawString" },
+    { "header": "Method Read(ByRef len As %Integer = 32656, Output sc As %Status) As %RawString" },
+    { "header": "Method ReadLine(ByRef len As %Integer = 32000, Output sc As %Status, Output eol As %Boolean) As %RawString" },
     { "header": "Method ReadLineIntoStream(Output sc As %Status) As This" }
    ]
   },
@@ -6399,6 +6435,7 @@
    "header": "Class %XML.Document",
    "members": [
     { "header": "ClassMethod CreateDocument(localName As %String, namespace As %String) As This" },
+    { "header": "ClassMethod GetDocumentFromStream(stream As %Stream.Object, Output document As %XML.Document) As %Status" },
     { "header": "Method GetNodeById(id As %String) As %String" }
    ]
   },
@@ -6479,8 +6516,10 @@
     { "header": "Method Correlate(element As %String, class As %String, namespace As %String = \"\")" },
     { "header": "Method Next(Output oref As %Library.Any, Output sc As %Status, namespace As %String = \"\") As %Integer" },
     { "header": "Method Open(xmlsource, method As %String, format As %String, httprequest As %Net.HttpRequest = \"\") As %Status" },
+    { "header": "Method OpenFile(xmlsource As %String, format As %String = …) As %Status" },
     { "header": "Method OpenStream(xmlsource As %Stream.Object, format As %String = \"\") As %Status" },
-    { "header": "Method OpenString(xmlsource As %String, format As %String = \"\") As %Status" }
+    { "header": "Method OpenString(xmlsource As %String, format As %String = \"\") As %Status" },
+    { "header": "Method OpenURL(xmlsource As %String, format As %String = …, httprequest As %Net.HttpRequest = \"\") As %Status" }
    ]
   },
   "%XML.SAX.ContentHandler": {
@@ -6648,7 +6687,13 @@
   "%XML.Writer": {
    "header": "Class %XML.Writer",
    "members": [
+    { "header": "Method AddInstanceNamespace(prefix As %String = \"\") As %Status" },
+    { "header": "Method AddNamespace(namespace As %String, prefix As %String = …, schemaLocation As %String = \"\") As %Status" },
+    { "header": "Method AddSchemaNamespace(prefix As %String = \"\") As %Status" },
+    { "header": "Method Element(tag, namespace As %String = …) As %Status" },
+    { "header": "Method GetXMLString(Output status As %Status) As %String" },
     { "header": "Method Object(objectArg As %XML.Adaptor, tag As %String = \"\", namespace As %String = \"\", local As %Boolean = \"\", className As %String = \"\", bare As %Boolean = \"\") As %Status" },
+    { "header": "Method OutputToStream(ByRef export As %Stream.Object) As %Status" },
     { "header": "ClassMethod ParsePrefixList(PrefixList As %String, Output PrefixListArray)" },
     { "header": "Method RootElement(root, namespace As %String = \"\") As %Status" },
     { "header": "Method RootObject(object As %XML.Adaptor, tag As %String = \"\", namespace As %String = \"\", className As %String = \"\", bare As %Boolean = \"\") As %Status" },
@@ -6678,6 +6723,7 @@
   "%XML.XSLT.CompiledStyleSheet": {
    "header": "Class %XML.XSLT.CompiledStyleSheet",
    "members": [
+    { "header": "ClassMethod CreateFromStream(pStream As %Stream.Object, Output pCompiledStyleSheet As %XML.XSLT.CompiledStyleSheet, pErrorHandler As %XML.XSLT.ErrorHandler = {$$$NULLOREF}) As %Status" },
     { "header": "Method ParsedSourceHandleGet() As %Integer" }
    ]
   },
@@ -6685,6 +6731,13 @@
    "header": "Class %XML.XSLT.StreamAdapter",
    "members": [
     { "header": "Property Stream As %Stream.Object" }
+   ]
+  },
+  "%XML.XSLT.Transformer": {
+   "header": "Class %XML.XSLT.Transformer",
+   "members": [
+    { "header": "ClassMethod TransformStream(pSource As %Stream.Object, pXSL As %Stream.Object, ByRef pOutput As %Stream.Object = {$$$NULLOREF}, pErrorHandler As %XML.XSLT.ErrorHandler = {$$$NULLOREF}, ByRef pParams = {$$$NULLOREF}, pCallbackHandler = {$$$NULLOREF}, pResolver As %XML.SAX.EntityResolver = {$$$NULLOREF}, pQuoteParams As %Boolean = 0) As %Status" },
+    { "header": "ClassMethod TransformStreamWithCompiledXSL(pSource As %Stream.Object, pXSL As %XML.XSLT.CompiledStyleSheet, ByRef pOutput As %Stream.Object = {$$$NULLOREF}, pErrorHandler As %XML.XSLT.ErrorHandler = {$$$NULLOREF}, ByRef pParams = {$$$NULLOREF}, pCallbackHandler = {$$$NULLOREF}, pResolver As %XML.SAX.EntityResolver = {$$$NULLOREF}, pQuoteParams As %Boolean = 0) As %Status" }
    ]
   },
   "%XSQL.Compile": {
