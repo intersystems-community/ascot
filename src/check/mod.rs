@@ -328,6 +328,7 @@ impl MethodDetails {
         let expanded_olc = OLC::new(&expanded);
         let method_env =
             DocumentEnv::new(env.base, &expanded_olc, METHOD_LOCAL).with_source_map(&source_map);
+        method_env.pinned.set(env.pinned.get());
         let header_len = self.header_text.len();
         let shifter = Shifter {
             body_olc: OLC::new(&format!("{}{}", self.header_text, self.body.it)),
@@ -4756,7 +4757,14 @@ pub(crate) fn check_cls(
         )));
     }
     let style = env.base.style();
-    for member in members {
+    // IRIS lays the methods out in name order, and an offset in one that is no procedure block
+    // counts through the blocks behind it (measured: `Do Inner+8` ran a line two methods on).
+    let last_plain = members.iter().rposition(|member| {
+        matches!(&member.kind, MemberKindSpecificDetails::MethodOrClassMethod(method)
+            if method.procedure_block.is_none())
+    });
+    for (i, member) in members.into_iter().enumerate() {
+        env.pinned.set(last_plain.is_some_and(|last| i < last));
         if let MemberKindSpecificDetails::Index(index) = &member.kind {
             let this = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.name.it.clone())));
             let plain_keys = index

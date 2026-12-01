@@ -26,11 +26,11 @@ Use it as a [**CLI** tool](#ascot-as-a-cli-tool), from **AI agents** via
   hover.
 - **Inlay Hints**: inferred types, argument names, and parameter default
   values shown inline.
-- **Formatting**: procedure blocks and method bodies brought to the configured
-  style, keyword spelling and brace placement, from every host: `ascot format`
-  on the CLI, `Workspace::format` in the library, the WIT `format` and
-  `code-actions` exports, LSP formatting and code actions (a quick fix per
-  diagnostic the formatter would rewrite), and the MCP `format` tool.
+- **Formatting**: code brought to the configured style, keyword spelling,
+  indentation and brace placement, from every host: `ascot format` on the CLI,
+  `Workspace::format` in the library, the WIT `format` and `code-actions`
+  exports, LSP formatting and code actions (a quick fix per style finding that
+  has one), and the MCP `format` tool.
 
 ## Installation
 
@@ -151,18 +151,20 @@ the shape the MCP `check` tool returns them, and `--format sarif` one SARIF
 is the same.
 
 ```sh
-ascot format --style <FILE> [--iris ...] [--root DIR] [--check] <PATH>...
+ascot format --style <FILE> [--iris ...] [--root DIR] [-d VERB:TARGETS]... [--check] <PATH>...
 ```
 
 Rewrites every `.cls`/`.mac`/`.int` file under each `PATH` to the [style](#style):
-command keywords take the form and case the `command` rules give them, and a
+command keywords take the form and case the `command` rules give them, a
 block's braces, its first command and an `Else`, `ElseIf` or `Catch` after it go
 on a line of their own or not as `openBrace` and `closeBrace` say, and each
-line sits at the depth `indent` gives it. Lines are added or joined only in
-procedure blocks and method bodies, since no `Label+offset` reaches a line
-inside them; a routine with such an offset keeps every line count, and the rest
-stays as written but for its indentation, a line's leading whitespace alone. A
-line is added only under a style with an `indent` unit, which indents it.
+line sits at the depth `indent` gives it. Keywords and indentation are fixed
+anywhere. A line is added or removed only where no `Label+offset` can reach: in
+a class, in a method that is a procedure block, unless a method that is none
+comes after it by name; in a routine, in a procedure that no label and no
+command line outside a procedure follows. A line is added only under a style
+with an `indent` unit, which indents it. What `-d` or an `@ascot:` line
+[switches off](#diagnostics-filter) is not reported and so not fixed.
 `--check` writes nothing and exits non-zero listing the files that would change.
 
 The files are loaded and checked as `analyze` loads and checks them, `--root`

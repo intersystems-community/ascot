@@ -2006,6 +2006,8 @@ pub struct DocumentEnv<'a> {
     pub findings: RefCell<Vec<crate::format::Finding>>,
     // The commands the method body checked last writes, under a style that counts them.
     pub commands: Cell<usize>,
+    // Whether the method being checked keeps its line count whatever it is.
+    pub pinned: Cell<bool>,
     suppress_hints: Cell<bool>,
     // How the text `olc` indexes was expanded from the document, when it was.
     source_map: Option<&'a SourceMap>,
@@ -2022,6 +2024,7 @@ impl<'a> DocumentEnv<'a> {
             line_filters: RefCell::new(vec![]),
             findings: RefCell::new(vec![]),
             commands: Cell::new(0),
+            pinned: Cell::new(false),
             suppress_hints: Cell::new(false),
             source_map: None,
         }
@@ -2352,7 +2355,7 @@ impl<'a> CodeEnv<'a> {
     // The style's shape findings of `body`, the method body this env is for, parsed once expanded.
     pub(crate) fn shape(&self, body: &crate::cos::ProcedureBody) {
         if let (Some(style), Some(map)) = (self.base.base.style(), self.base.source_map) {
-            let block = self.procedure_block;
+            let block = self.procedure_block && !self.base.pinned.get();
             let found = crate::format::findings_body(body, block, map, self.offset, style);
             self.base.findings.borrow_mut().extend(found);
             if style.rules.require_description.is_some() {
