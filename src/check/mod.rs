@@ -646,17 +646,13 @@ fn check_block_body<'a>(
         .flat_map(|subs| subs.items.iter())
         .filter_map(|elem| Some((elem, details::routine_element_kind(env, elem)?)))
         .collect();
-    if !is_body {
-        for (_, details) in &subroutines {
-            let name = &details.name;
-            env.soft_diagnostic(
-                TypeErrorKind::LabelInBlock {
-                    label: name.it.clone(),
-                }
-                .at(name.range),
-            );
-        }
-    }
+    // A label inside braces is reported and not followed, and what comes after its block is
+    // reached through it: the report of the last one ends the check there.
+    let mut inside = subroutines.iter().filter(|_| !is_body).map(|(_, details)| {
+        let label = details.name.it.clone();
+        TypeErrorKind::LabelInBlock { label }.at(details.name.range)
+    });
+    inside.clone().for_each(|err| env.soft_diagnostic(err));
     let is_procedure = is_body && flow.is_procedure_block();
     let mut labels = env::scoped_labels(
         env.uri(),
@@ -729,7 +725,7 @@ fn check_block_body<'a>(
             env.add_soft_diagnostic(err.into());
         }
     }
-    Ok(())
+    inside.next_back().map_or(Ok(()), Err)
 }
 
 fn check_element_body<'a>(
@@ -2207,10 +2203,12 @@ fn check_for<'a>(
                 ranged,
             } = check_for_specs(env, flow, specs)?;
             let range = block.map(|b| env.range(b)).unwrap_or_default();
-            // The first iteration has the first value, a constant when a number spells it.
+            // The first iteration has the first value, a constant when a number spells it; a
+            // range that another value follows may run no iteration and leave it that value.
             let (cos::ForSpec::Range { start: first, .. } | cos::ForSpec::Value(first)) =
                 &specs.items[0];
-            let first = first.print().trim().parse().ok().map(Const::Integer);
+            let sure = specs.items.len() == 1 || matches!(specs.items[0], cos::ForSpec::Value(_));
+            let first = (first.print().trim().parse().ok().filter(|_| sure)).map(Const::Integer);
             let local = var.as_local(env, flow)?.left();
             if let Some(local) = local.clone() {
                 let name = local.name.clone();
@@ -2223,10 +2221,14 @@ fn check_for<'a>(
             flow.with_loop(range, optional, infinite, env, |flow| {
                 block.map_or(Ok(()), |block| block.check(env, flow))?;
                 flow.merge_continues(range)?;
-                // From the second iteration on it holds any value of the ranges or the list.
+                // From the second iteration on it holds any value of the ranges or the list. A
+                // range increments it, so it stays as undefined as the body left it.
                 if let Some(local) = local.clone().filter(|_| flow.is_live()) {
-                    flow.handle_refine(local, declared.clone().into())
-                        .with_range(|| range)?;
+                    let left = ranged.then(|| flow.handle_get(local.clone()).with_range(|| range));
+                    if left.transpose()?.is_none_or(|left| left.to_ty(env).is_ok()) {
+                        flow.handle_refine(local, declared.clone().into())
+                            .with_range(|| range)?;
+                    }
                 }
                 Ok(())
             })

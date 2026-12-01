@@ -2529,22 +2529,24 @@ impl<'a> CodeEnv<'a> {
         [self.soft_diagnostics_mark(), hints, hovers]
     }
 
-    // A loop pass begun at `mark` is over, `last` when it ended well. Only the last pass, which
-    // starts from every iteration's state, leaves hints and says that a value is or may be
-    // undefined: a join keeps that, as it does not keep a class. That a condition is always so,
-    // or a statement unreachable, stays only if every pass since `start` (the `first` one's
-    // mark) said it in the same words and no error ended a pass. Any other report replaces what
-    // an earlier pass made at the same place under the same code.
+    // A loop pass begun at `mark` is over, `last` when it ended well. Reports stay from the
+    // `first` pass, which is an iteration, and from the last, which starts from every
+    // iteration's state (the later one's at one place under one code), not from a pass between
+    // them, whose state no iteration need have. Hints are the last pass's. A pass that another
+    // follows does not say that a value is or may be undefined: a join keeps that, as it does
+    // not keep a class. That a condition is always so, or a statement unreachable, stays only
+    // if every pass since `start` said it in the same words and no error ended a pass.
     pub(crate) fn end_pass(&self, start: usize, mark: [usize; 3], first: bool, last: Option<bool>) {
         let is = |d: &bindings::Diagnostic, codes: &[&str]| codes.contains(&d.code.as_str());
         let mut reports = self.soft_diagnostics_since(mark[0]);
         let mut earlier = self.soft_diagnostics_since(start);
+        let always = |d: &bindings::Diagnostic| is(d, &["A8456", "A1203"]);
         if last != Some(true) {
             self.base.inlay_hints.borrow_mut().truncate(mark[1]);
             self.base.hover_types.borrow_mut().truncate(mark[2]);
-            reports.retain(|new| !is(new, &["A7095", "A6627", "A6826"]));
+            let undefined = |d: &_| last.is_some() && is(d, &["A7095", "A6627", "A6826"]);
+            reports.retain(|new| always(new) || first && !undefined(new));
         }
-        let always = |d: &bindings::Diagnostic| is(d, &["A8456", "A1203"]);
         let kept = |new: &bindings::Diagnostic| first || earlier.contains(new);
         reports.retain(|new| !always(new) || last.is_some() && kept(new));
         earlier.retain(|old| match always(old) {
