@@ -81,6 +81,9 @@ struct Shared<'a> {
     // Set once an `if` branch's checking failed partway (see `check_branch`): the deferred "never
     // read"/"never assigned" reports can't be trusted after that.
     incomplete: Cell<bool>,
+    // Set at a label inside braces, which ascot does not follow: a statement that no path
+    // reaches after it ends the body's check.
+    label_in_block: Cell<bool>,
 }
 
 struct LoopContext {
@@ -250,6 +253,10 @@ impl<'a> Flow<'a> {
         })
     }
 
+    pub(crate) fn mark_label_in_block(&self) {
+        self.shared.label_in_block.set(true);
+    }
+
     pub(crate) fn mark_incomplete(&self) {
         self.shared.incomplete.set(true);
     }
@@ -258,7 +265,10 @@ impl<'a> Flow<'a> {
     // block is reached by the block's other ways out. `None` for such a walk.
     pub(crate) fn dead_end<T>(&self, walked: Result<T, TypeError>) -> Result<Option<T>, TypeError> {
         match walked {
-            Err(err) if matches!(err.kind, TypeErrorKind::Unreachable) => {
+            Err(err)
+                if matches!(err.kind, TypeErrorKind::Unreachable)
+                    && !self.shared.label_in_block.get() =>
+            {
                 self.shared.env.soft_diagnostic(err);
                 self.mark_incomplete();
                 Ok(None)
@@ -501,6 +511,7 @@ impl<'a> Flow<'a> {
                 // A handler, or any nested label, may hand what it assigns on to another label or
                 // back to its block, so its deferred reports can't be trusted.
                 incomplete: Cell::new(is_handler || (may_exist && procedure_block)),
+                label_in_block: Cell::new(false),
             }),
             bindings: Some(bindings),
             loop_context: None,
@@ -510,7 +521,8 @@ impl<'a> Flow<'a> {
             detached: false,
         };
         handler(&mut flow)?;
-        if flow.bindings.is_some() && auto_return {
+        // A loop that was not checked may never be left.
+        if flow.bindings.as_ref().is_some_and(|it| !it.unseen) && auto_return {
             flow.handle_return(WithRange::new(None, bindings::Range::point(range.end)))?;
         }
         // Deferred until every split flow has run: still `false` means never read.

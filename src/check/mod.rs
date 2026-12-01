@@ -648,6 +648,7 @@ fn check_block_body<'a>(
         .collect();
     if !is_body {
         for (_, details) in &subroutines {
+            flow.mark_label_in_block();
             let name = &details.name;
             env.soft_diagnostic(
                 TypeErrorKind::LabelInBlock {
@@ -4651,7 +4652,29 @@ pub(crate) fn check_rtn(
         })
         .collect();
     let definitions = crate::Definitions::over(definitions);
-    let env = env.for_routine(env::scoped_labels(env.uri(), &labels), &definitions);
+    let mut labels = env::scoped_labels(env.uri(), &labels);
+    // IRIS reaches a label inside a block from the whole routine, as in a procedure block.
+    let mut inside = vec![];
+    let lines = elements.iter().filter_map(|(elem, _)| match elem {
+        cos::RoutineElement::Subroutine(sub) => Some(&*sub.body),
+        cos::RoutineElement::Procedure(procedure) => Some(&procedure.trailer.as_ref()?.lines),
+    });
+    for command in (once(&rtn.main).chain(lines))
+        .flat_map(|lines| lines.as_command_lines().flat_map(commands_of))
+    {
+        walk_command(command, &mut |it| {
+            let labels = it.right().into_iter().flat_map(|body| &body.subroutines);
+            inside.extend(labels.flat_map(|subs| subs.items.iter()));
+        });
+    }
+    let inside: Vec<_> = (inside.into_iter())
+        .filter_map(|elem| details::routine_element_kind(olc, elem))
+        .collect();
+    let inside: Vec<_> = inside.iter().map(|d| (d, false)).collect();
+    for (name, entry) in env::scoped_labels(env.uri(), &inside) {
+        labels.entry(name).or_insert(entry);
+    }
+    let env = env.for_routine(labels, &definitions);
     let mut diagnostics = Vec::new();
     // The label loose lines fall through to: the element at `i`, when it is a label of the old kind.
     let label_at = |i: usize| match elements.get(i)? {
