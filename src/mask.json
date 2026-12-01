@@ -4136,10 +4136,10 @@
    "members": [
     { "header": "ClassMethod DisplayToLogical(%val As %String) As This" },
     { "header": "ClassMethod JSONToLogical(%val As %String) As This" },
-    { "header": "ClassMethod LogicalToDisplay(%val As %String) As This" },
-    { "header": "ClassMethod LogicalToJSON(%val As %String) As This" },
-    { "header": "ClassMethod LogicalToOdbc(%val As %String) As This" },
-    { "header": "ClassMethod LogicalToXSD(%val As %String) As This" },
+    { "header": "ClassMethod LogicalToDisplay(%val As %String) As %String" },
+    { "header": "ClassMethod LogicalToJSON(%val As %String) As %String" },
+    { "header": "ClassMethod LogicalToOdbc(%val As %String) As %String" },
+    { "header": "ClassMethod LogicalToXSD(%val As %String) As %String" },
     { "header": "ClassMethod Normalize(%val As %RawString) As This" },
     { "header": "ClassMethod XSDToLogical(%val As %String) As This" }
    ]

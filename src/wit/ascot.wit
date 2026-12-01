@@ -657,6 +657,11 @@ interface common {
         // `ClassMethod • Demo.Lib`, or `Label` and its routine; none for the class or routine itself.
         container-name: option<string>,
     }
+
+    record progress {
+        processed: u32,
+        total: u32,
+    }
 }
 
 interface imported {
@@ -695,7 +700,7 @@ interface exported {
         member-info, class-info, position,
         diagnostic, inlay-hint, range, location, location-link,
         document-symbol, workspace-symbol, style, inlay-hint-options,
-        text-edit, workspace-edit, code-action,
+        text-edit, workspace-edit, code-action, progress,
     };
     use imported.{env};
 
@@ -721,6 +726,11 @@ interface exported {
         // applied in order, as `ascot analyze -d` takes them; returns every uri, since every
         // report may change. An invalid value is the error, and the filter stays as it was.
         set-diagnostics: func(diagnostics: list<string>) -> result<list<string>, string>;
+        // Checks up to `n` documents that have no current check. `processed` is how many of the
+        // workspace's documents need no check after this call and `total` how many documents it
+        // holds, so `processed == total` says nothing is left; `n = 0` only reports.
+        process-docs: func(n: u32) -> progress;
+        // Ordered by severity, errors first, then by start, end, code and message.
         diagnostics: func(uri: string) -> list<diagnostic>;
         inlay-hint: func(uri: string, range: range) -> list<inlay-hint>;
         definition: func(uri: string, position: position) -> option<location-link>;
