@@ -794,7 +794,9 @@ impl<'a> Pass<'a> {
         let gap = start..commands.first().map_or(end, |first| first.start);
         let blank = self.units(gap.clone());
         let blank = blank.is_some_and(|units| units.iter().all(is_blank));
-        if ctx.braced || ctx.dots || !blank || self.behind_kept(start) {
+        // An `Else` on the next line is read as part of an `If` on this one, which IRIS ends here.
+        let ends = self.base + end <= self.line(start).end;
+        if ctx.braced || ctx.dots || !blank || !ends || self.behind_kept(start) {
             return vec![];
         }
         let side = |wanted: Option<bool>, depth| match wanted {
