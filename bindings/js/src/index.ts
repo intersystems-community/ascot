@@ -5,12 +5,14 @@ import type {
 	Source,
 	Style,
 } from "../generated/interfaces/iris-ascot-common.js";
+import type { Doc } from "../generated/interfaces/iris-ascot-imported.js";
 // Written by scripts/build.sh: the bundled declarations, as a `new URL("./file", import.meta.url)`,
 // the one form of asset reference a bundler resolves at build time and carries into its output.
 import { file as declarations, release } from "../lib/declarations.js";
 import { Atelier, IrisContext } from "./imports.js";
 
 export type * from "../generated/interfaces/iris-ascot-common.js";
+export type { Doc, DocText } from "../generated/interfaces/iris-ascot-imported.js";
 export { Atelier, IrisContext };
 
 type Root = typeof import("../generated/ascot.js");
@@ -190,12 +192,22 @@ class FailingAtelier extends Atelier {
 	override query(sql: string, params: string[]): Promise<string> {
 		return payload(() => this.inner.query(sql, params));
 	}
-	override getDoc(name: string): Promise<string | undefined> {
-		return payload(() => this.inner.getDoc(name));
+	// An answer that is no `Doc` would trap the wasm instance, for every workspace.
+	override getDoc(name: string, version: string | undefined): Promise<Doc> {
+		return payload(async () => {
+			const doc = await this.inner.getDoc(name, version);
+			if (!isDoc(doc)) throw new Error("getDoc answered with other than a Doc");
+			return doc;
+		});
 	}
 	override docUri(name: string): Promise<string | undefined> {
 		return this.inner.docUri(name);
 	}
+}
+
+function isDoc(doc: Doc): boolean {
+	if (doc?.tag !== "content") return doc?.tag === "unchanged" || doc?.tag === "absent";
+	return typeof doc.val?.text === "string" && typeof doc.val.version === "string";
 }
 
 async function payload<T>(request: () => Promise<T>): Promise<T> {
