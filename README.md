@@ -167,7 +167,8 @@ comes after it by name; in a routine, in a procedure that no label, command
 line or comment line outside a procedure follows (a `#;` or `##;` comment, a
 `///` at column 0 and an include file's `;` or `//` comment leave no line and do
 not count). A line is added only under a style with an `indent` unit, which
-indents it. What `-d` or an `@ascot:` line
+indents it. No fix makes a line longer than IRIS takes: 65,535 characters in a
+routine, 32,767 in a class. What `-d` or an `@ascot:` line
 [switches off](#diagnostics-filter) is not reported and so not fixed.
 `--check` writes nothing and exits non-zero listing the files that would change.
 
