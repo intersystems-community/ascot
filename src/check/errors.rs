@@ -2416,10 +2416,11 @@ type_error_kinds! {
     ArgumentPostconditional,
     /// Under `{"conditionAnd":"double-ampersand"}`, the conditions of an `If`, `ElseIf`, `While` or
     /// `Do ... While` joined by a comma are reported, as in `If a, b`. Under `"comma"`, conditions
-    /// joined by `&&` are reported. Both forms stop at the first false condition. ObjectScript
-    /// evaluates operators left to right, so `If n >= low && n <= high` means
-    /// `((n >= low) && n) <= high`. Join the conditions as the message says, with parentheses
-    /// around each condition that has operators of its own.
+    /// joined by `&&` are reported where a comma means the same: when only `&&` follows in the
+    /// condition, since `If a && b || c` is not `If a, b || c`. Both forms stop at the first false
+    /// condition. ObjectScript evaluates operators left to right, so `If n >= low && n <= high`
+    /// means `((n >= low) && n) <= high`. Join the conditions as the message says, with
+    /// parentheses around each condition that has operators of its own.
     ///
     /// ```objectscript style={"conditionAnd":"double-ampersand"}
     /// Class Demo.AndOperator
@@ -2473,13 +2474,17 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "The style allows {max} command(s) per line; this is one more"]
     CommandsPerLine { max: u32 },
-    /// Under `{"requireDescription":{"minBodyLines":N}}`, a method whose body spans N lines or more
-    /// and has no description is reported. The same rule applies to a routine label with a formal
-    /// argument list. A method's description is the `///` lines right above it, and a label's is
-    /// the comment lines right above it. Private methods are exempt. Write above the method or
-    /// label what it does.
+    /// Under `{"requireDescription":{"minBodyCommands":N}}`, a method whose body has N commands or
+    /// more and no description is reported. Every command counts, those in blocks and behind an
+    /// `If` or `For` on its line too, however the lines are divided; what one macro call expands
+    /// to counts once. The same rule applies to a routine label with a formal argument list. A
+    /// method's description is the `///` lines right above it, and a label's is the comment
+    /// lines right above it. Private methods are exempt. Write above the method or label what it
+    /// does. In a routine, a description of `;` or `//` lines is a line IRIS keeps, so the
+    /// procedures before it gain or lose no line in `ascot format`; `#;` lines and `///` lines at
+    /// column 0 leave them free.
     ///
-    /// ```objectscript style={"requireDescription":{"minBodyLines":2}}
+    /// ```objectscript style={"requireDescription":{"minBodyCommands":2}}
     /// Class Demo.Undescribed
     /// {
     ///
@@ -2500,8 +2505,8 @@ type_error_kinds! {
     /// ```
     #[code = "S7126"]
     #[severity = Warning]
-    #[message = "Describe this {kind}: its body is {lines} line(s)"]
-    Undescribed { kind: String, lines: usize },
+    #[message = "Describe this {kind}: its body is {commands} command(s)"]
+    Undescribed { kind: String, commands: usize },
     /// Under `{"openBrace":{"newlineBefore":false}}`, a block's `{` on a line below its command is
     /// reported. Under `true`, one on the command's line is reported, as in `If x {`. Move the
     /// brace onto the command's line or onto the line below it, as the message says.

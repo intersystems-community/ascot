@@ -223,8 +223,8 @@ struct CachedCheck {
     references: Vec<(bindings::Range, bindings::Location)>,
     hover_types: Vec<(bindings::Range, String)>,
     line_filters: diagnostic_filter::LineFilters,
-    // The style findings the formatter fixes, each with its edit, in order and disjoint. Shared,
-    // since every lookup of the document clones its check.
+    // Every style finding that has a fix, with its edit, in the edits' order; two may overlap.
+    // Shared, since every lookup of the document clones its check.
     fixes: Arc<[(Diagnostic, format::Edit)]>,
 }
 
@@ -822,7 +822,7 @@ impl WorkspaceStruct {
                 let mut fixes = Arc::default();
                 if let Some(style) = &self.style {
                     let text = self.doc_text(uri).unwrap_or_default();
-                    let found = format::findings_rtn(&rtn.routine, &rtn.map, &text, style);
+                    let found = format::findings_rtn(&rtn.routine, &rtn.map, style);
                     fixes = format::fixes(found, &text, &OLC::new(&text), &mut diagnostics).into();
                 }
                 // Hints only strictly inside source text; hovers and references at its edges too.
@@ -893,6 +893,21 @@ impl WorkspaceStruct {
             *slot = Some(result.clone());
         }
         result
+    }
+
+    // What a host is shown of `uri`'s check, the one place the filter applies: a finding it
+    // switches off has no diagnostic, no quick fix and no format edit.
+    fn reported(&self, uri: &str) -> CachedCheck {
+        let mut checked = self.ensure_checked(uri);
+        let lines = std::mem::take(&mut checked.line_filters);
+        let shown = |diagnostic| self.diagnostic_filter.apply(&lines, diagnostic);
+        let fixes = checked.fixes.iter();
+        let fix = |(found, edit): &(Diagnostic, format::Edit)| {
+            Some((shown(found.clone())?, edit.clone()))
+        };
+        checked.fixes = fixes.filter_map(fix).collect();
+        checked.diagnostics = (checked.diagnostics.into_iter().filter_map(shown)).collect();
+        checked
     }
 }
 
@@ -1025,7 +1040,7 @@ impl Workspace {
     pub fn native(iris: Option<Box<dyn IrisContext>>, style: Option<Style>) -> Self {
         Workspace(RefCell::new(WorkspaceStruct {
             iris,
-            style: style.as_ref().map(style::Styles::new),
+            style: style.as_ref().map(|style| style::Styles::new(style, None)),
             ..Default::default()
         }))
     }
@@ -1096,10 +1111,17 @@ impl bindings::GuestWorkspace for Workspace {
         Ok(self.set_iris(iris_handle(env)?))
     }
 
-    fn set_style(&self, style: Option<Style>) -> Result<Vec<String>, String> {
+    fn set_style(
+        &self,
+        style: Option<Style>,
+        indent_unit: Option<String>,
+    ) -> Result<Vec<String>, String> {
         style.as_ref().map(style::validate).transpose()?;
+        if indent_unit.as_deref().is_some_and(|u| !style::is_indent(u)) {
+            return Err("the indentation unit must be spaces or a tab".to_string());
+        }
         let mut this = self.borrow_mut();
-        this.style = style.as_ref().map(style::Styles::new);
+        this.style = style.map(|style| style::Styles::new(&style, indent_unit));
         Ok(this.forget(false))
     }
 
@@ -1135,11 +1157,7 @@ impl bindings::GuestWorkspace for Workspace {
         if this.generated(&uri) {
             return vec![];
         }
-        let filter = &this.diagnostic_filter;
-        let checked = this.ensure_checked(&uri);
-        let mut diagnostics: Vec<_> = (checked.diagnostics.into_iter())
-            .filter_map(|diagnostic| filter.apply(&checked.line_filters, diagnostic))
-            .collect();
+        let mut diagnostics = this.reported(&uri).diagnostics;
         // After the filter, which sets the severity: a total order, whatever the checks' own.
         diagnostics.sort_by(|a, b| {
             let key = |d: &bindings::Diagnostic| (d.severity, d.range.start, d.range.end);
@@ -1164,8 +1182,11 @@ impl bindings::GuestWorkspace for Workspace {
         }
         this.ensure_details(&uri).ok()?;
         let olc = OLC::new(&text);
-        let fixes = this.ensure_checked(&uri).fixes;
-        Some(fixes.iter().map(|(_, edit)| edit.text_edit(&olc)).collect())
+        let fixes = this.reported(&uri).fixes;
+        let mut edits: Vec<_> = fixes.iter().map(|(_, edit)| edit).collect();
+        // Of two edits that overlap, one run makes the first.
+        edits.dedup_by(|next, kept| next.start < kept.end);
+        Some(edits.iter().map(|edit| edit.text_edit(&olc)).collect())
     }
 
     fn code_actions(&self, uri: String, range: bindings::Range) -> Vec<bindings::CodeAction> {
@@ -1174,21 +1195,16 @@ impl bindings::GuestWorkspace for Workspace {
             return vec![];
         }
         let olc = OLC::new(&this.doc_text(&uri).unwrap_or_default());
-        let filter = &this.diagnostic_filter;
-        let checked = this.ensure_checked(&uri);
-        (checked.fixes.iter())
+        let fixes = this.reported(&uri).fixes;
+        (fixes.iter())
             .filter(|(found, _)| found.range.start <= range.end && range.start <= found.range.end)
-            .filter_map(|(found, edit)| {
-                let edit = edit.text_edit(&olc);
-                let diagnostic = filter.apply(&checked.line_filters, found.clone())?;
-                Some(bindings::CodeAction {
-                    title: diagnostic.message.clone(),
-                    kind: Some("quickfix".to_string()),
-                    diagnostics: vec![diagnostic],
-                    edit: Some(bindings::WorkspaceEdit {
-                        changes: vec![(uri.clone(), vec![edit])],
-                    }),
-                })
+            .map(|(diagnostic, edit)| bindings::CodeAction {
+                title: diagnostic.message.clone(),
+                kind: Some("quickfix".to_string()),
+                diagnostics: vec![diagnostic.clone()],
+                edit: Some(bindings::WorkspaceEdit {
+                    changes: vec![(uri.clone(), vec![edit.text_edit(&olc)])],
+                }),
             })
             .collect()
     }
@@ -1806,7 +1822,7 @@ mod tests {
         assert_eq!(rechecked(), (1, 3));
         workspace.set_env(vec![]).unwrap();
         assert_eq!(rechecked(), (0, 3));
-        let _ = workspace.set_style(None);
+        let _ = workspace.set_style(None, None);
         assert_eq!(rechecked(), (0, 3));
         workspace.set_inlay_hints(Default::default());
         assert_eq!(rechecked(), (0, 3));
@@ -3271,12 +3287,15 @@ SELECT 1
             "ROUTINE Style\nf(x)\n s y=x\n Quit y\n".to_string(),
         );
         assert!(style_messages(&workspace, &uri).is_empty());
-        assert_eq!(workspace.set_style(Some(style)), Ok(vec![uri.clone()]));
+        assert_eq!(
+            workspace.set_style(Some(style), None),
+            Ok(vec![uri.clone()])
+        );
         assert_eq!(
             style_messages(&workspace, &uri),
             ["2:1 Command keyword `s` should be written `Set`"]
         );
-        assert_eq!(workspace.set_style(None), Ok(vec![uri.clone()]));
+        assert_eq!(workspace.set_style(None, None), Ok(vec![uri.clone()]));
         assert!(style_messages(&workspace, &uri).is_empty());
     }
 
@@ -3287,24 +3306,24 @@ SELECT 1
     #[test]
     fn set_style_refuses_a_style_it_cannot_apply_and_the_one_in_force_stays() {
         let workspace =
-            styled(r#"{"version": "0.1.0", "command": {"form": "long", "case": "pascal"}}"#);
+            styled(r#"{"version": "0.2.0", "command": {"form": "long", "case": "pascal"}}"#);
         let uri = "Style.mac".to_string();
         workspace.open(
             uri.clone(),
             "ROUTINE Style\nf(x)\n s y=x\n Quit y\n".to_string(),
         );
         let mut style = style::parse(r#"{"command": {"form": "short"}}"#).unwrap();
-        style.version = Some("0.2.0".to_string());
+        style.version = Some("0.3.0".to_string());
         assert_eq!(
-            workspace.set_style(Some(style.clone())).unwrap_err(),
-            r#"this style is format "0.2.0"; this ascot reads "0.1.0""#
+            workspace.set_style(Some(style.clone()), None).unwrap_err(),
+            r#"this style is format "0.3.0"; this ascot reads "0.2.0""#
         );
         style.version = None;
         style.indent = Some(bindings::Indentation {
             unit: String::new(),
         });
         assert_eq!(
-            workspace.set_style(Some(style)).unwrap_err(),
+            workspace.set_style(Some(style), None).unwrap_err(),
             "`indent.unit` must be spaces or a tab"
         );
         // Checked only now: a check made before the refusals would be answered from the cache.
@@ -3388,7 +3407,7 @@ SELECT 1
         assert_eq!(workspace.format(uri.clone()), Some(vec![]));
         let style = r#"{"openBrace": {"newlineAfter": true}, "indent": {"unit": "    "}}"#;
         let style = style::parse(style).unwrap();
-        workspace.set_style(Some(style)).unwrap();
+        workspace.set_style(Some(style), None).unwrap();
         let actions = workspace.code_actions(uri.clone(), at);
         assert_eq!(actions.len(), 1, "{actions:?}");
         assert_eq!(actions[0].diagnostics[0].code, "S4933");
@@ -3398,17 +3417,51 @@ SELECT 1
     }
 
     #[test]
-    fn a_style_finding_outside_a_procedure_block_has_no_quick_fix() {
-        let workspace = styled(r#"{"command": {"case": "pascal"}}"#);
+    fn outside_a_procedure_block_a_keyword_has_a_quick_fix_and_a_brace_has_none() {
+        let workspace =
+            styled(r#"{"command": {"case": "pascal"}, "openBrace": {"newlineBefore": false}}"#);
         let uri = "Plain.mac".to_string();
         workspace.open(
             uri.clone(),
-            "ROUTINE Plain\nf\n set x = 1\n Quit\n".to_string(),
+            "ROUTINE Plain\nf\n set x = 1\n If x\n {\n }\n Quit\n".to_string(),
         );
         let diagnostics = workspace.diagnostics(uri.clone());
-        let found = diagnostics.iter().find(|d| d.code == "S2839");
-        let found = found.unwrap_or_else(|| panic!("{diagnostics:?}"));
-        assert!(workspace.code_actions(uri, found.range).is_empty());
+        let fixes = |code: &str| {
+            let found = diagnostics.iter().find(|d| d.code == code);
+            let found = found.unwrap_or_else(|| panic!("{diagnostics:?}"));
+            workspace.code_actions(uri.clone(), found.range).len()
+        };
+        assert_eq!((fixes("S2839"), fixes("S8215")), (1, 0));
+    }
+
+    #[test]
+    fn a_fix_is_offered_and_made_where_its_finding_is_reported() {
+        let workspace = styled(
+            r#"{"command": {"case": "pascal"}, "openBrace": {"newlineBefore": false}, "indent": {"unit": "    "}}"#,
+        );
+        let uri = "Brace.cls".to_string();
+        let text = "Class Test.Brace {\nClassMethod Foo(x)\n{\n    // @ascot: off:S2839\n    set y = x\n    If y\n      {\n    }\n}\n}\n";
+        workspace.open(uri.clone(), text.to_string());
+        let whole = bindings::Range {
+            start: (0, 0).into(),
+            end: (9, 0).into(),
+        };
+        // The `{` has two fixes over one text, and the `set` under the `@ascot:` line none.
+        let fixes = |workspace: &Workspace| -> String {
+            let actions = workspace.code_actions(uri.clone(), whole);
+            let offered = actions.iter().map(|action| &*action.diagnostics[0].code);
+            let made = workspace.format(uri.clone()).unwrap();
+            let made = made.iter().map(|edit| format!("{:?}", edit.new_text));
+            offered
+                .chain([";"])
+                .map(str::to_string)
+                .chain(made)
+                .collect()
+        };
+        assert_eq!(fixes(&workspace), "S8215S6829;\" \"");
+        let off = vec!["off:S8215".to_string()];
+        workspace.set_diagnostics(off).unwrap();
+        assert_eq!(fixes(&workspace), "S6829;\"    \"");
     }
 
     #[test]
@@ -3862,7 +3915,7 @@ SELECT 1
         workspace.close("R.mac".to_string());
         workspace.close("I.inc".to_string());
         workspace.set_env(vec![]).unwrap();
-        workspace.set_style(None).unwrap();
+        workspace.set_style(None, None).unwrap();
         workspace.set_inlay_hints(Default::default());
         workspace.set_diagnostics(vec![]).unwrap();
         assert!(workspace.borrow().sql_index.borrow().is_some());
