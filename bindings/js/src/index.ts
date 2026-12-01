@@ -30,8 +30,9 @@ export type Workspace = {
 	/** Replaces the sources; every uri comes back stale. Takes what `createWorkspace` takes, and
 	 * rejects for a declaration file that doesn't read, the sources in force staying. */
 	setEnv(iris?: Env | Env[]): Promise<string[]>;
-	/** Replaces the style; every uri comes back stale. `indentUnit` is the host's indentation,
-	 * spaces or a tab: it indents a line a fix adds when the style states no `indent.unit`. */
+	/** Replaces the style; every uri comes back stale, or none when the style and unit equal those
+	 * in force. `indentUnit` is the host's indentation, spaces or a tab: it indents a line a fix
+	 * adds when the style states no `indent.unit`. */
 	setStyle(style?: Style, indentUnit?: string): Promise<string[]>;
 };
 

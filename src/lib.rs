@@ -1218,7 +1218,12 @@ impl bindings::GuestWorkspace for Workspace {
             return Err("the indentation unit must be spaces or a tab".to_string());
         }
         let mut this = self.borrow_mut();
-        this.style = style.map(|style| style::Styles::new(&style, indent_unit));
+        let style = style.map(|style| style::Styles::new(&style, indent_unit));
+        let key = |s: &style::Styles| (s.rules.clone(), s.unit.clone());
+        if style.as_ref().map(key) == this.style.as_ref().map(key) {
+            return Ok(vec![]);
+        }
+        this.style = style;
         Ok(this.forget(false))
     }
 
@@ -1229,7 +1234,11 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     fn set_diagnostics(&self, diagnostics: Vec<String>) -> Result<Vec<String>, String> {
-        self.set_diagnostic_filter(diagnostics.join(" ").parse()?);
+        let filter: diagnostic_filter::Filter = diagnostics.join(" ").parse()?;
+        if filter == self.borrow().diagnostic_filter {
+            return Ok(vec![]);
+        }
+        self.set_diagnostic_filter(filter);
         Ok(self.uris())
     }
 
@@ -1933,7 +1942,7 @@ mod tests {
         assert_eq!(rechecked(), (1, 3));
         workspace.set_env(vec![]).unwrap();
         assert_eq!(rechecked(), (0, 3));
-        let _ = workspace.set_style(None, None);
+        let _ = workspace.set_style(style::parse("{}").ok(), None);
         assert_eq!(rechecked(), (0, 3));
         workspace.set_inlay_hints(Default::default());
         assert_eq!(rechecked(), (0, 3));
@@ -3408,6 +3417,36 @@ SELECT 1
         );
         assert_eq!(workspace.set_style(None, None), Ok(vec![uri.clone()]));
         assert!(style_messages(&workspace, &uri).is_empty());
+    }
+
+    #[test]
+    fn setting_the_style_or_filter_in_force_stales_nothing() {
+        let style = || style::parse(r#"{"command": {"form": "long"}}"#).unwrap();
+        let workspace = Workspace::new();
+        let uri = "Same.mac".to_string();
+        workspace.open(
+            uri.clone(),
+            "ROUTINE Same\nf(x)\n s y=x\n Quit y\n".to_string(),
+        );
+        let tab = || Some("\t".to_string());
+        assert_eq!(workspace.set_style(None, tab()), Ok(vec![]));
+        assert_eq!(
+            workspace.set_style(Some(style()), tab()),
+            Ok(vec![uri.clone()])
+        );
+        workspace.diagnostics(uri.clone());
+        assert_eq!(workspace.set_style(Some(style()), tab()), Ok(vec![]));
+        assert_eq!(workspace.process_docs(0).processed, 1);
+        assert_eq!(
+            workspace.set_style(Some(style()), None),
+            Ok(vec![uri.clone()])
+        );
+
+        let filter = || vec!["off:hint".to_string(), "error:A6781".to_string()];
+        assert_eq!(workspace.set_diagnostics(vec![]), Ok(vec![]));
+        assert_eq!(workspace.set_diagnostics(filter()), Ok(vec![uri.clone()]));
+        assert_eq!(workspace.set_diagnostics(filter()), Ok(vec![]));
+        assert_eq!(workspace.set_diagnostics(vec![]), Ok(vec![uri]));
     }
 
     fn styled(json: &str) -> Workspace {

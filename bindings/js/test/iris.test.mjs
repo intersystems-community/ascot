@@ -89,6 +89,16 @@ test("the diagnostics filter chooses what is reported", async () => {
   await assert.rejects(workspace.setDiagnostics(["off:Z1"]));
 });
 
+test("setting the style or the filter in force stales nothing", async () => {
+  const style = () => ({ command: { form: "long" } });
+  const workspace = await createWorkspace("none", style(), ["off:hint"]);
+  await workspace.open("T.mac", "ROUTINE T\nTest() {\n w 1\n}\n");
+  assert.deepEqual(await workspace.setStyle(style()), []);
+  assert.deepEqual(await workspace.setDiagnostics(["off:hint"]), []);
+  assert.deepEqual(await workspace.setStyle(style(), "\t"), ["T.mac"]);
+  assert.deepEqual(await workspace.setDiagnostics([]), ["T.mac"]);
+});
+
 test("a style of another format version is refused and the style in force stays", async () => {
   const refused = /this style is format "0\.3\.0"; this ascot reads "0\.1\.0"/;
   await assert.rejects(

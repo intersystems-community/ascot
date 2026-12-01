@@ -731,7 +731,8 @@ interface exported {
         // uri, since all analysis built on the old sources is stale; a `declarations` entry that
         // doesn't read is the error, and the old sources stay.
         set-env: func(env: list<env>) -> result<list<string>, string>;
-        // Replaces the keyword style; returns every uri, since every check applied the old one.
+        // Replaces the keyword style; returns every uri, since every check applied the old one,
+        // or none when the style and unit equal those in force: the checks stay.
         // `indent-unit` is the host's indentation, spaces or a tab, such as the editor's setting:
         // it indents a line a fix adds when the style states no `indent.unit`, and switches no
         // rule on. A style of a format version this ascot doesn't read, or a unit that isn't
@@ -742,7 +743,8 @@ interface exported {
         set-inlay-hints: func(options: inlay-hint-options) -> list<string>;
         // Replaces which codes `diagnostics` reports, and at what severity: `VERB:TARGETS` values
         // applied in order, as `ascot analyze -d` takes them; returns every uri, since every
-        // report may change. An invalid value is the error, and the filter stays as it was.
+        // report may change, or none for the filter in force. An invalid value is the error, and
+        // the filter stays as it was.
         set-diagnostics: func(diagnostics: list<string>) -> result<list<string>, string>;
         // Checks up to `n` documents that have no current check. `processed` is how many of the
         // workspace's documents need no check after this call and `total` how many documents it

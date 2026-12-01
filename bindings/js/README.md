@@ -173,9 +173,9 @@ as in the Language Server Protocol.
 | `open(uri, text)`                               | uris whose analysis is now stale                                                            |
 | `close(uri)`                                    | uris whose analysis is now stale                                                            |
 | `setEnv(iris?)`                                 | every uri: new sources stale all analysis; rejects for a declaration file that doesn't read |
-| `setStyle(style, indentUnit?)`                  | every uri: a new style, or `undefined` for none, stales every check; rejects an invalid one |
+| `setStyle(style, indentUnit?)`                  | every uri, or none for the style and unit in force; `undefined` is no style; rejects an invalid one |
 | `setInlayHints(options)`                        | every uri: a new spelling of the hints stales every check                                   |
-| `setDiagnostics(filter)`                        | every uri: a new filter may change every report                                             |
+| `setDiagnostics(filter)`                        | every uri: a new filter may change every report; none for the filter in force               |
 | `processDocs(n)`                                | `Progress`: checks up to `n` documents that have no current check; `0` only reports         |
 | `diagnostics(uri)`                              | `Diagnostic[]`                                                                              |
 | `inlayHint(uri, range)`                         | `InlayHint[]`                                                                               |
