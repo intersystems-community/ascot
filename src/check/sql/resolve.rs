@@ -716,7 +716,7 @@ impl<'a> WorkspaceEnv<'a> {
                             is_query,
                             // `unseen`, not `passed`: IRIS may reach the class nobody can see
                             // before a class met here earlier.
-                            takes: (!unseen).then(|| sig.normal.len()),
+                            takes: (!unseen).then_some(sig.normal.len()),
                             variadic: sig.variadic.is_some(),
                             // A class method may be abstract or a generator's, which IRIS's
                             // declarations do not tell.
