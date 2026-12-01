@@ -180,7 +180,7 @@ interface common {
         final: bool,
         kind: member-kind,
         uri: option<string>,
-        // The class declaring it; `none` in the workspace.
+        // The class declaring it; `none` in the workspace, except from `query-mem`.
         origin: option<string>,
     }
 
@@ -762,8 +762,13 @@ interface exported {
         definition: func(uri: string, position: position) -> option<location-link>;
         references: func(uri: string, position: position, include-declaration: bool) -> list<location>;
         hover: func(uri: string, position: position) -> option<string>;
+        // The workspace's classes whose name starts with `query`, each with its uri.
         query-cls: func(query: string) -> list<tuple<string, class-info>>;
-        query-mem: func(cls: string, query: string) -> list<tuple<string, member-info>>;
+        // The members of `cls`, in the workspace or outside it, whose name starts with `query`:
+        // its own and the inherited ones, each with the class declaring it as its `origin` and
+        // that class's document, if it has one, as its `uri`. Of a name declared more than once
+        // along the chain only the one `cls` sees is listed; generated members are not.
+        query-mem: func(cls: string, query: string) -> list<member-info>;
         document-symbol: func(uri: string) -> option<document-symbol>;
         workspace-symbol: func(query: string) -> list<workspace-symbol>;
         // The edits of the style findings `diagnostics` reports for `uri`, as `ascot format`

@@ -190,7 +190,7 @@ and a symbol kind are its numbers, a deprecated symbol has its `tags: [1]`, and 
 | `format(uri)`                                   | `TextEdit[] \| undefined`                                                                   |
 | `codeActions(uri, range)`                       | LSP `CodeAction[]`: a quick fix per style finding in the range the formatter would fix      |
 | `queryCls(query)`                               | `[uri, ClassInfo][]` for classes by prefix                                                  |
-| `queryMem(cls, query)`                          | `[uri, MemberInfo][]` for a class's members by prefix                                       |
+| `queryMem(cls, query)`                          | `MemberInfo[]`: a class's members by prefix, the inherited ones included                    |
 
 All result types (`Diagnostic`, `Location`, `ClassInfo`, `MemberInfo`, ...) are exported
 from the package.
@@ -198,6 +198,12 @@ from the package.
 A `definition` whose `targetRange` ends at 0:0 has no place in the workspace: `targetUri` is
 the server's document, as the host named it, and the host asks the server where in it the
 declaration is.
+
+`queryMem` takes a class in the workspace or outside it and needs no walk of `Extends` by the
+host: each member has the class that declares it as its `origin` and that class's document, if
+there is one, as its `uri`, and a member the class overrides is left out, as are the methods
+IRIS generates. It answers from what ascot holds of a class on the server, and reads one it has
+not met.
 
 Calls are serialized: one runs at a time, and the rest queue behind it, across every
 `Workspace` created by this package, since they share one wasm instance.

@@ -1434,19 +1434,12 @@ impl bindings::GuestWorkspace for Workspace {
             .collect()
     }
 
-    // Members of `cls` whose name starts with `query`.
-    fn query_mem(&self, mut cls: String, query: String) -> Vec<(String, MemberInfo)> {
+    // The members of `cls`, inherited ones included, whose name starts with `query`.
+    fn query_mem(&self, mut cls: String, query: String) -> Vec<MemberInfo> {
         check::types::normalize_class_name(&mut cls);
-        self.query_cls(cls.clone())
-            .into_iter()
-            .filter(|(_, info)| info.name == cls)
-            .flat_map(|(uri, info)| {
-                info.members
-                    .into_iter()
-                    .filter(|member| member.name.starts_with(&query))
-                    .map(move |member| (uri.clone(), member))
-            })
-            .collect()
+        let mut members = WorkspaceEnv::new(&self.borrow()).members(&cls);
+        members.retain(|member| member.name.starts_with(&query));
+        members
     }
 
     // The class declared in `uri` and its members, or (in a `.mac`/`.int` routine) its labels,
@@ -2417,12 +2410,65 @@ mod tests {
         assert_eq!(classes[0].1.name, "Test.Foo");
 
         let members = workspace.query_mem("Test.Foo".to_string(), "Ba".to_string());
-        let mut names: Vec<&str> = members.iter().map(|(_, m)| m.name.as_str()).collect();
-        names.sort();
+        let names: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["Bar", "Baz"]);
-        assert!(members.iter().all(|(uri, _)| uri == "Test.Foo.cls"));
+        let uri = Some("Test.Foo.cls".to_string());
+        assert!(members.iter().all(|m| m.uri == uri));
 
         assert!(workspace.query_cls("NoSuchClass".to_string()).is_empty());
+    }
+
+    #[test]
+    fn query_mem_lists_the_inherited_members_with_their_classes() {
+        let method = |name: &str| bindings::MemberInfo {
+            doc: String::new(),
+            name: name.to_string(),
+            aliases: vec![],
+            deprecated: false,
+            final_: false,
+            kind: bindings::MemberKind::Method(bindings::Signature {
+                normal: vec![],
+                variadic: None,
+                t: None,
+                procedure_block: None,
+                sql: None,
+            }),
+            uri: None,
+            origin: None,
+        };
+        let workspace = mock_iris(None, Some(method("Save")));
+        workspace.open(
+            "Base.cls".to_string(),
+            "Class Demo.Base Extends Lib.Stored {\nMethod Open() {\n}\nMethod Close() {\n}\nParameter Close;\n}\n".to_string(),
+        );
+        workspace.open(
+            "Child.cls".to_string(),
+            "Class Demo.Child Extends Demo.Base {\nMethod Close() {\n}\n}\n".to_string(),
+        );
+        let found = |cls: &str, query: &str| -> Vec<String> {
+            (workspace
+                .query_mem(cls.to_string(), query.to_string())
+                .iter())
+            .map(|m| format!("{} {}", m.origin.as_deref().unwrap(), m.name))
+            .collect()
+        };
+        assert_eq!(
+            found("Demo.Child", ""),
+            [
+                "Demo.Child Close",
+                "Demo.Base Open",
+                "Demo.Base Close",
+                "Lib.Stored Save"
+            ]
+        );
+        assert_eq!(found("Demo.Child", "S"), ["Lib.Stored Save"]);
+        assert_eq!(found("Lib.Stored", ""), ["Lib.Stored Save"]);
+        let alone = Workspace::new();
+        assert!(
+            alone
+                .query_mem("Demo.Missing".to_string(), String::new())
+                .is_empty()
+        );
     }
 
     #[test]

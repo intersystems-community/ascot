@@ -134,6 +134,34 @@ test("diagnostics, code actions and symbols come in LSP's shapes", async () => {
   ]);
 });
 
+test("the member query lists the inherited members with their classes", async () => {
+  class Host extends ascot.IrisContext {
+    async getCls(name) {
+      if (name !== "Lib.Stored") return undefined;
+      const kind = { tag: "method", val: { normal: [] } };
+      const member = { doc: "", name: "Save", aliases: [], deprecated: false, final: false, kind };
+      return { doc: "", name, extends: [], members: [member], include: [], propertyClass: [] };
+    }
+  }
+  const workspace = await createWorkspace(new Host());
+  await workspace.open(
+    "Base.cls",
+    "Class Demo.Base Extends Lib.Stored\n{\nMethod Open()\n{\n}\n}\n",
+  );
+  await workspace.open(
+    "Child.cls",
+    "Class Demo.Child Extends Demo.Base\n{\nMethod Close()\n{\n}\n}\n",
+  );
+  const members = async (cls, query) =>
+    (await workspace.queryMem(cls, query)).map((m) => [m.origin, m.name, m.uri]);
+  assert.deepEqual(await members("Demo.Child", ""), [
+    ["Demo.Child", "Close", "Child.cls"],
+    ["Demo.Base", "Open", "Base.cls"],
+    ["Lib.Stored", "Save", undefined],
+  ]);
+  assert.deepEqual(await members("Lib.Stored", "S"), [["Lib.Stored", "Save", undefined]]);
+});
+
 test("setting the style or the filter in force stales nothing", async () => {
   const style = () => ({ command: { form: "long" } });
   const workspace = await createWorkspace("none", style(), ["off:hint"]);

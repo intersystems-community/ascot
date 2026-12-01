@@ -363,16 +363,24 @@ fn default_id_key() -> bindings::IndexInfo {
 }
 
 // An IRIS-reported member of `cls`, typed and masked by its declaring class.
-fn iris_found<N: Namespace>(mut member: bindings::MemberInfo, cls: &str) -> Option<Found<N::Ty>> {
-    let origin = member.origin.clone().unwrap_or_else(|| cls.to_string());
-    if crate::mask::dropped(&origin, &member.name) {
+// `member` as `cls` reports it, with the class declaring it and the mask's corrections; `None`
+// for one the mask drops.
+fn masked(mut member: bindings::MemberInfo, cls: &str) -> Option<bindings::MemberInfo> {
+    let origin = member.origin.get_or_insert_with(|| cls.to_string());
+    if crate::mask::dropped(origin, &member.name) {
         return None;
     }
     if let Some(masked) =
-        crate::mask::declared(&origin, &member.name, MemberNs::of_info(&member.kind))
+        crate::mask::declared(origin, &member.name, MemberNs::of_info(&member.kind))
     {
         member.kind = masked.kind.clone();
     }
+    Some(member)
+}
+
+fn iris_found<N: Namespace>(member: bindings::MemberInfo, cls: &str) -> Option<Found<N::Ty>> {
+    let member = masked(member, cls)?;
+    let origin = member.origin.clone()?;
     let location = location(member.uri.as_deref());
     let final_ = member.final_;
     let (ty, is_instance_only) = N::reported(member)?;
@@ -675,6 +683,33 @@ impl<'a> WorkspaceEnv<'a> {
             names.extend(keys);
         }
         names
+    }
+
+    // The members declared along `cls`'s chain, each with its class, the nearest of a name first
+    // and the ones it overrides left out. The generated ones are not listed.
+    pub(crate) fn members(&self, cls: &str) -> Vec<bindings::MemberInfo> {
+        let mut seen = HashSet::new();
+        let mut members = Vec::new();
+        for (cls, resolved) in self.ancestry(cls) {
+            let own: Vec<bindings::MemberInfo> = match &resolved {
+                Some(Class::Workspace(uri, details)) => (details.members.in_order().into_iter())
+                    .map(|member| bindings::MemberInfo {
+                        uri: Some(uri.clone()),
+                        origin: Some(cls.clone()),
+                        ..member.into()
+                    })
+                    .collect(),
+                Some(Class::Iris(info)) => (info.members.iter())
+                    .filter_map(|member| masked(member.clone(), &cls))
+                    .collect(),
+                Some(Class::Unknown(_)) | None => continue,
+            };
+            let new = |m: &bindings::MemberInfo| {
+                seen.insert((MemberNs::of_info(&m.kind), m.name.clone()))
+            };
+            members.extend(own.into_iter().filter(new));
+        }
+        members
     }
 
     // Every class named in `cls`'s own or any ancestor's `[PropertyClass = ...]` -- each one's
