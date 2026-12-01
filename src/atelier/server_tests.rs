@@ -473,6 +473,23 @@ mod current_answers {
         inc("Three", "t2", "#define WITH 0");
         assert_eq!(labels(), 0);
     }
+
+    #[test]
+    fn format_is_none_only_while_a_server_include_keeps_the_routine_from_parsing() {
+        let server = Arc::new(FakeServer::default());
+        let style = style::parse(r#"{"command": {"form": "long"}}"#).unwrap();
+        let workspace = Workspace::native(Some(Box::new(server.context())), Some(style));
+        let text = "ROUTINE Main\n#include Macros\n\t$$$SAY \"hi\"\n\tq\n";
+        workspace.open("Main.mac".to_string(), text.to_string());
+        let edits = |version: &str, say: &str| {
+            let text = format!("ROUTINE Macros [Type=INC]\n#define SAY {say}\n");
+            server.doc("Macros.inc", version, &text);
+            Some(workspace.format("Main.mac".to_string())?.len())
+        };
+        assert_eq!(edits("t1", ")))("), None);
+        assert_eq!(edits("t2", "Write"), Some(1));
+        assert_eq!(edits("t3", ")))("), None);
+    }
 }
 
 mod whole_classes {

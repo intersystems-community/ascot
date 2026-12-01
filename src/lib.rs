@@ -1278,9 +1278,10 @@ impl bindings::GuestWorkspace for Workspace {
         if this.generated(&uri) || this.style.is_none() {
             return Some(vec![]);
         }
-        this.ensure_details(&uri).ok()?;
         let olc = OLC::new(&text);
         let fixes = this.reported(&uri).fixes;
+        // After the check, which validates the includes the expansion took from the server.
+        this.ensure_details(&uri).ok()?;
         let mut edits: Vec<_> = fixes.iter().map(|(_, edit)| edit).collect();
         // Of two edits that overlap, one run makes the first.
         edits.dedup_by(|next, kept| next.start < kept.end);
