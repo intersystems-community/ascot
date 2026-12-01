@@ -493,7 +493,7 @@ impl<'a> WorkspaceEnv<'a> {
     }
 
     fn resolve_procedure(&self, schema: &str, name: &str) -> Lookup<Option<ProcInfo>> {
-        let claims = self.claims(schema, name);
+        let claims = self.claims(schema, name, None);
         if !claims.is_empty() {
             return claimed(&claims);
         }
@@ -509,8 +509,8 @@ impl<'a> WorkspaceEnv<'a> {
 
     // Every declaration that may project the stored procedure `schema.name`, by class name: a
     // workspace class's `SqlName`, or `Class_Member` of the class before the first underscore,
-    // in the workspace or on IRIS.
-    fn claims(&self, schema: &str, name: &str) -> Vec<SqlMember> {
+    // in the workspace or on IRIS. Not those of the class `but`, which the caller has.
+    fn claims(&self, schema: &str, name: &str, but: Option<&str>) -> Vec<SqlMember> {
         let mut classes = self.with_index(|index| {
             let declaring = index.procedures.get(&key(schema, name));
             let mut classes = declaring.cloned().unwrap_or_default();
@@ -525,6 +525,7 @@ impl<'a> WorkspaceEnv<'a> {
         classes.sort();
         classes.dedup();
         (classes.iter())
+            .filter(|cls| Some(cls.as_str()) != but)
             .flat_map(|cls| self.claims_in(cls, name))
             .collect()
     }
@@ -683,11 +684,11 @@ impl<'a> WorkspaceEnv<'a> {
         mine: &'c [C],
         all: impl Fn(&str) -> Vec<C>,
     ) -> Vec<(&'c C, C)> {
-        let mut contested = vec![];
+        let (mut contested, mut first) = (vec![], HashMap::new());
         for (i, claim) in mine.iter().enumerate() {
-            let same = |other: &&C| other.sql_name().eq_ignore_ascii_case(claim.sql_name());
+            let earlier = *(first.entry(claim.sql_name().to_ascii_uppercase())).or_insert(i);
             let inherits = |other: &C| self.ancestry(other.cls()).any(|(name, _)| name == cls);
-            let other = (mine[..i].iter().find(same).cloned()).or_else(|| {
+            let other = (mine[..i].get(earlier).cloned()).or_else(|| {
                 all(claim.sql_name())
                     .into_iter()
                     .find(|other| !inherits(other))
@@ -713,7 +714,7 @@ impl<'a> WorkspaceEnv<'a> {
         let mut mine = definite(self.sql_members(name));
         mine.sort_by_key(|claim| claim.origin == *name);
         let schema = sql_schema(name.rsplit_once('.').map_or("User", |(package, _)| package));
-        let all = |sql_name: &str| definite(self.claims(&schema, sql_name));
+        let all = |sql_name: &str| definite(self.claims(&schema, sql_name, Some(name)));
         (self.contested(name, &mine, all).into_iter())
             .map(|(claim, other)| {
                 let here = (claim.location.as_ref()).filter(|location| location.uri == uri);
