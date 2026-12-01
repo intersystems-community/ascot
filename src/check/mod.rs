@@ -960,7 +960,8 @@ fn commands_of<S>(line: &CommandLine<S>) -> impl Iterator<Item = &Ranged<Command
 
 impl<Gap> CheckCommand for CurryBlock<Gap> {
     fn check<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<(), TypeError> {
-        self.block.check(env, flow)
+        let walked = self.block.check(env, flow);
+        flow.dead_end(walked).map(drop)
     }
 }
 
@@ -1281,10 +1282,11 @@ impl CheckCommandInner for cos::Block {
         flow: &mut Flow<'a>,
     ) -> Result<(), QuasiTypeError> {
         match self {
-            cos::Block::Command(block) => Ok(block
-                .items
-                .iter()
-                .try_for_each(|command| command.check(env, flow))?),
+            cos::Block::Command(block) => {
+                let mut commands = block.items.iter();
+                let walked = commands.try_for_each(|command| command.check(env, flow));
+                Ok(flow.dead_end(walked).map(drop)?)
+            }
             cos::Block::Curry(block) => Ok(block.check(env, flow)?),
         }
     }
@@ -2031,8 +2033,8 @@ fn exit_value<'a>(
         .map_err(Into::into)
 }
 
-// One `if`/`elseif`/`else` branch's own checking failure (e.g. genuinely unreachable code, per
-// `Flow::bindings`) shouldn't abort checking of its siblings -- they're independent control-flow
+// One `if`/`elseif`/`else` branch's own checking failure (e.g. a `Quit` with a value inside a
+// loop) shouldn't abort checking of its siblings -- they're independent control-flow
 // paths. Downgraded to a soft diagnostic; the branch carries on with its bindings as of the
 // failure -- treating it as dead made everything after an `if` whose every branch failed
 // "unreachable".
@@ -2181,8 +2183,9 @@ fn check_do_while<'a>(
     flow.with_loop(range, false, true, env, |flow| {
         block.check(env, flow)?;
         flow.merge_continues(range)?;
-        let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
-        if_false.replace(Some(exit));
+        // A body that always leaves makes the condition a statement no path reaches.
+        let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false);
+        if_false.replace(flow.dead_end(exit)?);
         Ok(())
     })?;
     match if_false.into_inner() {

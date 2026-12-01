@@ -257,6 +257,19 @@ impl<'a> Flow<'a> {
         self.shared.incomplete.set(true);
     }
 
+    // A statement no path reaches ends the walk of its block, not the check: what follows the
+    // block is reached by the block's other ways out. `None` for such a walk.
+    pub(crate) fn dead_end<T>(&self, walked: Result<T, TypeError>) -> Result<Option<T>, TypeError> {
+        match walked {
+            Err(err) if matches!(err.kind, TypeErrorKind::Unreachable) => {
+                self.shared.env.soft_diagnostic(err);
+                self.mark_incomplete();
+                Ok(None)
+            }
+            walked => walked.map(Some),
+        }
+    }
+
     // Runs `f` as a throwaway priming pass: nothing it reports or hints survives.
     pub(crate) fn primed<T>(&mut self, env: &CodeEnv, f: impl FnOnce(&mut Self) -> T) -> T {
         let was_suppressed = self.shared.env.suppress_soft_diagnostics();
@@ -558,6 +571,7 @@ impl<'a> Flow<'a> {
         env: &CodeEnv,
         handler: impl Fn(&mut Self) -> Result<(), TypeError>,
     ) -> Result<(), QuasiTypeError> {
+        self.bindings()?;
         self.shared.looped.set(true);
         let before = self.split();
         let outer = self.loop_context.replace(LoopContext::new(range));
