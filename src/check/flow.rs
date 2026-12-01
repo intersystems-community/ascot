@@ -348,6 +348,7 @@ impl<'a> Flow<'a> {
                 self.share_output(next);
                 self.mark_incomplete();
             }
+            None if self.bindings.as_ref().is_some_and(|it| it.unseen) => {}
             None => self.add_soft_diagnostic(TypeErrorKind::MissingQuit.at(range).into()),
         }
         self.handle_void()
@@ -586,7 +587,11 @@ impl<'a> Flow<'a> {
         self.bindings()?;
         let before = self.split();
         let outer = self.loop_context.replace(LoopContext::new(range));
+        // A label inside braces earlier in the body ends the check at a dead statement; not in
+        // a loop, whose passes decide what stays unreachable.
+        let label = self.shared.label_in_block.replace(false);
         let result = self.run_loop_passes(range, infinite, env, handler);
+        self.shared.label_in_block.set(label);
         // Restored even when a pass failed: an enclosing `if` branch may swallow that failure
         // (`check_branch`) and carry on, and a leaked context would then trip its `merge`.
         let quits = std::mem::replace(&mut self.loop_context, outer).map(|context| context.quits);
