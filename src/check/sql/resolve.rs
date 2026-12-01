@@ -75,13 +75,12 @@ enum Table {
 pub(crate) struct SqlState {
     // A view's or an unknown table's columns are `None`.
     tables: HashMap<String, Lookup<Option<Columns>>>,
-    // A procedure several declarations claim is `None`.
+    // `None` where what a call may pass is not known.
     procedures: HashMap<String, Lookup<Option<ProcInfo>>>,
 }
 
 // A declaration's claim on a name of its schema.
 trait Claim: Clone {
-    // The class projecting it.
     fn cls(&self) -> &str;
     // The name as declared; SQL compares names without regard to letter case.
     fn sql_name(&self) -> &str;
@@ -99,9 +98,8 @@ struct SqlMember {
     // How many arguments a call may pass; `None` where that is not known.
     takes: Option<usize>,
     variadic: bool,
-    // Whether it is a stored procedure; `None` where that is not known: a generator writes the
-    // method's code, or IRIS's declarations leave open what `cls` has or what it projects.
-    procedure: Option<bool>,
+    // Whether it is a stored procedure for sure, not only maybe.
+    sure: bool,
     // The member's name, in a workspace document.
     location: Option<Location>,
 }
@@ -216,20 +214,24 @@ impl<'a> WorkspaceEnv<'a> {
         index
     }
 
-    // `None` when a class nobody can see decides. The class type is the first superclass's
-    // unless the class has its own, whatever `Inheritance` says, and a class with `NoExtent`
-    // has no table though its subclass has (IRIS 2026.2).
+    // A class with `NoExtent` has no table though its subclass has (IRIS 2026.2).
     fn projects_table(&self, cls: &str) -> Option<bool> {
-        let persistent = Some(bindings::ClassType::Persistent);
+        match self.resolve(cls) {
+            Some(Class::Workspace(_, details)) if details.keywords.no_extent => Some(false),
+            _ => self.has_class_type(cls, bindings::ClassType::Persistent),
+        }
+    }
+
+    // `None` when a class nobody can see decides. The class type is the first superclass's
+    // unless the class has its own, whatever `Inheritance` says (IRIS 2026.2).
+    fn has_class_type(&self, cls: &str, class_type: bindings::ClassType) -> Option<bool> {
+        use bindings::ClassType::*;
         let (mut name, mut seen) = (cls.to_string(), vec![]);
         while !seen.contains(&name) {
             match self.resolve(&name) {
                 Some(Class::Workspace(_, details)) => {
-                    if name == cls && details.keywords.no_extent {
-                        return Some(false);
-                    }
-                    if let Some(class_type) = details.keywords.class_type {
-                        return Some(class_type == persistent);
+                    if let Some(own) = details.keywords.class_type {
+                        return Some(own == Some(class_type));
                     }
                     let Some(first) = details.extends.first() else {
                         return Some(false);
@@ -238,11 +240,17 @@ impl<'a> WorkspaceEnv<'a> {
                     name = self.qualify_class_name(&first.it, Some(&name));
                 }
                 // Its class type is the compiled one, inherited already.
-                Some(Class::Iris(info)) => return Some(info.class_type == persistent),
-                Some(Class::Unknown(_)) | None if name == "%Library.Persistent" => {
-                    return Some(true);
+                Some(Class::Iris(info)) => return Some(info.class_type == Some(class_type)),
+                Some(Class::Unknown(_)) | None => {
+                    let known = match name.as_str() {
+                        "%Library.Persistent" => Some(Persistent),
+                        "%Library.SerialObject" => Some(Serial),
+                        "%Library.DataType" => Some(Datatype),
+                        "%Library.RegisteredObject" => None,
+                        _ => return (name == cls).then_some(false),
+                    };
+                    return Some(known == Some(class_type));
                 }
-                Some(Class::Unknown(_)) | None => return (name == cls).then_some(false),
             }
         }
         // A cycle of superclasses.
@@ -562,6 +570,11 @@ impl<'a> WorkspaceEnv<'a> {
     // order, then each ancestor's. A `SqlName` applies to the class declaring it; a subclass
     // projects the member as `Subclass_Member` again.
     fn sql_members(&self, cls: &str) -> Vec<SqlMember> {
+        // IRIS 2026.2 projects no stored procedure of a datatype class.
+        let datatype = self.has_class_type(cls, bindings::ClassType::Datatype);
+        if datatype == Some(true) {
+            return vec![];
+        }
         let declared = self.sql_names_declared();
         let sql_name = |origin: &str, name: &str, sql: &Option<bindings::SqlProjection>| {
             (sql.as_ref().and_then(|sql| sql.name.as_deref()))
@@ -569,14 +582,12 @@ impl<'a> WorkspaceEnv<'a> {
                 .map_or_else(|| default_procedure_name(cls, name), str::to_string)
         };
         let classes: Vec<_> = self.ancestry(cls).collect();
-        // What a class nobody can see declares is not known: `unseen` where `cls` has such a
-        // superclass, `passed` once the walk below is past one.
+        // `unseen`: `cls` has a superclass nobody can see; `passed`: the walk below is past one.
         let unseen =
             (classes.iter()).any(|(_, class)| matches!(class, None | Some(Class::Unknown(_))));
         let passed = Cell::new(false);
-        // The names of which a later declaration may be the one `cls` has: after a method IRIS's
-        // declarations give it, which do not tell `Abstract`, after a client method, whose
-        // `Abstract` the parse does not keep, and where a class nobody can see comes first.
+        // The names of which a later declaration may be the one `cls` has: after a client method
+        // or one IRIS declares, whose `Abstract` is not told, and past a class nobody can see.
         let open = RefCell::new(HashSet::new());
         // Of each name `cls` has the first declaration met; in place of an abstract method it
         // inherits, the implementation of the class kept here until that is met.
@@ -600,7 +611,7 @@ impl<'a> WorkspaceEnv<'a> {
             match class {
                 Some(Class::Workspace(uri, details)) => {
                     for m in details.members.in_order() {
-                        let (is_query, takes, variadic, sql, certain, ty) = match &m.kind {
+                        let (is_query, takes, variadic, sql, sure, ty) = match &m.kind {
                             // IRIS 2026.2 refuses `SqlProc` on an instance method (ERROR #5310)
                             // and projects nothing for an abstract method.
                             MemberKindSpecificDetails::MethodOrClassMethod(method)
@@ -614,8 +625,7 @@ impl<'a> WorkspaceEnv<'a> {
                                 method.normal_args.len(),
                                 method.variadic_arg.is_some(),
                                 &method.sql,
-                                // IRIS projects nothing where a generator writes no code, and
-                                // what a generator writes is not known here.
+                                // IRIS projects nothing where a generator writes no code.
                                 !matches!(
                                     method.mode,
                                     Some(CodeMode::ObjectGenerator(_) | CodeMode::Generator(_))
@@ -635,8 +645,7 @@ impl<'a> WorkspaceEnv<'a> {
                                 true,
                                 ty.as_ref(),
                             ),
-                            // IRIS 2026.2: one that is not abstract is the class's in place of a
-                            // later superclass's method, and no stored procedure.
+                            // IRIS 2026.2: unless abstract, it hides a later superclass's method.
                             MemberKindSpecificDetails::ClientMethod => {
                                 let key = (false, m.name.it.as_str());
                                 if has(key, origin, false) {
@@ -656,16 +665,16 @@ impl<'a> WorkspaceEnv<'a> {
                         if projected == Some(false) {
                             continue;
                         }
-                        let procedure = (certain && !maybe && projected.is_some()).then_some(true);
+                        let sure = sure && !maybe && projected.is_some() && datatype.is_some();
                         members.push(SqlMember {
                             cls: cls.to_string(),
                             origin: origin.clone(),
                             name: m.name.it.clone(),
                             sql_name: sql_name(origin, &m.name.it, sql),
                             is_query,
-                            takes: procedure.map(|_| takes),
+                            takes: sure.then_some(takes),
                             variadic,
-                            procedure,
+                            sure,
                             location: Some(Location::new(uri.clone(), m.name.range)),
                         });
                     }
@@ -694,7 +703,8 @@ impl<'a> WorkspaceEnv<'a> {
                             continue;
                         }
                         let ty = sig.t.as_deref().filter(|_| is_query).map(Ty::from);
-                        if self.projects_query(cls, ty.as_ref(), origin) == Some(false) {
+                        let projected = self.projects_query(cls, ty.as_ref(), origin);
+                        if projected == Some(false) {
                             continue;
                         }
                         members.push(SqlMember {
@@ -703,13 +713,14 @@ impl<'a> WorkspaceEnv<'a> {
                             name: m.name.clone(),
                             sql_name: sql_name(origin, &m.name, &sig.sql),
                             is_query,
-                            // `unseen`, not `passed`: IRIS may reach the class nobody can see
-                            // before a class met here earlier.
+                            // Not `passed`: IRIS may reach the unseen class before this one.
                             takes: (!unseen).then_some(sig.normal.len()),
                             variadic: sig.variadic.is_some(),
-                            // A class method may be abstract or a generator's, which IRIS's
-                            // declarations do not tell.
-                            procedure: procedure.filter(|_| is_query && !unseen),
+                            // IRIS's declarations do not tell an abstract or generated method.
+                            sure: procedure == Some(true)
+                                && is_query
+                                && projected.is_some()
+                                && !open.borrow().contains(&key),
                             location: None,
                         });
                     }
@@ -725,15 +736,23 @@ impl<'a> WorkspaceEnv<'a> {
 
     // IRIS 2026.2 projects a class query whose type is `%ExtentSQLQuery` or a subclass of it, as
     // the `Extent` a persistent class inherits, only for a class with a table: whether `cls`
-    // projects one of type `ty` that `origin` declares, `None` where its table is not known.
+    // projects one of type `ty` that `origin` declares, `None` where that is not known.
     fn projects_query(&self, cls: &str, ty: Option<&Ty>, origin: &str) -> Option<bool> {
-        let extent = matches!(ty, Some(Ty::OREF(ClsOrIns::Ins(ty)))
-            if (self.ancestry(&self.qualify_class_name(&ty.name, Some(origin))))
-                .any(|(name, _)| name == "%Library.ExtentSQLQuery"));
-        if extent {
-            self.projects_table(cls)
-        } else {
-            Some(true)
+        let Some(Ty::OREF(ClsOrIns::Ins(ty))) = ty else {
+            return Some(true);
+        };
+        let mut unseen = false;
+        let extent = (self.ancestry(&self.qualify_class_name(&ty.name, Some(origin)))).any(
+            |(name, class)| {
+                unseen |= matches!(class, None | Some(Class::Unknown(_)));
+                name == "%Library.ExtentSQLQuery"
+            },
+        );
+        // A type nobody can see may be such a subclass.
+        match self.projects_table(cls) {
+            table if extent => table,
+            Some(true) => Some(true),
+            _ => (!unseen).then_some(true),
         }
     }
 
@@ -751,12 +770,10 @@ impl<'a> WorkspaceEnv<'a> {
                     _ => None,
                 }
             }
-            // IRIS's declarations do not tell which methods are abstract.
             Some(Class::Iris(info)) => (info.members.iter())
                 .filter(|m| MemberNs::of_info(&m.kind) == MemberNs::Method)
                 .any(|m| m.name == method)
                 .then_some(None),
-            // A class nobody can see may declare the method.
             Some(Class::Unknown(_)) | None => Some(None),
         };
         (self.ancestry_up_to(cls, |class| is_abstract(class).is_some())).find_map(
@@ -799,14 +816,14 @@ impl<'a> WorkspaceEnv<'a> {
         if self.resolve_uri(DocKind::Cls, name).as_deref() != Some(uri) {
             return vec![];
         }
-        let definite = |mut claims: Vec<SqlMember>| {
-            claims.retain(|claim| claim.procedure == Some(true));
+        let sure = |mut claims: Vec<SqlMember>| {
+            claims.retain(|claim| claim.sure);
             claims
         };
-        let mut mine = definite(self.sql_members(name));
+        let mut mine = sure(self.sql_members(name));
         mine.sort_by_key(|claim| claim.origin == *name);
         let schema = sql_schema(name.rsplit_once('.').map_or("User", |(package, _)| package));
-        let all = |sql_name: &str| definite(self.claims(&schema, sql_name, Some(name)));
+        let all = |sql_name: &str| sure(self.claims(&schema, sql_name, Some(name)));
         (self.contested(name, &mine, all).into_iter())
             .map(|(claim, other)| {
                 let here = (claim.location.as_ref()).filter(|location| location.uri == uri);

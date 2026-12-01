@@ -878,27 +878,33 @@ mod tests {
         );
     }
 
-    // A class projects a query of the extent type as it has a table, which is not known behind a
-    // first superclass nobody can see: the query's claim then contests no other, and a call to
-    // the name is checked no further. IRIS refuses to compile that class (ERROR #5373).
+    // What nobody can see leaves a claim a maybe, which contests no other and whose calls are
+    // checked no further: a first superclass (the table, for a query of the extent type; whether
+    // the class is a datatype class) or a query's type. IRIS refuses each class (ERROR #5373).
     #[test]
-    fn a_query_of_the_extent_type_claims_its_name_as_the_class_has_a_table() {
+    fn a_claim_that_rests_on_a_class_nobody_can_see_is_a_maybe() {
         use crate::bindings::GuestWorkspace;
-        for (extends, expected) in [
-            ("", vec!["A1935"]),
-            (" Extends Lib.Record", vec![]),
-            (" Extends %Persistent", vec!["A8823"]),
+        let extent = "Query Ext() As %ExtentSQLQuery [ SqlProc ] {\n}";
+        let unseen = "Query Ext() As Lib.Rows [ SqlProc ] {\n}";
+        let method = "ClassMethod Ext() [ SqlProc ] {\n}";
+        for (extends, member, expected) in [
+            (" Extends Lib.Record", extent, vec![]),
+            (" Extends %Persistent", extent, vec!["A8823"]),
+            ("", unseen, vec![]),
+            (" Extends %Persistent", unseen, vec!["A8823"]),
+            (" Extends Lib.Record", method, vec![]),
+            (" Extends (%Persistent, Lib.Record)", method, vec!["A8823"]),
         ] {
             let workspace = crate::Workspace::native(None, None);
             let text = format!(
-                "Class Test.Local{extends} {{\nQuery Ext() As %ExtentSQLQuery [ SqlProc ] {{\n}}\nClassMethod Own(n) [ SqlName = Local_Ext, SqlProc ] {{\n &sql(SELECT Test.Local_Ext(:n, 2) INTO :m)\n Write m\n}}\n}}\n"
+                "Class Test.Local{extends} {{\n{member}\nClassMethod Own(n) [ SqlName = Local_Ext, SqlProc ] {{\n &sql(SELECT Test.Local_Ext(:n, 2) INTO :m)\n Write m\n}}\n}}\n"
             );
             workspace.open("Local.cls".to_string(), text);
             let codes: Vec<String> = (workspace.diagnostics("Local.cls".to_string()).into_iter())
                 .map(|diagnostic| diagnostic.code)
                 .filter(|code| code != "A8061")
                 .collect();
-            assert_eq!(codes, expected, "{extends}");
+            assert_eq!(codes, expected, "{extends}, {member}");
         }
     }
 
