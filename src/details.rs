@@ -794,8 +794,8 @@ impl TryFrom<&str> for ClassDetails {
                 PropertyClass(v) => {
                     keywords.property_class = v.value.classes().iter().map(|c| c.print()).collect()
                 }
-                SqlTableName(v) => keywords.sql_table_name = Some(sql_name(&v.value)),
-                SqlRowIdName(v) => keywords.sql_row_id_name = Some(sql_name(&v.value)),
+                SqlTableName(v) => keywords.sql_table_name = sql_name(&v.value),
+                SqlRowIdName(v) => keywords.sql_row_id_name = sql_name(&v.value),
                 _ => {}
             }
         }
@@ -913,7 +913,7 @@ fn process_member(
                     IdKey(flag) => details.id_key = flag.is_set(),
                     PrimaryKey(flag) => details.primary_key = flag.is_set(),
                     ShardKey(flag) => details.shard_key = flag.is_set(),
-                    SqlName(v) => details.sql_name = Some(sql_name(&v.value)),
+                    SqlName(v) => details.sql_name = sql_name(&v.value),
                     Type(v) => details.type_ = index_type(&v.value),
                     Unique(flag) => details.unique = flag.is_set(),
                 }
@@ -1006,11 +1006,9 @@ fn process_member(
                     for keyword in typed(query.keywords.as_ref()) {
                         match keyword {
                             cos::QueryKeyword::SqlProc(flag) => sql.procedure = flag.is_set(),
-                            cos::QueryKeyword::SqlName(v) => sql.name = Some(sql_name(&v.value)),
+                            cos::QueryKeyword::SqlName(v) => sql.name = sql_name(&v.value),
                             cos::QueryKeyword::SqlView(flag) => sql.view = flag.is_set(),
-                            cos::QueryKeyword::SqlViewName(v) => {
-                                sql.view_name = Some(sql_name(&v.value))
-                            }
+                            cos::QueryKeyword::SqlViewName(v) => sql.view_name = sql_name(&v.value),
                             _ => {}
                         }
                     }
@@ -1094,7 +1092,7 @@ fn method_kind(
             Left(Abstract(flag)) => is_abstract = flag.is_set(),
             Left(Private(flag)) => is_private = flag.is_set(),
             Left(SqlProc(flag)) => sql.procedure = flag.is_set(),
-            Left(SqlName(v)) => sql.name = Some(sql_name(&v.value)),
+            Left(SqlName(v)) => sql.name = sql_name(&v.value),
             _ => {}
         }
     }
@@ -1121,16 +1119,17 @@ fn method_kind(
     }))
 }
 
-// A SQL name as a keyword value: bare, or in quotes.
-fn sql_name(value: &cos::KeywordSqlName) -> String {
-    crate::check::types::unquoted(&value.print())
+// A SQL name as a keyword value: bare, or in quotes. IRIS takes `""` as no name.
+fn sql_name(value: &cos::KeywordSqlName) -> Option<String> {
+    Some(crate::check::types::unquoted(&value.print())).filter(|name| !name.is_empty())
 }
 
+// IRIS takes the first `SqlFieldName` of several, an empty one too.
 fn sql_field_name(
     keywords: Option<&cos::KeywordList<cos::FailableKeyword<cos::PropertyKeyword>>>,
 ) -> Option<String> {
     typed(keywords).find_map(|keyword| match keyword {
         cos::PropertyKeyword::SqlFieldName(v) => Some(sql_name(&v.value)),
         _ => None,
-    })
+    })?
 }

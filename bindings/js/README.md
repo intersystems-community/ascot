@@ -95,12 +95,16 @@ const quiet = await createWorkspace(undefined, undefined, ["off:hint,information
 ```
 
 `createWorkspace` and `setStyle` reject a style whose `version` this package doesn't read or
-whose `indent.unit` isn't spaces or a tab; `setStyle` then leaves the style in force.
+whose `indent.unit` isn't spaces or a tab; `setStyle` then leaves the style in force. Its
+second argument is the host's own indentation unit, such as the editor's when the user set
+one: it indents the lines a fix adds when the style states no `indent.unit`, and switches no
+rule on.
 [STYLE.md](https://github.com/intersystems-community/ascot/blob/main/STYLE.md#version) says
 which versions an ascot reads. A key that `Style` doesn't declare is ignored, where the command
 line refuses a style file that holds one, and a value that `Style`'s types refuse, such as a
 `version` that is a number or a `form` that is none of its cases, is a `TypeError` raised before
-the version is looked at.
+the version is looked at. One undeclared key is rejected as the command line rejects it:
+`requireDescription.minBodyLines`, which format `0.2.0` renamed `minBodyCommands`.
 
 Load every file of a project into one `Workspace` so cross-file references resolve, and
 call `open` again on each edit. `close(uri)` removes a document; a closed editor tab is
@@ -117,7 +121,7 @@ as in the Language Server Protocol.
 | `open(uri, text)`                               | uris whose analysis is now stale                                                            |
 | `close(uri)`                                    | uris whose analysis is now stale                                                            |
 | `setEnv(iris?)`                                 | every uri: new sources stale all analysis; rejects for a declaration file that doesn't read |
-| `setStyle(style)`                               | every uri: a new style, or `undefined` for none, stales every check; rejects an invalid one |
+| `setStyle(style, indentUnit?)`                  | every uri: a new style, or `undefined` for none, stales every check; rejects an invalid one |
 | `setInlayHints(options)`                        | every uri: a new spelling of the hints stales every check                                   |
 | `setDiagnostics(filter)`                        | every uri: a new filter may change every report                                             |
 | `processDocs(n)`                                | `Progress`: checks up to `n` documents that have no current check; `0` only reports         |
