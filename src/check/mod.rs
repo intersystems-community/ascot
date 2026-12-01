@@ -2281,7 +2281,10 @@ fn check_for_specs<'a, T>(
                 value.to_ty(env, flow)?
             }
         };
-        declared.get_or_insert(spec_ty);
+        declared = Some(match declared {
+            Some(ty) => env.merge_ty(ty, spec_ty),
+            None => spec_ty,
+        });
     }
     Ok(CheckForSpecs {
         declared: declared.unwrap(),
@@ -3225,7 +3228,14 @@ fn check_infix<'a, X>(
             let lhs = ranged_quasi_ty_to_ty(env, flow, &lhs, lhs_text)?;
             let rhs = ranged_quasi_ty_to_ty(env, flow, &rhs, Some(&|| rhs_node.print()))?;
             Ok(match op {
-                cos::Operator::Add(_) | cos::Operator::Sub(_) => env.merge_ty(lhs, rhs).into(),
+                cos::Operator::Add(_) | cos::Operator::Sub(_) => {
+                    // The result is a number, never the object `""` joins to.
+                    let string = |ty| match ty {
+                        Ty::EmptyStr => "%String".into(),
+                        ty => ty,
+                    };
+                    env.merge_ty(string(lhs), string(rhs)).into()
+                }
                 cos::Operator::Pow(_) | cos::Operator::Mul(_) | cos::Operator::Div(..) => {
                     PowerTy::from("%DataType")
                 }
