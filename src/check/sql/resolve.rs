@@ -19,7 +19,7 @@ use crate::check::types::{ClsOrIns, Ty};
 use crate::details::{ClassDetails, MemberKindSpecificDetails, MemberNs, Positions};
 use crate::{DocKind, sql_schema};
 
-use super::{ColumnRef, Frame, Hosts, Name, Resolver, TableRef};
+use super::{ColumnRef, Frame, Hosts, Name, Resolver, Source, TableRef};
 use tygr_objectscript::cos::CodeMode;
 use tygr_objectscript::sql::SQL;
 use tygr_objectscript::sql::desugar::Desugar;
@@ -894,16 +894,16 @@ fn search<T>(schemas: &[String], lookup: impl Fn(&str) -> Lookup<T>) -> Lookup<T
 }
 
 // Whether the label names the table: its alias when it has one, else its name's last parts.
-fn labeled(table: &TableRef, label: &[String]) -> bool {
-    match (&table.alias, &table.name) {
+pub(super) fn labeled(table: &TableRef, label: &[String]) -> bool {
+    match (&table.alias, &table.source) {
         (Some(alias), _) => matches!(label, [only] if only.eq_ignore_ascii_case(alias)),
-        (None, Some(name)) => {
+        (None, Source::Table(name)) => {
             label.len() <= name.parts.len()
                 && (name.parts[name.parts.len() - label.len()..].iter())
                     .zip(label)
                     .all(|(part, written)| part.eq_ignore_ascii_case(written))
         }
-        (None, None) => false,
+        (None, _) => false,
     }
 }
 
@@ -1150,7 +1150,11 @@ pub(super) fn column_issue(frames: &[Frame], column: &ColumnRef) -> Option<TypeE
 
 fn tables_text(frame: &Frame) -> String {
     let names: Vec<String> = (frame.tables.iter())
-        .filter_map(|(table, _)| table.name.as_ref().map(|name| name.parts.join(".")))
+        .map(|(table, _)| match &table.source {
+            Source::Table(name) => name.parts.join("."),
+            // A subquery goes by its alias.
+            _ => table.alias.clone().unwrap_or("a subquery".to_string()),
+        })
         .collect();
     names.join(", ")
 }

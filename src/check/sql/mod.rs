@@ -48,9 +48,18 @@ pub(crate) struct Frame {
 
 #[derive(Clone)]
 pub(crate) struct TableRef {
-    // `None` for a subquery, a table-valued function or a JSON_TABLE.
-    pub name: Option<Name>,
+    pub source: Source,
     pub alias: Option<String>,
+}
+
+// What a `FROM` item reads. A table is known by its name; a subquery by the place of its first
+// `SELECT`, whose names it has whatever its other branches select (IRIS 2026.2).
+#[derive(Clone)]
+pub(crate) enum Source {
+    Table(Name),
+    Subquery(Range<usize>),
+    // A table-valued function or a JSON_TABLE.
+    Other,
 }
 
 // A dotted name as SQL reads it, quotes dropped, at its byte range in the text.
@@ -105,6 +114,15 @@ fn text(ident: &Ident) -> String {
     }
 }
 
+// The subquery a `FROM` item is, in parentheses of its own or not.
+fn subquery<P, S>(query: &Wrap<P, Box<QueryExpressionBodyCore>, S>) -> Source {
+    match query.wrapped.0.items.first() {
+        Some(QueryTermCore::Query(inner)) => subquery(inner),
+        Some(QueryTermCore::QuerySpecification(first)) => Source::Subquery(first.range()),
+        None => Source::Other,
+    }
+}
+
 fn name_of(dotted: &Ranged<DottedIdent>) -> Name {
     Name {
         parts: dotted.parts().map(text).collect(),
@@ -137,6 +155,8 @@ pub(super) fn analyze(sql: &SQLCore, check: Option<&dyn Resolver>) -> Hosts {
     let mut w = Walker {
         hosts: Hosts::default(),
         frames: vec![Frame::default()],
+        selected: None,
+        subqueries: Default::default(),
         check,
         unchecked: false,
         call_args: false,
@@ -156,6 +176,10 @@ struct Walker<'r> {
     hosts: Hosts,
     // The statement's frame first, the innermost query's last.
     frames: Vec<Frame>,
+    // The columns of the `SELECT` just walked, and of each walked so far by where it starts:
+    // `None` where a column's name is not known.
+    selected: Option<Columns>,
+    subqueries: std::collections::HashMap<usize, Option<Columns>>,
     check: Option<&'r dyn Resolver>,
     // Inside DDL or a statement for a foreign server, whose names are not this namespace's.
     unchecked: bool,
@@ -215,18 +239,61 @@ impl Walker<'_> {
         self.frames.push(frame);
     }
 
-    fn table(&mut self, name: Option<Name>, alias: Option<&AliasCore>) {
+    fn table(&mut self, source: Source, alias: Option<&AliasCore>) {
         if self.unchecked {
             return;
         }
         let alias = alias.map(|alias| text(&alias.name.0));
-        let columns = match (&name, self.check) {
-            (Some(name), Some(check)) => resolve::table(check, &self.frames, name),
+        let columns = match (&source, self.check) {
+            (Source::Table(name), Some(check)) => resolve::table(check, &self.frames, name),
+            (Source::Subquery(at), _) => self.subqueries.get(&at.start).cloned().flatten(),
             _ => None,
         };
         self.current()
             .tables
-            .push((TableRef { name, alias }, columns));
+            .push((TableRef { source, alias }, columns));
+    }
+
+    // The columns the query's select list gives a query it is a table of: an item's alias, a
+    // column's own name, and the columns `*` or `label.*` stands for. An expression without an
+    // alias is named by IRIS, so the columns are then not known.
+    fn select(&mut self, items: &[Ranged<SelectItemCore>]) {
+        let tables = &self.frames.last().expect("the query's frame").tables;
+        let star = |label: Option<&[String]>| {
+            let mut names = vec![];
+            for (table, columns) in tables {
+                if label.is_none_or(|label| resolve::labeled(table, label)) {
+                    let columns = columns.as_ref().filter(|columns| columns.complete)?;
+                    names.extend(columns.names.iter().cloned());
+                }
+            }
+            Some(names)
+        };
+        let column = |item: &SelectItemCore| match item {
+            SelectItemCore::Star(_) => star(None),
+            SelectItemCore::Expr {
+                alias: Some(alias), ..
+            } => Some(vec![text(&alias.name.0)]),
+            SelectItemCore::Expr { expr, alias: None } => match (&expr.first, &expr.rest[..]) {
+                (Either::Right(term), []) => match &term.ranged {
+                    ValueExpressionPrimaryCore::Column(ColumnReferenceCore::Str(label, ..)) => {
+                        star(Some(&[text(label)]))
+                    }
+                    ValueExpressionPrimaryCore::Column(ColumnReferenceCore::Arr(name, arrows))
+                        if arrows.is_empty() =>
+                    {
+                        Some(vec![text(name.parts().last()?)])
+                    }
+                    _ => None,
+                },
+                _ => None,
+            },
+        };
+        let names: Option<Vec<_>> = items.iter().map(|item| column(&item.ranged)).collect();
+        self.selected = names.map(|names| Columns {
+            names: names.concat(),
+            complete: true,
+        });
     }
 
     fn alias(&mut self, alias: &SQLIdentNonKeyword) {
