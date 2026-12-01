@@ -123,13 +123,21 @@ pub(crate) fn findings_body(
     pass.findings
 }
 
+/// The longest line IRIS takes in a class and in a routine, in UTF-16 units (measured: a method
+/// line of 32,768 is refused with `<MAXSTRING>` when the class is saved, a routine line of 65,536
+/// when it is compiled).
+pub(crate) const CLASS_LINE: usize = 32_767;
+pub(crate) const ROUTINE_LINE: usize = 65_535;
+
 /// The diagnostic of every finding in `text`, which `olc` indexes, added to `diagnostics`, and
 /// the fixes the formatter makes: those with an edit, each with its diagnostic, in order and
-/// disjoint. A line an edit adds ends as the lines of `text` do.
+/// disjoint. A line an edit adds ends as the lines of `text` do. A finding whose edit could take
+/// a line past `limit` keeps no fix.
 pub(crate) fn fixes(
     findings: Vec<Finding>,
     text: &str,
     olc: &OLC,
+    limit: usize,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<(Diagnostic, Edit)> {
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
@@ -145,7 +153,28 @@ pub(crate) fn fixes(
     }
     fixes.sort_by_key(|(_, edit)| (edit.start, edit.end));
     fixes.dedup_by(|(_, next), (_, kept)| next.start < kept.end);
-    fixes
+    // Edits on one line, or on lines one of them joins, are judged together, by those lines as
+    // written and what each edit adds: whichever of them a host makes, no line passes `limit`.
+    let units = |text: &str| text.encode_utf16().count();
+    let grown = |edit: &Edit| units(&edit.text).saturating_sub(units(&text[edit.start..edit.end]));
+    let joins = |edit: &Edit| text[edit.start..edit.end].contains('\n');
+    let line_end = |at: usize| text[at..].find('\n').map_or(text.len(), |end| at + end);
+    let mut within = Vec::with_capacity(fixes.len());
+    let mut fixes = fixes.into_iter().peekable();
+    while let Some(first) = fixes.next() {
+        let from = text[..first.1.start].rfind('\n').map_or(0, |end| end + 1);
+        let mut to = line_end(first.1.end);
+        let mut run = vec![first];
+        while let Some(next) = fixes.next_if(|(_, edit)| edit.start <= to) {
+            to = to.max(line_end(next.1.end));
+            run.push(next);
+        }
+        let made: usize = run.iter().map(|(_, edit)| grown(edit)).sum();
+        let fits = units(&text[from..to]) + made <= limit;
+        within
+            .extend((run.into_iter()).filter(|(_, edit)| fits || grown(edit) == 0 && !joins(edit)));
+    }
+    within
 }
 
 /// `text` with `edits`, as `Workspace::format` returns them, applied.
