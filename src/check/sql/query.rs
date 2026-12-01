@@ -20,9 +20,24 @@ where
 
 impl Walk for WithListElementCore {
     fn walk(&self, w: &mut Walker) {
-        let cte = super::text(&self.name);
+        let source = subquery(&self.query);
+        let cte = (super::text(&self.name), source.clone());
         w.current().ctes.push(cte);
-        self.query.walk(w)
+        self.query.walk(w);
+        // A column list renames the query's columns.
+        if let (Some((_, list)), Source::Subquery(at)) = (&self.columns, source) {
+            let names = list
+                .wrapped
+                .items
+                .iter()
+                .map(|name| super::text(name))
+                .collect();
+            let columns = super::Columns {
+                names,
+                complete: true,
+            };
+            w.subqueries.insert(at.start, Some(columns));
+        }
     }
 }
 

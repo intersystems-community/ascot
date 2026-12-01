@@ -1150,11 +1150,11 @@ type_error_kinds! {
     /// An embedded SQL statement names a column that none of its tables has. A table's columns are
     /// the properties of its class, inherited ones included, each under its own name, or its
     /// `SqlFieldName` instead. A serial property's fields are columns named `Property_Field`. The
-    /// row ID column is `ID`, or the class's `SqlRowIdName` instead. A subquery in `FROM` has the
-    /// columns its first `SELECT` lists, each under its alias or, without one, its own name. IRIS
-    /// compiles the class or routine, and the statement gets SQLCODE -29 when it runs. The nearest
-    /// columns of the tables follow as suggestions. Spell the column as the class or the subquery
-    /// names it.
+    /// row ID column is `ID`, or the class's `SqlRowIdName` instead. A subquery or a `WITH`
+    /// name in `FROM` has the columns its first `SELECT` lists, each under its alias or own name.
+    /// IRIS compiles the class or routine, and the statement gets SQLCODE -29 when it runs. The
+    /// nearest columns of the tables follow as suggestions. Spell the column as the class or the
+    /// subquery names it.
     ///
     /// ```objectscript
     /// Class Demo.SqlPerson Extends %Persistent

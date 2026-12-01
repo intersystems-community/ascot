@@ -39,7 +39,7 @@ pub(crate) struct Hosts {
 #[derive(Default)]
 pub(crate) struct Frame {
     pub tables: Vec<(TableRef, Option<Columns>)>,
-    pub ctes: Vec<String>,
+    pub ctes: Vec<(String, Source)>,
     pub aliases: Vec<String>,
     // A `SELECT` statement around its branches: it takes the first branch's names, which its
     // trailing `ORDER BY` sees and the other branches don't.
@@ -52,8 +52,7 @@ pub(crate) struct TableRef {
     pub alias: Option<String>,
 }
 
-// What a `FROM` item reads. A table is known by its name; a subquery by the place of its first
-// `SELECT`, whose names it has whatever its other branches select (IRIS 2026.2).
+// What a `FROM` item reads: a table by name, a subquery by its first `SELECT`'s place.
 #[derive(Clone)]
 pub(crate) enum Source {
     Table(Name),
@@ -89,6 +88,10 @@ pub(crate) trait Resolver {
         vec![]
     }
     fn report(&self, kind: TypeErrorKind, range: &Range<usize>);
+    // The same, pointing at the subqueries the message names.
+    fn report_at(&self, kind: TypeErrorKind, range: &Range<usize>, _subqueries: &[Range<usize>]) {
+        self.report(kind, range)
+    }
 }
 
 // A literal, host variable, parameter marker or macro, in parentheses or not.
@@ -114,7 +117,6 @@ fn text(ident: &Ident) -> String {
     }
 }
 
-// The subquery a `FROM` item is, in parentheses of its own or not.
 fn subquery<P, S>(query: &Wrap<P, Box<QueryExpressionBodyCore>, S>) -> Source {
     match query.wrapped.0.items.first() {
         Some(QueryTermCore::Query(inner)) => subquery(inner),
@@ -176,8 +178,7 @@ struct Walker<'r> {
     hosts: Hosts,
     // The statement's frame first, the innermost query's last.
     frames: Vec<Frame>,
-    // The columns of the `SELECT` just walked, and of each walked so far by where it starts:
-    // `None` where a column's name is not known.
+    // The last `SELECT`'s columns, and every `SELECT`'s by its start; `None` when unknown.
     selected: Option<Columns>,
     subqueries: std::collections::HashMap<usize, Option<Columns>>,
     check: Option<&'r dyn Resolver>,
@@ -244,8 +245,23 @@ impl Walker<'_> {
             return;
         }
         let alias = alias.map(|alias| text(&alias.name.0));
+        // A CTE is its subquery, labeled by its name.
+        let cte = match &source {
+            Source::Table(Name { parts, .. }) if parts.len() == 1 => {
+                let ctes = self.frames.iter().rev().flat_map(|frame| &frame.ctes);
+                (ctes
+                    .clone()
+                    .find(|(cte, _)| cte.eq_ignore_ascii_case(&parts[0])))
+                .cloned()
+            }
+            _ => None,
+        };
+        let (source, alias) = match cte {
+            Some((name, source)) => (source, alias.or(Some(name))),
+            None => (source, alias),
+        };
         let columns = match (&source, self.check) {
-            (Source::Table(name), Some(check)) => resolve::table(check, &self.frames, name),
+            (Source::Table(name), Some(check)) => resolve::table(check, name),
             (Source::Subquery(at), _) => self.subqueries.get(&at.start).cloned().flatten(),
             _ => None,
         };
@@ -254,9 +270,8 @@ impl Walker<'_> {
             .push((TableRef { source, alias }, columns));
     }
 
-    // The columns the query's select list gives a query it is a table of: an item's alias, a
-    // column's own name, and the columns `*` or `label.*` stands for. An expression without an
-    // alias is named by IRIS, so the columns are then not known.
+    // The select list's column names: an alias, a column's own name, or those of `*`. Unknown
+    // with an expression that has no alias, which IRIS names.
     fn select(&mut self, items: &[Ranged<SelectItemCore>]) {
         let tables = &self.frames.last().expect("the query's frame").tables;
         let star = |label: Option<&[String]>| {
@@ -279,10 +294,12 @@ impl Walker<'_> {
                     ValueExpressionPrimaryCore::Column(ColumnReferenceCore::Str(label, ..)) => {
                         star(Some(&[text(label)]))
                     }
+                    // `%ID` comes out under the row ID's name.
                     ValueExpressionPrimaryCore::Column(ColumnReferenceCore::Arr(name, arrows))
                         if arrows.is_empty() =>
                     {
-                        Some(vec![text(name.parts().last()?)])
+                        let name = text(name.parts().last()?);
+                        (!name.starts_with('%')).then(|| vec![name])
                     }
                     _ => None,
                 },
@@ -339,7 +356,8 @@ impl Walker<'_> {
             );
         }
         if let Some(kind) = resolve::column_issue(&self.frames, &column) {
-            check.report(kind, &column.range);
+            let subqueries = resolve::subqueries(&self.frames, &column);
+            check.report_at(kind, &column.range, &subqueries);
         }
     }
 
@@ -748,8 +766,7 @@ mod tests {
             "SELECT Name AS N FROM Demo.T UNION SELECT Name FROM Demo.U ORDER BY N",
             // A branch with `TOP` orders its own rows first (measured on 2026.2).
             "SELECT Name AS Nn FROM Demo.T UNION SELECT TOP 1 Title AS Tt FROM Demo.U ORDER BY Tt ORDER BY Nn",
-            // A CTE's columns are not known, nor a view's.
-            "WITH C AS (SELECT Name FROM Demo.T) SELECT Nope FROM C",
+            // A view's columns are not known.
             "SELECT V.Nope FROM Demo.V",
             "SELECT Name FROM Demo.T t WHERE FOR SOME (Demo.U e) (e.Title = t.Name)",
             "INSERT INTO Demo.T (Name) SELECT Name FROM Demo.U",
@@ -766,6 +783,11 @@ mod tests {
         let wrong = [
             ("SELECT Name FROM Demo.Nope", "Demo.Nope", "A3261"),
             ("SELECT Nope FROM Demo.T", "Nope", "A7340"),
+            (
+                "WITH C AS (SELECT Name FROM Demo.T) SELECT Nope FROM C",
+                "Nope",
+                "A7340",
+            ),
             ("SELECT p.Age FROM Demo.U p", "p.Age", "A7340"),
             (
                 "SELECT Name FROM Demo.T p WHERE EXISTS (SELECT 1 FROM Demo.U u WHERE q.Name = 1)",

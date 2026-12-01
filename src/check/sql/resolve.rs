@@ -979,8 +979,23 @@ impl Resolver for Checker<'_, '_> {
     }
 
     fn report(&self, kind: TypeErrorKind, range: &std::ops::Range<usize>) {
-        self.flow
-            .add_soft_diagnostic(kind.at(self.code.span(range.start, range.end)).into())
+        self.report_at(kind, range, &[])
+    }
+
+    fn report_at(
+        &self,
+        kind: TypeErrorKind,
+        range: &std::ops::Range<usize>,
+        subqueries: &[std::ops::Range<usize>],
+    ) {
+        let span = |at: &std::ops::Range<usize>| self.code.span(at.start, at.end);
+        let mut error = kind.at(span(range));
+        let related = |at| bindings::DiagnosticRelatedInformation {
+            location: Location::new(self.code.uri().to_string(), span(at)),
+            message: "The subquery".to_string(),
+        };
+        error.related_information = subqueries.iter().map(related).collect();
+        self.flow.add_soft_diagnostic(error.into())
     }
 }
 
@@ -1008,14 +1023,9 @@ fn nearest(check: &dyn Resolver, name: &Name, schemas: &[String], procedures: bo
     ))
 }
 
-// A table's columns when they are known: not a CTE's, a view's, or a table nobody has, which is
-// reported here.
-pub(super) fn table(check: &dyn Resolver, frames: &[Frame], name: &Name) -> Option<Columns> {
-    if let [cte] = name.parts.as_slice()
-        && (frames.iter()).any(|frame| frame.ctes.iter().any(|c| c.eq_ignore_ascii_case(cte)))
-    {
-        return None;
-    }
+// A table's columns when they are known: not a view's, or a table nobody has, which is reported
+// here.
+pub(super) fn table(check: &dyn Resolver, name: &Name) -> Option<Columns> {
     let (schemas, table) = qualified(check, &name.parts, name.range.start)?;
     let written = name.parts.join(".");
     match search(&schemas, |schema| check.table(schema, &table)) {
@@ -1083,6 +1093,19 @@ pub(super) fn call(check: &dyn Resolver, name: &Name, args: usize, used: SqlProc
         },
     };
     check.report(kind, &name.range);
+}
+
+// The subqueries a column may be of: the one its label names, else the innermost query's.
+pub(super) fn subqueries(frames: &[Frame], column: &ColumnRef) -> Vec<std::ops::Range<usize>> {
+    let named = |table: &TableRef| column.qualifier.is_empty() || labeled(table, &column.qualifier);
+    let tables = |frame: &&Frame| frame.tables.iter().any(|(table, _)| named(table));
+    let frame = frames.iter().rev().find(tables);
+    (frame.into_iter().flat_map(|frame| &frame.tables))
+        .filter_map(|(table, _)| match &table.source {
+            Source::Subquery(at) if named(table) => Some(at.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 // A label naming no table in scope, or a field no table of a frame has, the innermost frame
