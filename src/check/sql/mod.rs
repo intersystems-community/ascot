@@ -802,6 +802,16 @@ mod tests {
                 .collect();
             assert_eq!(codes, expected, "SQL names told: {told}");
         }
+        // An abstract method of the first superclass gives way to the one outside the workspace.
+        let workspace = crate::Workspace::native(Some(Box::new(Base(true))), None);
+        let first = "Class Test.First {\nClassMethod Count() [ Abstract ] {\n}\n}\n";
+        workspace.open("First.cls".to_string(), first.to_string());
+        let sub = "Class Test.Sub Extends (Test.First, Test.Base) {\nClassMethod Own(n) [ SqlName = Sub_Count, SqlProc ] {\n Write n\n}\n}\n";
+        workspace.open("Sub.cls".to_string(), sub.to_string());
+        let codes: Vec<String> = (workspace.diagnostics("Sub.cls".to_string()).into_iter())
+            .map(|diagnostic| diagnostic.code)
+            .collect();
+        assert_eq!(codes, ["A8823"]);
     }
 
     #[test]
