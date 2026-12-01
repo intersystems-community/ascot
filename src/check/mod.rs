@@ -1922,7 +1922,7 @@ impl CheckCommandInner for cos::Command {
                                     }
                                 }
                             }
-                            flow.read_write_publics()
+                            flow.read_write_publics(true)
                         })?;
                     }
                     Ok(())
@@ -3850,8 +3850,13 @@ fn check_call<'a, 'b>(
     args: impl Iterator<Item = &'b Ranged<Option<cos::MthArg>>>,
     range: bindings::Range,
 ) -> Result<Option<Ty>, QuasiTypeError> {
-    let out = match base {
-        TyProcedureOrAny::Any => Some(builtins::check_args_any(env, flow, args)?),
+    match base {
+        // Unknown callee shape: conservatively assume it might read any public variable.
+        // An unknown callee may read or write any public variable.
+        TyProcedureOrAny::Any => {
+            flow.read_write_publics(true)?;
+            Ok(Some(builtins::check_args_any(env, flow, args)?))
+        }
         TyProcedureOrAny::Procedure(base) => {
             // `f()` parses as one empty argument; it means no argument at all.
             let mut args: Vec<_> = args.collect();
@@ -3917,12 +3922,11 @@ fn check_call<'a, 'b>(
                     }
                 }
             }
-            base.out.clone()
+            // Whatever the callee's public list names, the code it calls reaches every public variable.
+            flow.read_write_publics(base.procedure_block.is_none())?;
+            Ok(base.out.clone())
         }
-    };
-    // Whatever the callee's public list names, the code it calls reaches every public variable.
-    flow.read_write_publics()?;
-    Ok(out)
+    }
 }
 
 impl CheckExprInner for MacroCallStruct {
@@ -5182,7 +5186,7 @@ impl CheckExprInner for cos::Indirection {
         for subscript in (self.subscript_indirection.iter()).flat_map(|s| s.items.iter()) {
             let _ = subscript.to_ty(env, flow)?;
         }
-        flow.read_write_publics()?;
+        flow.read_write_publics(false)?;
         Ok(Ty::Any.into())
     }
 }

@@ -723,7 +723,7 @@ impl<'a> Flow<'a> {
         self.merge_bindings(them.bindings)?;
         let undeclared = self.undeclared();
         self.traps.merge(them.traps, self.shared.env, &undeclared)?;
-        self.new_all |= them.new_all;
+        self.new_all &= them.new_all;
         self.detached |= them.detached;
         match (&mut self.loop_context, them.loop_context) {
             (Some(mine), Some(theirs)) => {
@@ -997,6 +997,7 @@ impl<'a> Flow<'a> {
         for name in self.other_names(&[])? {
             self.invalidate(Local::bare(name), Ty::Any.into())?;
         }
+        self.new_all = false;
         Ok(())
     }
 
@@ -1206,10 +1207,16 @@ impl<'a> Flow<'a> {
         Ok(())
     }
 
-    pub(crate) fn read_write_publics(&mut self) -> Result<(), QuasiTypeError> {
-        for name in self.bindings()?.names_where(|_, b| !b.private) {
-            self.invalidate(Local::bare(name), Ty::Any.into())?;
+    // `dead_is_error`: whether a call that no path reaches is reported from here.
+    pub(crate) fn read_write_publics(&mut self, dead_is_error: bool) -> Result<(), QuasiTypeError> {
+        if !dead_is_error && !self.is_live() {
+            return Ok(());
         }
+        for name in self.bindings()?.names_where(|_, b| !b.private) {
+            self.invalidate_used(Local::bare(name.clone()), Ty::Any.into(), RefUse::Set)?;
+            self.lookup(name)?.incoming = false;
+        }
+        self.new_all = false;
         Ok(())
     }
 
