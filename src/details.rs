@@ -1115,16 +1115,17 @@ fn method_kind(
     }))
 }
 
-// A SQL name as a keyword value: bare, or in quotes. IRIS reads `""` as the keyword left out.
+// A SQL name as a keyword value: bare, or in quotes. IRIS takes `""` as no name.
 fn sql_name(value: &cos::KeywordSqlName) -> Option<String> {
     Some(crate::check::types::unquoted(&value.print())).filter(|name| !name.is_empty())
 }
 
+// IRIS takes the first `SqlFieldName` of several, an empty one too.
 fn sql_field_name(
     keywords: Option<&cos::KeywordList<cos::FailableKeyword<cos::PropertyKeyword>>>,
 ) -> Option<String> {
     typed(keywords).find_map(|keyword| match keyword {
-        cos::PropertyKeyword::SqlFieldName(v) => sql_name(&v.value),
+        cos::PropertyKeyword::SqlFieldName(v) => Some(sql_name(&v.value)),
         _ => None,
-    })
+    })?
 }
