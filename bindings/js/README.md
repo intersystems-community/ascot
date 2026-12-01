@@ -93,7 +93,7 @@ rejects a declaration file that doesn't read, the sources in force staying.
 
 An `Atelier` must answer each request from the server, never from a cache: ascot keeps what it
 learned. A request that fails must throw, and quickly, since the call waits for it. `getDoc` may
-always answer `content`: `unchanged` only saves the transfer.
+always answer `content`: `unchanged` saves the transfer.
 
 In return, ascot guarantees:
 
@@ -117,8 +117,8 @@ In return, ascot guarantees:
 4. **Not gone while compiling.** A class ascot has found is not reported missing while the
    server compiles it, nor is the table or procedure it projects. A routine or include file
    it has found is reported missing only once a second request finds none either. _Limit:_
-   what ascot first meets during its compile or save may be reported missing until the next
-   call.
+   what ascot first meets during its compile or save may be reported missing until a later
+   call finds it.
 5. **Bounded asking.** With nothing changed, a call asks once about each name its document
    uses from the server, and `references` about those of every document: one query for all
    the classes (300 to a query), one `getDoc` for each include file, up to three requests for
