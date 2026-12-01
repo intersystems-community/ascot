@@ -6,7 +6,7 @@ Every rule reads the code with its macros expanded, as IRIS compiles it: a line 
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "command": { "form": "long", "case": "pascal", "allowPostconditionOnArgument": false },
   "commandDo": { "form": "short", "allowPostconditionOnArgument": true },
   "function": { "form": "long", "case": "pascal" },
@@ -18,7 +18,7 @@ Every rule reads the code with its macros expanded, as IRIS compiles it: a line 
   "conditionAnd": "double-ampersand",
   "maxNewPerBlock": 1,
   "maxCommandsPerLine": 1,
-  "requireDescription": { "minBodyLines": 5 },
+  "requireDescription": { "minBodyCommands": 5 },
   "openBrace": { "newlineBefore": false, "newlineAfter": true },
   "closeBrace": { "newlineBefore": true, "newlineAfter": false },
   "spaceAfterComma": true,
@@ -31,26 +31,27 @@ Every rule reads the code with its macros expanded, as IRIS compiles it: a line 
 `version` says which version of the style format a style is written for:
 
 ```json
-{ "version": "0.1.0", "command": { "form": "long" } }
+{ "version": "0.2.0", "command": { "form": "long" } }
 ```
 
 Each ascot release is at one version, which the table below lists; that is the one to write. ascot refuses a style of a version it doesn't read, rather than guess what the keys mean:
 
 ```
-this style is format "0.2.0"; this ascot reads "0.1.0"
+this style is format "0.3.0"; this ascot reads "0.2.0"
 ```
 
-A style without `version` is version `"0.0.0"`: the format as it was before versions were written down. ascot reads it by the same rules as `"0.1.0"`.
+A style without `version` is version `"0.0.0"`: the format as it was before versions were written down. ascot reads it by the same rules as `"0.2.0"`, so a key that the table below says was renamed is refused in it too.
 
-ascot reads `"0.0.0"` and every version whose first two numbers are those of its own. An ascot at `0.1.0` reads `"0.1.0"`, `"0.1.4"` and `"0.1"`, and refuses `"0.2.0"`, `"0.0.1"` and `"1.0.0"`. From `1.0.0` on, only the first number has to match.
+ascot reads `"0.0.0"` and every version whose first two numbers are those of its own. An ascot at `0.2.0` reads `"0.2.0"`, `"0.2.4"` and `"0.2"`, and refuses `"0.1.0"`, `"0.3.0"`, `"0.0.1"` and `"1.0.0"`. From `1.0.0` on, only the first number has to match.
 
 The versions below `1.0.0` are drafts: the format becomes `1.0.0` when ascot does, and ascot 1.0.0 may stop reading them, `"0.0.0"` included.
 
-A style file with a key or value this ascot doesn't know is refused whatever its version. If that version is neither `"0.0.0"` nor ascot's own, as with `"0.1.4"`, the message names both versions: the key or value is probably new, and a newer ascot reads it.
+A style file with a key or value this ascot doesn't know is refused whatever its version. If that version is neither `"0.0.0"` nor ascot's own, as with `"0.2.4"`, the message names both versions: the key or value is probably new, and a newer ascot reads it.
 
 | Version | Since ascot | What it holds |
 |---|---|---|
-| `0.1.0` | 0.8.0 | The first documented version: every key on this page. |
+| `0.1.0` | no release | The first documented version, with `requireDescription.minBodyLines`. |
+| `0.2.0` | 0.8.0 | Every key on this page. `requireDescription.minBodyLines` is renamed `requireDescription.minBodyCommands`, since it counts commands; a style that still has the old key is refused, and the message names the new one. |
 
 ## Keywords
 
@@ -74,7 +75,7 @@ With `form` alone, any casing passes; with `case` alone, the form written is kep
 | `conditionAnd` | `double-ampersand`, `comma` | Conditions of `If`, `ElseIf` and `While` joined the other way: `If a, b` under `double-ampersand`, `If a && b` under `comma`. Under `comma`, an `&&` is reported where a comma means the same: when only `&&` follows it in its condition, so not in `If a && b \|\| c`. |
 | `maxNewPerBlock` | a count | Each `New` past the count in one block or routine body. A nested `{ }` block counts its own. |
 | `maxCommandsPerLine` | a count | Each command past the count on one line. A brace-less `If`, `Else` or `For` and the commands it governs count as one. |
-| `requireDescription.minBodyLines` | a count | A method, or a routine label with a formal argument list, whose body has at least that many commands and no description: `///` lines right above the method, comment lines right above the label. The count is in commands, not lines, those in blocks included, so dividing the lines another way leaves it alone; what one macro call expands to counts once, and a body that is no ObjectScript counts none. `0` asks it of every one; private methods are exempt. |
+| `requireDescription.minBodyCommands` | a count | A method, or a routine label with a formal argument list, whose body has at least that many commands and no description: `///` lines right above the method, comment lines right above the label. The count is in commands, not lines, those in blocks included, so dividing the lines another way leaves it alone; what one macro call expands to counts once, and a body that is no ObjectScript counts none. `0` asks it of every one; private methods are exempt. |
 | `openBrace.newlineBefore` | `true`, `false` | A line break missing or present between a command and its block's `{`: `true` wants the `{` on its own line, `false` wants `If x {`. The four brace rules leave alone a block that a brace-less `If`, `Else` or `For` governs, as in `For i=1:1:3 If i=2 { Set x=i }`: IRIS compiles it only whole on that line. A `/* */` comment in the way of a fix stays where it is. Over a `//` or `;` comment a brace moves: `{` in front of it (`If x { // why`), `}` behind it, down to its `Else`. In a style that joins a block's body to its braces, a line comment there is left to you, and so is one at column 0. |
 | `openBrace.newlineAfter` | `true`, `false` | Likewise between a block's `{` and its first command: `true` wants the body to start on the next line. |
 | `closeBrace.newlineBefore` | `true`, `false` | Likewise between a block's last command and its `}`: `true` wants the `}` on its own line. |

@@ -3013,17 +3013,17 @@ mod tests {
     #[test]
     fn set_style_refuses_a_style_it_cannot_apply_and_the_one_in_force_stays() {
         let workspace =
-            styled(r#"{"version": "0.1.0", "command": {"form": "long", "case": "pascal"}}"#);
+            styled(r#"{"version": "0.2.0", "command": {"form": "long", "case": "pascal"}}"#);
         let uri = "Style.mac".to_string();
         workspace.open(
             uri.clone(),
             "ROUTINE Style\nf(x)\n s y=x\n Quit y\n".to_string(),
         );
         let mut style = style::parse(r#"{"command": {"form": "short"}}"#).unwrap();
-        style.version = Some("0.2.0".to_string());
+        style.version = Some("0.3.0".to_string());
         assert_eq!(
             workspace.set_style(Some(style.clone()), None).unwrap_err(),
-            r#"this style is format "0.2.0"; this ascot reads "0.1.0""#
+            r#"this style is format "0.3.0"; this ascot reads "0.2.0""#
         );
         style.version = None;
         style.indent = Some(bindings::Indentation {
