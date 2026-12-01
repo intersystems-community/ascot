@@ -316,8 +316,7 @@ impl<'a> Pass<'a> {
         let end = units.last().map_or(0, |unit| unit.end);
         let dropped = |i: usize| {
             let unit = from + units[i].start..from + units[i].end;
-            is_break(&units[i - 1]) && self.slice(unit.clone()).starts_with("///")
-                || self.map.in_include(self.expanded(unit))
+            self.map.in_include(self.expanded(unit))
         };
         let lines = units.iter().position(is_break).unwrap_or(units.len());
         (lines..units.len()).any(|i| match *units[i] {
@@ -795,12 +794,18 @@ fn is_break(unit: &Ranged<GapUnit>) -> bool {
 
 // Whether the unit at `i` is a comment the `indent` rule places as it does a command, when it
 // starts its line: `//` or `;`, or a `/* */` of one line that ends its line. A `#;` or `##;`
-// comment is the preprocessor's and stays, and so do the lines of a longer `/* */`.
+// comment is the preprocessor's and stays, and so do the lines of a longer `/* */`. So does a
+// `///` at column 0: IRIS keeps no line for it there and keeps one once it is indented, which
+// moves what a `Label+offset` lands on (measured in a routine, in its procedure and in a method).
 fn comment_line(units: &[Ranged<GapUnit>], i: usize) -> bool {
-    use cos::LineCommentStart::{HELineComment, HHELineComment};
+    use cos::LineCommentStart::{HELineComment, HHELineComment, LLLineComment};
     let rest = || units[i + 1..].iter().find(|unit| !is_blank(unit));
     match units.get(i).map(|unit| &**unit) {
-        Some(GapUnit::Line(c)) => !matches!(c.start, HELineComment(_) | HHELineComment(_)),
+        Some(GapUnit::Line(c)) => match c.start {
+            HELineComment(_) | HHELineComment(_) => false,
+            LLLineComment(_) => !(c.content.starts_with('/') && i > 0 && is_break(&units[i - 1])),
+            _ => true,
+        },
         Some(GapUnit::Range(c)) => !c.0.as_str().contains('\n') && rest().is_some_and(is_break),
         _ => false,
     }

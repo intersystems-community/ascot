@@ -338,8 +338,9 @@ warning: R.mac:4:2-8 - Use `Return` to leave a method or procedure; `Quit` is fo
 method body's or a label's commands sit one level in, each `{ }` block adds
 one, and a brace on a line of its own sits at its block's depth, as does a
 comment line of its own at the depth of the code around it. Lines of embedded
-SQL, HTML or Python, `#;` comments, the lines of a longer `/* */` comment and a
-command's continuation lines are left as written. A fix that adds a line needs
+SQL, HTML or Python, `#;` comments, a `///` comment at column 0, the lines of a
+longer `/* */` comment and a command's continuation lines are left as written.
+A fix that adds a line needs
 the unit, which indents it; where the style states none, a host such as an
 editor may give its own with the style (`indent_unit` of the MCP
 `create_workspace`, the second argument of the binding's `setStyle`), which
