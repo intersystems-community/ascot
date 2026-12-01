@@ -2044,8 +2044,7 @@ fn check_if<'a>(
             check_branch(env, flow, thn);
             let mut flow = if_false;
             for eif in eifs {
-                // An `ElseIf` no path reaches tests nothing.
-                if_false = if flow.is_live() {
+                if_false = if flow.is_live() || flow.looped() {
                     check_and(&eif.cnds.first, &eif.cnds.remaining, env, &mut flow, true)?
                 } else {
                     flow.split()
@@ -3176,11 +3175,10 @@ fn check_infix<'a, X>(
         }
         cos::InfixOperation::Other { op, rhs: rhs_node } => {
             let op = op.deref();
-            // `&&` and `||` leave their right operand unevaluated when the left one decides; a
-            // quiet pass walks it all the same, as it walks both branches of a constant `If`.
+            // `&&` and `||` leave their right operand unevaluated when the left one decides.
             if let (PowerTy::Const(c), cos::Operator::LA(_) | cos::Operator::LO(_)) = (&*lhs, op)
                 && c.truthy() == matches!(op, cos::Operator::LO(_))
-                && !env.soft_diagnostics_suppressed()
+                && !flow.looped()
             {
                 return Ok(PowerTy::Const(c.truthy().into()));
             }
