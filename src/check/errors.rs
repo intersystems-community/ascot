@@ -2472,7 +2472,9 @@ type_error_kinds! {
     /// to counts once. The same rule applies to a routine label with a formal argument list. A
     /// method's description is the `///` lines right above it, and a label's is the comment
     /// lines right above it. Private methods are exempt. Write above the method or label what it
-    /// does.
+    /// does. In a routine, a description of `;` or `//` lines is a line IRIS keeps, so the
+    /// procedures before it gain or lose no line in `ascot format`; `#;` lines and `///` lines at
+    /// column 0 leave them free.
     ///
     /// ```objectscript style={"requireDescription":{"minBodyCommands":2}}
     /// Class Demo.Undescribed
