@@ -473,7 +473,8 @@ impl<'a> Pass<'a> {
 
     fn commands(&mut self, commands: &[&Ranged<Command>], ctx: Ctx) {
         let max = self.style.rules.max_commands_per_line.filter(|_| !ctx.line);
-        let room = max.map_or(usize::MAX, |max| (max as usize).saturating_sub(commands.len()));
+        let room = max.map_or(usize::MAX, |max| max as usize);
+        let room = room.saturating_sub(commands.len());
         let behind_call = self.behind_call;
         for command in commands {
             self.command(command, Ctx { room, ..ctx });
