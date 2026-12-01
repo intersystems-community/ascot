@@ -175,7 +175,7 @@ impl<'a> WorkspaceEnv<'a> {
         f(index.as_ref().expect("built above"))
     }
 
-    // The workspace keeps the result until a class document changes: read the classes' own
+    // The workspace keeps the result until a class document changes: read the indexed classes'
     // parses here and nothing else.
     fn build_index(&self) -> Index {
         let mut index = Index::default();
