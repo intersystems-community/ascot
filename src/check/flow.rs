@@ -471,7 +471,13 @@ impl<'a> Flow<'a> {
                     ..Traps::default()
                 },
             ),
-            None => (Bindings { bindings }, Traps::default()),
+            None => (
+                Bindings {
+                    bindings,
+                    unseen: false,
+                },
+                Traps::default(),
+            ),
         };
         let mut flow = Self {
             shared: Rc::new(Shared {
@@ -914,7 +920,9 @@ impl<'a> Flow<'a> {
 
     fn lookup(&mut self, name: String) -> Result<&mut Binding, QuasiTypeError> {
         let undeclared = self.undeclared();
-        Ok(self.bindings()?.bindings.entry(name).or_insert(undeclared))
+        let bindings = self.bindings()?;
+        let unbound = bindings.unbound(&undeclared);
+        Ok(bindings.bindings.entry(name).or_insert(unbound))
     }
 
     // The binding of a name this flow has not seen: private in a procedure block, public outside
@@ -1011,6 +1019,14 @@ impl<'a> Flow<'a> {
             self.invalidate(Local::bare(name), Ty::Any.into())?;
         }
         self.new_all = false;
+        Ok(())
+    }
+
+    // What a loop that is not checked leaves behind: any name may hold any value.
+    pub(crate) fn forget_all(&mut self) -> Result<(), QuasiTypeError> {
+        self.invalidate_all()?;
+        self.bindings()?.unseen = true;
+        self.mark_incomplete();
         Ok(())
     }
 
@@ -1442,9 +1458,18 @@ impl Binding {
 #[derive(Clone, Default, PartialEq)]
 pub struct Bindings {
     bindings: HashMap<String, Binding>,
+    // Past a loop that was not checked, which may have set a name that is not bound here.
+    unseen: bool,
 }
 
 impl Bindings {
+    fn unbound(&self, undeclared: &Binding) -> Binding {
+        match self.unseen {
+            true => Binding::undeclared(undeclared.private, true, undeclared.new == Some(true)),
+            false => undeclared.clone(),
+        }
+    }
+
     fn names_where(&self, keep: impl Fn(&String, &Binding) -> bool) -> Vec<String> {
         self.bindings
             .iter()
@@ -1471,17 +1496,14 @@ impl Bindings {
             .cloned()
             .collect();
         for name in all_names {
-            let this_binding = self
-                .bindings
-                .remove(&name)
-                .unwrap_or_else(|| undeclared.clone());
-            let that_binding = that
-                .bindings
-                .remove(&name)
-                .unwrap_or_else(|| undeclared.clone());
+            let this_binding =
+                (self.bindings.remove(&name)).unwrap_or_else(|| self.unbound(undeclared));
+            let that_binding =
+                (that.bindings.remove(&name)).unwrap_or_else(|| that.unbound(undeclared));
             let merged = this_binding.merge(that_binding, env, &name)?;
             self.bindings.insert(name, merged);
         }
+        self.unseen |= that.unseen;
         Ok(())
     }
 

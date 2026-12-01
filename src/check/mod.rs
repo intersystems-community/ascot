@@ -646,13 +646,17 @@ fn check_block_body<'a>(
         .flat_map(|subs| subs.items.iter())
         .filter_map(|elem| Some((elem, details::routine_element_kind(env, elem)?)))
         .collect();
-    // A label inside braces is reported and not followed, and what comes after its block is
-    // reached through it: the report of the last one ends the check there.
-    let mut inside = subroutines.iter().filter(|_| !is_body).map(|(_, details)| {
-        let label = details.name.it.clone();
-        TypeErrorKind::LabelInBlock { label }.at(details.name.range)
-    });
-    inside.clone().for_each(|err| env.soft_diagnostic(err));
+    if !is_body {
+        for (_, details) in &subroutines {
+            let name = &details.name;
+            env.soft_diagnostic(
+                TypeErrorKind::LabelInBlock {
+                    label: name.it.clone(),
+                }
+                .at(name.range),
+            );
+        }
+    }
     let is_procedure = is_body && flow.is_procedure_block();
     let mut labels = env::scoped_labels(
         env.uri(),
@@ -725,7 +729,7 @@ fn check_block_body<'a>(
             env.add_soft_diagnostic(err.into());
         }
     }
-    inside.next_back().map_or(Ok(()), Err)
+    Ok(())
 }
 
 fn check_element_body<'a>(
@@ -807,9 +811,16 @@ fn walk_command<'b>(
     visit: &mut dyn FnMut(Either<&'b Ranged<Command>, &'b ProcedureBody>),
 ) {
     visit(Left(command));
+    walk_nested(command, visit);
+}
+
+fn walk_nested<'b>(
+    command: &'b Command,
+    visit: &mut dyn FnMut(Either<&'b Ranged<Command>, &'b ProcedureBody>),
+) {
     let mut blocks: Vec<&'b cos::Block> = vec![];
     let mut bodies: Vec<&'b ProcedureBody> = vec![];
-    match &**command {
+    match command {
         Command::If(cos::IfCommand {
             branches: Some(branches),
             ..
@@ -1344,6 +1355,16 @@ impl CheckCommandInner for cos::Command {
         env: &CodeEnv<'a>,
         flow: &mut Flow<'a>,
     ) -> Result<(), QuasiTypeError> {
+        if let Command::For(_) | Command::While(_) | Command::DoWhile(_) = self {
+            let mut label = false;
+            walk_nested(self, &mut |it| {
+                label |= it.is_right_and(|body| body.subroutines.is_some())
+            });
+            if label {
+                flow.add_soft_diagnostic(TypeErrorKind::LabelInLoop.into());
+                return flow.forget_all();
+            }
+        }
         match self {
             cos::Command::Do(cos::DoCommand { pc, args, .. }) => {
                 // The current IRIS reference no longer describes an argumentless `Do` and its
