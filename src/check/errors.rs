@@ -1217,7 +1217,8 @@ type_error_kinds! {
     /// instead. Fix the name, or mark the member `SqlProc`. Without a schema, IRIS finds a
     /// table-valued function only where it searches one schema. An instance method or an abstract
     /// method provides no stored procedure, nor does the `Extent` query a persistent class inherits
-    /// where the class projects no table, as with `NoExtent`.
+    /// where the class projects no table, as with `NoExtent`. A name that a class may inherit from
+    /// a superclass that is neither in the workspace nor on the IRIS instance is not reported.
     ///
     /// ```objectscript env=none
     /// Class Demo.SqlProcedureNotFound
