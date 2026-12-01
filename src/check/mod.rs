@@ -1953,7 +1953,18 @@ impl CheckCommandInner for cos::Command {
                     Ok(())
                 })
             }
-            cos::Command::CallMacro(x) => check_macro_call(x, env, flow),
+            cos::Command::CallMacro(x) => {
+                // Its body is not read, and may set a variable it is given.
+                for arg in x.args.iter().flat_map(|args| args.items.iter()) {
+                    let name = arg.print().trim().to_string();
+                    if name.chars().all(|c| c.is_alphanumeric() || c == '%')
+                        && name.starts_with(|c: char| !c.is_numeric())
+                    {
+                        flow.invalidate_output(Local::bare(name), Ty::Any.into())?;
+                    }
+                }
+                check_macro_call(x, env, flow)
+            }
             cos::Command::ESQL(_, statement, _) => check_embedded_sql(env, flow, statement),
             cos::Command::HTML(_, html, _) => check_embedded_expressions(flow, &html.print()),
             cos::Command::JS(cos::JSCommand { content, .. }) => {
