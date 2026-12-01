@@ -1213,7 +1213,11 @@ impl<'a> Flow<'a> {
             return Ok(());
         }
         for name in self.bindings()?.names_where(|_, b| !b.private) {
-            self.invalidate_used(Local::bare(name.clone()), Ty::Any.into(), RefUse::Set)?;
+            // A callee may read what a `ByRef` formal brought in; an `Output` one brings nothing.
+            let by_ref = |p: &RefParam| p.name == name && p.mode == RefMode::ByRef;
+            let by_ref = self.shared.ref_params.borrow().iter().any(by_ref);
+            let used = if by_ref { RefUse::Ref } else { RefUse::Set };
+            self.invalidate_used(Local::bare(name.clone()), Ty::Any.into(), used)?;
             self.lookup(name)?.incoming = false;
         }
         self.new_all = false;
