@@ -1,21 +1,12 @@
-//! What ascot guarantees about the server behind an `Atelier`, where what it holds of it is
-//! validated: bindings/js/README.md states each property in full, for a host. Here each has
-//! the module of its name, tested against a fake server whose classes and documents a test
-//! changes and which lists the requests made of it; tests/iris.rs shows them on a live one.
+//! The properties ascot guarantees about the server behind an `Atelier`, a module each, against
+//! a fake server. bindings/js/README.md states them in full; tests/iris.rs shows them live.
 //!
-//! 1. `current_answers`: a call that reads a check answers from what the server holds during
-//!    that call: a copy ascot held from an earlier call is asked about first.
-//! 2. `whole_classes`: a class is read between two readings of its state, and taken only if
-//!    they agree and no compile is writing the class's own members.
-//! 3. `followed_changes`: a document that used what has changed on the server is checked
-//!    again at its next call, unedited; so is one whose lookup failed, once the server answers.
-//! 4. `not_gone_while_compiling`: a class held is gone only if its definition is too, a
-//!    document only if a second request has none either.
-//! 5. `bounded_asking`: with nothing changed a call asks one query for all the classes, one
-//!    conditional request for each document and each SQL name again; no name twice, and none
-//!    that a source ahead of the server answers.
-//! 6. `failure`: a request that fails changes nothing held, and a second ends the call's
-//!    validation; what could not be looked up is taken on trust, and asked about again.
+//! 1. `current_answers`: a call that reads a check answers from what the server holds during it.
+//! 2. `whole_classes`: a class is taken from one compile, never from two.
+//! 3. `followed_changes`: a document's next call checks it again if what it used has changed.
+//! 4. `not_gone_while_compiling`: what is held is not gone while IRIS compiles or saves it.
+//! 5. `bounded_asking`: with nothing changed a call asks one query for the classes, no name twice.
+//! 6. `failure`: a request that fails changes nothing held; a second ends the call's validation.
 //! 7. `native_builds`: an answer is held for an hour, and nothing is validated.
 
 use std::sync::Arc;
@@ -25,33 +16,24 @@ use crate::bindings::GuestWorkspace;
 use crate::tests::assert_clean;
 use crate::{DocDetails, Workspace, bindings, style};
 
-// A server whose classes and documents a test changes; it lists the requests made of it.
 #[derive(Default)]
 struct FakeServer {
-    // By name: `TimeChanged` and the class methods.
     classes: Mutex<HashMap<String, (String, Vec<&'static str>)>>,
-    // By name: the definition's `TimeChanged`, and whether the class's last compile failed.
     definitions: Mutex<HashMap<String, (String, bool)>>,
-    // By document name: `ts` and the text.
     docs: Mutex<HashMap<String, (String, String)>>,
-    // By `SCHEMA.NAME`: the class projected as the table, or declaring the procedure.
+    // By `SCHEMA.NAME`: the class of the table or procedure.
     tables: Mutex<HashMap<String, String>>,
-    // How many more readings of a class's members a compile of the class follows, and a save.
     compiles: AtomicU64,
     saves: AtomicU64,
-    // By name: how many of the class's methods the compile under way has written so far.
     written: Mutex<HashMap<String, usize>>,
-    // By name: how many more answers are right, and how many after them say there is no such
-    // document, or no row of such a class.
     gone: Mutex<HashMap<String, (u64, u64)>>,
     requests: Mutex<Vec<String>>,
     down: AtomicBool,
-    // The requests that fail as all do when it is down: those that start with one of these.
+    // A request that starts with one of these fails.
     failing: Mutex<Vec<String>>,
 }
 
 impl FakeServer {
-    // The lookups through this server, validated at each request.
     fn context(self: &std::sync::Arc<Self>) -> AtelierContext {
         AtelierContext::validating(self.clone())
     }
@@ -77,12 +59,13 @@ impl FakeServer {
         self.tables.lock().unwrap().remove(name);
     }
 
-    // The next `answers` about `name` say there is none, as IRIS does while it compiles or saves.
+    // The next `answers` about `name` say there is none, as IRIS does of a class and its SQL
+    // names for a time while it compiles the class, and of a document during part of a save.
     fn gone(&self, name: &str, answers: u64) {
         self.gone_after(0, name, answers);
     }
 
-    // The same once `right` more answers about it are given.
+    // The same after `right` more answers about it.
     fn gone_after(&self, right: u64, name: &str, answers: u64) {
         let mut gone = self.gone.lock().unwrap();
         gone.insert(name.to_string(), (right, answers));
@@ -97,8 +80,8 @@ impl FakeServer {
         *self.failing.lock().unwrap() = failing.collect();
     }
 
-    // `name`'s definition was saved at `version`, and its last compile `failed` or not. A
-    // compile gives the class that `TimeChanged` until it has written the class's own members.
+    // On IRIS a class has its definition's `TimeChanged`, here `version`, while a compile writes
+    // its own members, and after a compile that `failed`.
     fn saved(&self, name: &str, version: &str, failed: bool) {
         let mut definitions = self.definitions.lock().unwrap();
         definitions.insert(name.to_string(), (version.to_string(), failed));
@@ -109,19 +92,18 @@ impl FakeServer {
         self.compiles.store(readings, Ordering::Relaxed);
     }
 
-    // A save of the class follows each of the next `readings` of a class's members.
+    // Likewise a save.
     fn save_during(&self, readings: u64) {
         self.saves.store(readings, Ordering::Relaxed);
     }
 
-    // A compile has written `methods` of the class's methods, and writes one more after each
-    // reading of its members, all under one `TimeChanged`.
+    // On IRIS a compile sets `TimeChanged` before it writes the members: `methods` of them are
+    // written so far, and one more after each reading.
     fn writing(&self, name: &str, methods: usize) {
         let mut written = self.written.lock().unwrap();
         written.insert(name.to_string(), methods);
     }
 
-    // The requests made since this was last asked.
     fn requests(&self) -> Vec<String> {
         std::mem::take(&mut self.requests.lock().unwrap())
     }
@@ -174,7 +156,7 @@ impl Atelier for std::sync::Arc<FakeServer> {
                 let (version, _) = classes.get(*name).filter(|_| !self.is_gone(name))?;
                 Some(json!({"Name": name, "TimeChanged": version}))
             };
-            // A class has one row, however often the list names it.
+            // As on IRIS, one row for a name the list repeats.
             let names: BTreeSet<&str> = params.iter().copied().collect();
             let rows = names.iter().filter_map(version).collect();
             (format!("versions {}", params.join(",")), rows)
@@ -252,7 +234,6 @@ impl Atelier for std::sync::Arc<FakeServer> {
     }
 }
 
-// A server and the lookups through it, for what the context itself asks and answers.
 fn lookups() -> (Arc<FakeServer>, AtelierContext) {
     let server = Arc::new(FakeServer::default());
     let iris = server.context();
@@ -266,7 +247,7 @@ fn methods(iris: &dyn IrisContext, cls: &str) -> Vec<String> {
     })
 }
 
-// What reading a class asks: its rows, between two readings of its state.
+// The six requests that read a class.
 fn reading(cls: &str) -> Vec<String> {
     let requests = ["state", "class", "members", "rows", "rows", "state"];
     (requests.iter())
@@ -278,7 +259,6 @@ fn include(name: &str, define: &str) -> String {
     format!("ROUTINE {name} [Type=INC]\n#define {define}\n")
 }
 
-// A workspace over a server whose documents a test changes while nobody edits the workspace's.
 fn served(docs: &[(&str, &str)]) -> (Arc<FakeServer>, Workspace) {
     let server = Arc::new(FakeServer::default());
     let workspace = Workspace::native(Some(Box::new(server.context())), None);
@@ -302,7 +282,7 @@ fn has_check(workspace: &Workspace, uri: &str) -> bool {
     )
 }
 
-// A routine calling `Foo` of each of the server's classes `Lib.C1` to `Lib.C30`.
+// The routine `name` calling `Foo` of `Lib.C1` to `Lib.C30`, which the server is given.
 fn thirty_classes(server: &FakeServer, name: &str, includes: &str) -> String {
     let calls: String = (1..=30)
         .map(|i| {
@@ -313,13 +293,13 @@ fn thirty_classes(server: &FakeServer, name: &str, includes: &str) -> String {
     format!("ROUTINE {name}\n{includes}{calls}\tQuit\n")
 }
 
-// The server's include file `Macros`, defining `WITH`: another text at each version.
+// The server's `Macros.inc` defining `WITH`; `#define {version}` makes each version another text.
 fn with(server: &FakeServer, version: &str, with: u8) {
     let text = format!("ROUTINE Macros [Type=INC]\n#define WITH {with}\n#define {version}\n");
     server.doc("Macros.inc", version, &text);
 }
 
-// A routine whose label `Foo` is there if the server's `WITH` is 1.
+// Its label `Foo` is there if the server's `WITH` is 1.
 const UTIL: &str = "ROUTINE Util\n#include Macros\n#if $$$WITH\nFoo()\n\tQuit\n#endif\n";
 
 const NO_LABEL: [&str; 1] = ["Cannot find label 'Foo' in routine 'Util'"];
@@ -327,7 +307,6 @@ const NO_LABEL: [&str; 1] = ["Cannot find label 'Foo' in routine 'Util'"];
 mod current_answers {
     use super::*;
 
-    // Each is called after the server changed, and asks with the version the call before it met.
     #[test]
     fn every_call_that_reads_a_check_or_an_expansion_is_a_request() {
         let server = Arc::new(FakeServer::default());
@@ -366,7 +345,6 @@ mod current_answers {
         }
     }
 
-    // The background checking is a request as well: what it checks, it validates.
     #[test]
     fn process_docs_asks_about_what_its_document_took_from_the_server() {
         let text = "ROUTINE Use\n\tDo ##class(Lib.A).Foo()\n\tQuit\n";
@@ -375,19 +353,17 @@ mod current_answers {
         assert_clean(&workspace, "Use.mac");
         server.requests();
         server.class("Lib.A", "v2", &["Bar"]);
-        // The check goes, and the class stays held as it was.
+        // Leaves `Use.mac` without a check, for `process_docs` to make.
         workspace.set_inlay_hints(Default::default());
         assert_eq!(workspace.process_docs(1).processed, 1);
         let asked = server.requests();
         assert_eq!(asked.len(), 1 + 6, "{asked:?}");
         assert_eq!(asked[0], "versions Lib.A");
-        // The check it made met the class as it is now: the next call reads nothing again.
         let no_method = ["Cannot find member 'Foo' in Class 'Lib.A'; did you mean: Bar?"];
         assert_eq!(messages(&workspace, "Use.mac"), no_method);
         assert_eq!(server.requests(), ["versions Lib.A"]);
     }
 
-    // The server has changed since the check, which each of them leaves as it is.
     #[test]
     fn a_call_that_reads_no_check_asks_the_server_nothing() {
         let text = "ROUTINE Use\n#include Macros\n\tDo ##class(Lib.A).Foo()\n\tQuit\n";
@@ -413,7 +389,6 @@ mod current_answers {
         assert!(server.requests().is_empty());
     }
 
-    // The workspace keeps a server include parsed, so no lookup validates it for its next user.
     #[test]
     fn a_first_check_validates_the_server_include_the_workspace_already_holds() {
         let uses = |name: &str, used: &str| {
@@ -431,7 +406,6 @@ mod current_answers {
         assert_clean(&workspace, "Two.mac");
     }
 
-    // No call answers from a copy held that it has not validated, of whatever kind.
     #[test]
     fn a_first_check_validates_the_routine_and_the_table_it_met_as_they_were_held() {
         let class = |name: &str| {
@@ -452,8 +426,6 @@ mod current_answers {
         assert!(messages[1].contains("Lib.Thing"), "{messages:?}");
     }
 
-    // The scenario: `A` drops its `#include` once the include changed, `X1` meets the next
-    // text, and `X2`, the same class, the one after, with `Util` expanded for `X1` still.
     #[test]
     fn a_check_keeps_no_expansion_made_of_an_include_since_changed() {
         let (server, workspace) = served(&[
@@ -479,8 +451,6 @@ mod current_answers {
         assert_eq!(messages(&workspace, "X1.cls"), NO_LABEL);
     }
 
-    // Each include file is held for a routine of its own; then the first includes the second,
-    // and that one the third, where `WITH` is no longer 1.
     #[test]
     fn an_outline_validates_the_include_files_its_include_files_come_to_include() {
         let (server, workspace) = served(&[("Util.mac", UTIL)]);
@@ -491,6 +461,7 @@ mod current_answers {
         inc("Macros", "t1", "#define WITH 1");
         inc("Two", "t1", "#define WITH 1");
         inc("Three", "t1", "#define WITH 1");
+        // So that `Two` and `Three` are held, at `t1`, when `Macros` comes to include them.
         for name in ["Two", "Three"] {
             let text = format!("ROUTINE Has{name}\n#include {name}\n\tQuit\n");
             workspace.open(format!("Has{name}.mac"), text);
@@ -519,7 +490,6 @@ mod whole_classes {
         server.compile_during(2);
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
         assert_eq!(server.requests().len(), 3 * 6);
-        // The third reading in vain is the failure of a class not held, asked about again.
         server.class("Lib.B", "v1", &["Foo"]);
         server.compile_during(3);
         let kept_changing = "it kept changing while it was read";
@@ -528,7 +498,6 @@ mod whole_classes {
         iris.begin_request();
         assert_eq!(iris.changed(&names), names[1..]);
         assert_eq!(methods(&iris, "Lib.B"), ["Foo"]);
-        // One held keeps its copy and its version to the next request, and stops nothing else.
         server.class("Lib.A", "v2", &["Bar"]);
         server.class("Lib.B", "v2", &["Bar"]);
         server.compile_during(3);
@@ -543,7 +512,6 @@ mod whole_classes {
         assert_eq!(methods(&iris, "Lib.A"), ["Bar"]);
     }
 
-    // The compile sets `TimeChanged` once, then writes the methods one after another.
     #[test]
     fn a_class_whose_members_are_being_written_is_read_again() {
         let (server, iris) = lookups();
@@ -552,7 +520,6 @@ mod whole_classes {
         assert_eq!(methods(&iris, "Lib.A"), ["Foo", "Bar"]);
         let twice = [reading("Lib.A"), reading("Lib.A")].concat();
         assert_eq!(server.requests(), twice);
-        // Three readings in vain are the failure a class that keeps being compiled is.
         server.class("Lib.B", "v1", &["Foo", "Bar", "Baz", "Qux"]);
         server.writing("Lib.B", 1);
         let kept_changing = "it kept changing while it was read";
@@ -560,7 +527,6 @@ mod whole_classes {
         assert_eq!(server.requests().len(), 3 * 6);
     }
 
-    // The compile writes the class's own members under the definition's `TimeChanged`.
     #[test]
     fn a_class_whose_own_members_a_compile_is_writing_is_not_taken() {
         let (server, iris) = lookups();
@@ -574,7 +540,6 @@ mod whole_classes {
         iris.begin_request();
         assert_eq!(iris.changed(&name), name);
         assert_eq!(methods(&iris, "Lib.A"), ["Foo", "Bar"]);
-        // One held keeps its copy while the next compile writes it.
         server.class("Lib.A", "saved", &["Foo"]);
         server.requests();
         iris.begin_request();
@@ -583,7 +548,6 @@ mod whole_classes {
         assert_eq!(server.requests()[1..], ["state Lib.A"; 3]);
     }
 
-    // It has its definition's `TimeChanged` too, and the compile's error.
     #[test]
     fn a_class_whose_compile_failed_is_taken_as_the_compile_left_it() {
         let (server, iris) = lookups();
@@ -593,7 +557,6 @@ mod whole_classes {
         assert_eq!(server.requests(), reading("Lib.A"));
     }
 
-    // The save changes the definition's `TimeChanged`, and what some columns answer.
     #[test]
     fn a_class_saved_while_it_is_read_is_read_again() {
         let (server, iris) = lookups();
@@ -620,8 +583,6 @@ mod followed_changes {
         server.class("Lib.A", "v1", &["Foo"]);
         assert_clean(&workspace, "Use.cls");
         assert_clean(&workspace, "Other.cls");
-        // The next call finds the change in the document nobody edited; one that never used
-        // the class keeps its check.
         server.class("Lib.A", "v2", &["Bar"]);
         let no_method = ["Cannot find member 'Foo' in Class 'Lib.A'; did you mean: Bar?"];
         assert_eq!(messages(&workspace, "Use.cls"), no_method);
@@ -631,7 +592,6 @@ mod followed_changes {
         assert_eq!(messages(&workspace, "Use.cls"), no_class);
         server.class("Lib.A", "v3", &["Foo"]);
         assert_clean(&workspace, "Use.cls");
-        // A compile that changes nothing leaves the check standing.
         server.class("Lib.A", "v4", &["Foo"]);
         workspace.begin_request();
         workspace.borrow().refresh(["Use.cls"], false);
@@ -697,7 +657,6 @@ mod followed_changes {
         }
     }
 
-    // What every class includes is expanded once for all of them.
     #[test]
     fn an_implicit_include_changed_on_the_server_reaches_the_classes() {
         let text = "Class Demo.Use {\nClassMethod M() {\n write $$$GREETING\n}\n}\n";
@@ -712,7 +671,6 @@ mod followed_changes {
         assert_clean(&workspace, "Use.cls");
     }
 
-    // The labels of a workspace routine are its expansion's, which a server include goes into.
     #[test]
     fn an_include_changed_on_the_server_reaches_who_calls_its_includers_labels() {
         let (server, workspace) = served(&[
@@ -729,13 +687,11 @@ mod followed_changes {
         assert_eq!(labels(), ["Foo"]);
         with(&server, "t2", 0);
         assert_eq!(messages(&workspace, "Main.mac"), NO_LABEL);
-        // The outline is the expansion's too, reached without a check.
         with(&server, "t3", 1);
         assert_eq!(labels(), ["Foo"]);
         assert_clean(&workspace, "Main.mac");
     }
 
-    // Without what the include defines the routine does not parse, and has no expansion.
     #[test]
     fn a_routine_whose_expansion_failed_is_expanded_again_once_its_include_changes() {
         let main = [(
@@ -746,7 +702,6 @@ mod followed_changes {
             let text = format!("ROUTINE Macros [Type=INC]\n#define SAY {say}\n");
             server.doc("Macros.inc", version, &text);
         };
-        // The include is not there, then is; breaks the routine, then is mended.
         let (server, workspace) = served(&main);
         let missing = messages(&workspace, "Main.mac");
         assert!(missing[0].starts_with("Cannot find include"), "{missing:?}");
@@ -758,7 +713,6 @@ mod followed_changes {
         inc(&server, "t3", "Write");
         assert!(workspace.document_symbol("Main.mac".to_string()).is_some());
         assert_clean(&workspace, "Main.mac");
-        // The server fails at the first call, then answers.
         let (server, workspace) = served(&main);
         inc(&server, "t1", "Write");
         server.down(true);
@@ -766,14 +720,12 @@ mod followed_changes {
         assert!(on_trust[0].contains("taken on trust"), "{on_trust:?}");
         server.down(false);
         assert_clean(&workspace, "Main.mac");
-        // A first expansion meets the text held for another routine, mended since.
         let (server, workspace) = served(&[("One.mac", "ROUTINE One\n#include Macros\n\tQuit\n")]);
         inc(&server, "t1", ")))(");
         assert_clean(&workspace, "One.mac");
         inc(&server, "t2", "Write");
         workspace.open("Main.mac".to_string(), main[0].1.to_string());
         assert_clean(&workspace, "Main.mac");
-        // The workspace's own include, broken and mended.
         let workspace = Workspace::native(None, None);
         workspace.open("Main.mac".to_string(), main[0].1.to_string());
         for (say, clean) in [(")))(", false), ("Write", true)] {
@@ -812,12 +764,11 @@ mod followed_changes {
         iris.begin_request();
         assert!(iris.changed(&name).is_empty());
         assert_eq!(server.requests(), ["doc Util.int", "doc Util.mac @t1"]);
-        // Another body under the same labels is no change to who calls them.
         server.doc("Util.mac", "t2", "ROUTINE Util\nFoo(a)\n Quit 1\n");
         iris.begin_request();
         assert!(iris.changed(&name).is_empty());
         assert_eq!(server.requests(), ["doc Util.int", "doc Util.mac @t1"]);
-        // The labels are read from a text once: a mark on those held stays while the text does.
+        // Marks the labels held: they are not read again while the text stays.
         iris.rtn_cache.lock().unwrap().get_mut("Util").unwrap().1 = Some(RoutineInfo::default());
         iris.begin_request();
         assert!(iris.changed(&name).is_empty());
@@ -826,7 +777,6 @@ mod followed_changes {
         iris.begin_request();
         assert_eq!(iris.changed(&name), name);
         assert_eq!(labels().unwrap(), ["Bar"]);
-        // Without source, its OBJ says whether it exists: asked again, having no version.
         server.remove("Util.mac");
         server.doc("Util.obj", "", "");
         server.requests();
@@ -870,14 +820,12 @@ mod not_gone_while_compiling {
         assert!(methods(&iris, "Lib.A").is_empty());
         assert_eq!(server.requests(), ["state Lib.A"]);
         server.class("Lib.A", "v1", &["Foo"]);
-        // A name never asked about costs nothing.
         let both = [name[0].clone(), (DocKind::Cls, "Lib.B".to_string())];
         iris.begin_request();
         assert_eq!(iris.changed(&both), name);
         let appeared = [vec!["versions Lib.A".to_string()], reading("Lib.A")].concat();
         assert_eq!(server.requests(), appeared);
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
-        // One without a row keeps its copy while it has a definition: it is compiling.
         let asked = ["versions Lib.A", "defined Lib.A"];
         server.gone("Lib.A", 2);
         for _ in 0..2 {
@@ -886,7 +834,6 @@ mod not_gone_while_compiling {
             assert_eq!(server.requests(), asked);
             assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
         }
-        // The same when the row goes while the class, compiled since, is read again.
         server.class("Lib.A", "v2", &["Bar"]);
         server.gone_after(1, "Lib.A", 1);
         iris.begin_request();
@@ -897,7 +844,6 @@ mod not_gone_while_compiling {
         iris.begin_request();
         assert_eq!(iris.changed(&name), name);
         assert_eq!(methods(&iris, "Lib.A"), ["Bar"]);
-        // Without a definition either, it is gone.
         server.remove("Lib.A");
         server.requests();
         iris.begin_request();
@@ -909,7 +855,6 @@ mod not_gone_while_compiling {
         assert_eq!(server.requests(), asked[..1]);
     }
 
-    // A compile removes the class's row, and with it the table's, until it ends.
     #[test]
     fn a_class_that_compiles_on_the_server_is_not_gone_and_its_table_neither() {
         let text = "Class Demo.Use {\nClassMethod M() {\n do ##class(Lib.A).Foo()\n &sql(DELETE FROM Lib.Thing)\n}\n}\n";
@@ -918,8 +863,8 @@ mod not_gone_while_compiling {
         server.table("LIB.THING", "Lib.A");
         assert_clean(&workspace, "Use.cls");
         server.requests();
-        // The class and the table are each asked about, then for the class's definition.
         let about = ["versions Lib.A", "defined Lib.A"];
+        // `about` twice: once for the class, once for its table.
         let mut compiling = [&about[..], &about, &["table Lib.Thing", "rows Lib"]].concat();
         compiling.extend(["doc %systemInclude.inc"]);
         compiling.sort();
@@ -935,7 +880,6 @@ mod not_gone_while_compiling {
         assert_eq!(messages(&workspace, "Use.cls").len(), 1);
     }
 
-    // A save removes the document for an instant.
     #[test]
     fn a_document_is_gone_only_if_a_second_request_finds_none_either() {
         let (server, iris) = lookups();
@@ -948,7 +892,6 @@ mod not_gone_while_compiling {
         iris.begin_request();
         assert!(iris.changed(&name).is_empty());
         assert_eq!(server.requests(), twice);
-        // Gone, it is asked for without a version from then on.
         server.remove("Macros.inc");
         iris.begin_request();
         assert_eq!(iris.changed(&name), name);
@@ -970,10 +913,8 @@ mod bounded_asking {
         server.class("Lib.A", "v1", &["Foo"]);
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
         assert_eq!(server.requests(), reading("Lib.A"));
-        // The request that read it asks no more about it.
         server.class("Lib.A", "v2", &["Bar"]);
         assert!(iris.changed(&name).is_empty());
-        // A lookup takes what is held as it is, in a later request too; `changed` validates it.
         iris.begin_request();
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
         assert!(server.requests().is_empty());
@@ -981,14 +922,11 @@ mod bounded_asking {
         let read_again = [vec!["versions Lib.A".to_string()], reading("Lib.A")].concat();
         assert_eq!(server.requests(), read_again);
         assert_eq!(methods(&iris, "Lib.A"), ["Bar"]);
-        // Once in a request, and a change is reported once.
         assert!(iris.changed(&name).is_empty());
         assert!(server.requests().is_empty());
-        // Unchanged, it costs its version alone.
         iris.begin_request();
         assert!(iris.changed(&name).is_empty());
         assert_eq!(server.requests(), ["versions Lib.A"]);
-        // A compile that changes nothing changes the version, which is no change to its users.
         server.class("Lib.A", "v3", &["Bar"]);
         iris.begin_request();
         assert!(iris.changed(&name).is_empty());
@@ -1008,15 +946,14 @@ mod bounded_asking {
         assert_eq!(server.requests().len(), 30 * 6);
         assert!(iris.changed(&names).is_empty());
         assert!(server.requests().is_empty());
-        // The first name again fills the list to a power of two.
         iris.begin_request();
         assert!(iris.changed(&names).is_empty());
         let listed: Vec<&str> = names.iter().map(|(_, name)| name.as_str()).collect();
+        // The first name pads the list to a power of two.
         let query = format!("versions {},Lib.C1,Lib.C1", listed.join(","));
         assert_eq!(server.requests(), [query]);
         assert!(iris.changed(&names).is_empty());
         assert!(server.requests().is_empty());
-        // One that changed is read again; one that is gone is asked for its definition.
         server.class("Lib.C7", "v2", &["Bar"]);
         server.remove("Lib.C8");
         iris.begin_request();
@@ -1057,7 +994,6 @@ mod bounded_asking {
         iris.begin_request();
         assert!(iris.changed(&name).is_empty());
         assert_eq!(server.requests(), ["doc Macros.inc", "doc Macros.inc @t1"]);
-        // A lookup takes the text held as it is; `changed` finds the other, and reports it.
         server.doc("Macros.inc", "t2", &include("Macros", "B 2"));
         assert!(iris.changed(&name).is_empty());
         iris.begin_request();
@@ -1079,8 +1015,6 @@ mod bounded_asking {
         iris.begin_request();
         assert!(iris.changed(&name).is_empty());
         assert_eq!(server.requests(), ["doc Bare.inc"]);
-        // A host that answers a text without a version, then that it is unchanged: to no
-        // version, that is none.
         struct Once(AtomicBool);
         impl Atelier for Once {
             fn query(&self, _: &str, _: &[&str]) -> Result<String, String> {
@@ -1120,8 +1054,6 @@ mod bounded_asking {
         assert_eq!(iris.find_cls_by_sql("lib", "thing"), found);
         assert!(iris.changed(&name).is_empty());
         assert!(server.requests().is_empty());
-        // While its class compiles, without a row and with a definition, the name stands; with
-        // the row back, it is asked again.
         let asked = ["table Lib.Thing", "rows Lib", "versions Lib.A"];
         server.class("Lib.A", "v1", &[]);
         for (answers, then) in [(2, "defined Lib.A"), (1, "table Lib.Thing")] {
@@ -1131,7 +1063,6 @@ mod bounded_asking {
             assert_eq!(server.requests(), [&asked[..], &[then]].concat());
             assert_eq!(iris.find_cls_by_sql("Lib", "Thing"), found);
         }
-        // A class that is compiled and no longer the table is believed.
         server.remove("LIB.THING");
         iris.begin_request();
         assert_eq!(iris.changed(&name), name);
@@ -1139,7 +1070,6 @@ mod bounded_asking {
         assert_eq!(iris.find_cls_by_sql("Lib", "Thing"), Ok(None));
     }
 
-    // Each with nothing changed: a routine by its `.int`, by its `.mac`, by its OBJ alone.
     #[test]
     fn a_routine_costs_one_to_three_requests_and_a_sql_name_one_or_two() {
         let (server, iris) = lookups();
@@ -1169,12 +1099,12 @@ mod bounded_asking {
         assert_eq!(table("None"), ["table Lib.None", "rows Lib"]);
     }
 
-    // Through an `Arc` as through the chain.
     #[test]
     fn a_name_a_declaration_file_ahead_answers_is_never_asked_of_the_server() {
         let (server, iris) = lookups();
         let declarations = br#"{"version":"1.0.0","namespace":"%SYS","classes":{"Lib.A":{"header":"Class Lib.A","members":[{"header":"ClassMethod Declared()"}]}},"includes":{},"routines":{}}"#;
         let declarations = crate::Declarations::from_bytes(declarations).unwrap();
+        // In an `Arc`, whose `changed` must forward: the trait's default asks nothing.
         let chain = crate::Chain(vec![Box::new(declarations), Box::new(Arc::new(iris))]);
         server.class("Lib.A", "v1", &["Foo"]);
         server.class("Lib.B", "v1", &["Foo"]);
@@ -1200,26 +1130,21 @@ mod bounded_asking {
             let text = thirty_classes(&server, name, "");
             workspace.open(format!("{name}.mac"), text);
         }
-        // The first check to meet a class reads it. Another's, a call later, takes the classes
-        // as they are held, and once it is made asks one query about them all.
         assert_clean(&workspace, "Many.mac");
         assert_eq!(server.requests().len(), 30 * 6);
         assert_clean(&workspace, "More.mac");
         assert_eq!(server.requests().len(), 1);
-        // Nothing changed: a call asks one query, and none for a document that took nothing.
         assert_clean(&workspace, "Many.mac");
         let asked = server.requests();
         assert_eq!(asked.len(), 1, "{asked:?}");
         assert!(asked[0].starts_with("versions Lib.C"), "{asked:?}");
         assert_clean(&workspace, "None.mac");
         assert!(server.requests().is_empty());
-        // A class that changed is read again, and who else used it is checked again.
         server.class("Lib.C7", "v2", &["Foo", "Bar"]);
         assert_clean(&workspace, "Many.mac");
         assert_eq!(server.requests().len(), 1 + 6);
         assert!(has_check(&workspace, "Many.mac"));
         assert!(!has_check(&workspace, "More.mac"));
-        // A first check that met the copy held of a class since changed is made again.
         server.class("Lib.C7", "v3", &["Bar"]);
         let no_method = ["Cannot find member 'Foo' in Class 'Lib.C7'; did you mean: Bar?"];
         assert_eq!(messages(&workspace, "Most.mac"), no_method);
@@ -1245,7 +1170,6 @@ mod bounded_asking {
         server.class("Lib.C7", "v2", &["Foo", "Bar"]);
         assert_clean(&workspace, "Both.mac");
         assert_eq!(server.requests().len(), 3 + 6);
-        // A server that fails is asked twice in a call, and the check stands.
         server.down(true);
         assert_clean(&workspace, "Both.mac");
         assert_eq!(server.requests().len(), 2);
@@ -1278,7 +1202,6 @@ mod bounded_asking {
         assert_eq!(asked[0].matches("Lib.C").count(), 32);
     }
 
-    // An outline is made of the expansion, which took include files alone.
     #[test]
     fn an_outline_asks_about_the_include_files_alone() {
         let (server, workspace) = served(&[]);
@@ -1300,7 +1223,6 @@ mod bounded_asking {
         assert_eq!(server.requests(), ["doc Macros.inc @t1"]);
         workspace.document_symbol("R0.mac".to_string()).unwrap();
         assert_eq!(server.requests(), ["doc Macros.inc @t1"]);
-        // The first expansion of a routine meets the workspace's copy of the include.
         with(&server, "t2", 0);
         workspace.open("Util.mac".to_string(), UTIL.to_string());
         let symbol = workspace.document_symbol("Util.mac".to_string()).unwrap();
@@ -1326,7 +1248,6 @@ mod failure {
             assert!(iris.get_inc(name).unwrap().is_some());
         }
         server.requests();
-        // A server that is down is asked twice in a request, not once for each name.
         server.class("Lib.A", "v2", &["Bar"]);
         server.down(true);
         iris.begin_request();
@@ -1336,17 +1257,15 @@ mod failure {
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
         assert!(iris.get_inc("Two").unwrap().is_some());
         assert!(server.requests().is_empty());
-        // The next request asks again.
         server.down(false);
         iris.begin_request();
         assert_eq!(iris.changed(&names), names[..1]);
         assert_eq!(methods(&iris, "Lib.A"), ["Bar"]);
-        // One request that fails is asked no more in its request, and stops nothing else; a
-        // class that keeps changing while it is read is no request that failed.
         server.failing(&["doc One.inc"]);
         server.doc("One.inc", "t2", &include("One", "B 2"));
         server.doc("Two.inc", "t2", &include("Two", "B 2"));
         server.class("Lib.A", "v3", &["Baz"]);
+        // A class that keeps changing does not count as a request that failed.
         server.compile_during(3);
         server.requests();
         iris.begin_request();
@@ -1382,7 +1301,6 @@ mod failure {
             assert_eq!(iris.get_rtn("Util").unwrap_err(), "down");
             assert_eq!(iris.find_cls_by_sql("Lib", "Thing").unwrap_err(), "down");
         };
-        // Each is asked once in its request; two requests that failed end its validation.
         server.down(true);
         iris.begin_request();
         fail();
@@ -1391,13 +1309,11 @@ mod failure {
         assert!(iris.changed(&names).is_empty());
         assert!(iris.changed(&held).is_empty());
         assert!(server.requests().is_empty());
-        // While the server fails, a later request finds no change, in two requests at most.
         iris.begin_request();
         fail();
         assert!(iris.changed(&names).is_empty());
         let asked = ["versions Lib.A,Lib.None", "doc Macros.inc"];
         assert_eq!(server.requests(), asked);
-        // Once it answers, each answer is a change, that there is no such class too.
         server.down(false);
         iris.begin_request();
         assert_eq!(iris.changed(&names), names);
@@ -1408,11 +1324,9 @@ mod failure {
         assert_eq!(iris.find_cls_by_sql("Lib", "Thing"), found);
     }
 
-    // The call after one in which a routine's lookup failed past the document that had changed.
     #[test]
     fn a_routines_change_is_found_though_the_lookup_that_met_it_failed() {
         let main = [("Main.mac", "ROUTINE Main\n\tDo Foo^Util()\n\tQuit\n")];
-        // Its `.int` is gone, and the request for its `.mac` fails.
         let (server, workspace) = served(&main);
         server.doc("Util.int", "t1", "ROUTINE Util [Type=INT]\nFoo()\n\tQuit\n");
         assert_clean(&workspace, "Main.mac");
@@ -1422,7 +1336,6 @@ mod failure {
         assert_clean(&workspace, "Main.mac");
         server.failing(&[]);
         assert_eq!(messages(&workspace, "Main.mac"), NO_LABEL);
-        // Its `.mac` is gone, and the query for its OBJ fails.
         let (server, workspace) = served(&main);
         server.doc("Util.mac", "t1", "ROUTINE Util\nFoo()\n\tQuit\n");
         assert_clean(&workspace, "Main.mac");
@@ -1447,8 +1360,6 @@ mod failure {
             "{on_trust:?}"
         );
         assert_eq!(server.requests().len(), 2);
-        // While it fails, a call asks one request more, not one for each name, and the check
-        // stands.
         assert_eq!(messages(&workspace, "Use.mac"), on_trust);
         assert_eq!(server.requests().len(), 1);
         assert!(has_check(&workspace, "Use.mac"));
@@ -1487,8 +1398,7 @@ mod native_builds {
         assert_eq!(methods(&iris, "Lib.A"), ["Foo"]);
         assert_eq!(label(), "Foo");
         assert!(server.requests().is_empty());
-        // Past its hour a document is read again, as one never read and by a lookup alone,
-        // and with it the labels of a routine, though the document came without a version.
+        // The rest is skipped where the clock cannot go an hour back.
         let Some(past) = Instant::now().checked_sub(CACHE_TTL) else {
             return;
         };

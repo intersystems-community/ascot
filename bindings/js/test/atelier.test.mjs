@@ -1,13 +1,9 @@
-// What ascot guarantees about the server behind a host's Atelier, through the wasm: the tests are
-// grouped by the properties the README lists, under their numbers there. The server is one a test
-// changes, which lists the requests made of it.
+// The properties the README lists about the server behind a host's Atelier, under its numbers,
+// through the wasm. src/atelier/server_tests.rs tests more cases of each.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { Atelier, createWorkspace } from "../dist/index.js";
 
-// A server holding classes (their `TimeChanged`, their definition's as `defined`, and their class
-// methods, `written` of them so far while a compile writes them; without a row while one is
-// `compiling`) and documents (their `ts` and text).
 class FakeAtelier extends Atelier {
   classes = new Map();
   docs = new Map();
@@ -19,7 +15,6 @@ class FakeAtelier extends Atelier {
     if (this.down) throw new Error("IRIS is down");
   }
 
-  // The requests made since this was last asked.
   asked() {
     return this.requests.splice(0);
   }
@@ -74,14 +69,14 @@ class FakeAtelier extends Atelier {
 
 const messages = async (workspace, uri) => (await workspace.diagnostics(uri)).map((d) => d.message);
 
+// A class includes `%systemInclude.inc`, absent here, so each call asks for it.
 const caller = "Class Demo.Use\n{\nClassMethod M()\n{\n Do ##class(Lib.A).Foo()\n}\n}\n";
 
-// What reading a class asks: its rows, between two readings of its state.
+// The six requests that read a class.
 const reading = (cls) =>
   ["state", "class", "members", "rows", "rows", "state"].map((request) => `${request} ${cls}`);
 
 describe("1. current answers", () => {
-  // The second document's first check meets the class as the first one's left it.
   test("a first check asks about the copy it met before it answers", async () => {
     const server = new FakeAtelier();
     server.classes.set("Lib.A", { version: "v1", methods: ["Foo"] });
@@ -95,7 +90,7 @@ describe("1. current answers", () => {
 });
 
 describe("2. whole classes", () => {
-  // The compile has set `TimeChanged` and written one of the two methods; the other follows.
+  // On IRIS a compile sets `TimeChanged` before it writes the members: `written` of them so far.
   test("a class whose members are being written is read again", async () => {
     const server = new FakeAtelier();
     server.classes.set("Lib.A", { version: "v1", methods: ["Bar", "Foo"], written: 1 });
@@ -106,7 +101,7 @@ describe("2. whole classes", () => {
     assert.deepEqual(server.asked(), ["doc %systemInclude.inc", ...twice]);
   });
 
-  // The compile gives the class its definition's `TimeChanged` until its own members are written.
+  // On IRIS a class has its definition's `TimeChanged` while a compile writes its own members.
   test("a class whose own members a compile is writing is not taken", async () => {
     const server = new FakeAtelier();
     server.classes.set("Lib.A", { version: "saved", defined: "saved", methods: [] });
@@ -128,7 +123,6 @@ describe("3. followed changes", () => {
     await workspace.open("Use.cls", caller);
     assert.deepEqual(await messages(workspace, "Use.cls"), []);
     assert.deepEqual(server.asked(), ["doc %systemInclude.inc", ...reading("Lib.A")]);
-    // Unchanged, a call costs the class's version, and the include that may have appeared.
     assert.deepEqual(await messages(workspace, "Use.cls"), []);
     assert.deepEqual(server.asked(), ["versions Lib.A", "doc %systemInclude.inc"]);
     server.classes.set("Lib.A", { version: "v2", methods: ["Bar"] });
@@ -140,7 +134,6 @@ describe("3. followed changes", () => {
       ...reading("Lib.A"),
       "doc %systemInclude.inc",
     ]);
-    // One that is gone is a change, and one that is there again.
     server.classes.delete("Lib.A");
     assert.deepEqual(await messages(workspace, "Use.cls"), [
       "Cannot find class 'Lib.A' in the workspace or on the IRIS instance",
@@ -167,7 +160,7 @@ describe("3. followed changes", () => {
 });
 
 describe("4. not gone while compiling", () => {
-  // A compile removes the row of its class until it ends.
+  // On IRIS a compile takes the class's compiled row away for a time, not its definition.
   test("a class without a row is gone only if its definition is", async () => {
     const server = new FakeAtelier();
     server.classes.set("Lib.A", { version: "v1", methods: ["Foo"] });
@@ -186,7 +179,7 @@ describe("4. not gone while compiling", () => {
     assert.deepEqual(server.asked(), gone);
   });
 
-  // A save removes the document for an instant.
+  // On IRIS a document is absent during part of a save.
   test("a document is gone only if a second request finds none either", async () => {
     const server = new FakeAtelier();
     server.docs.set("Macros.inc", { version: "t1", text: "ROUTINE Macros [Type=INC]\n" });
@@ -216,23 +209,20 @@ describe("5. bounded asking", () => {
     await workspace.open("None.mac", "ROUTINE None\n\tQuit\n");
     assert.deepEqual(await messages(workspace, "Many.mac"), []);
     assert.equal(server.asked().length, 30 * 6);
-    // The list is filled to 32 names with one of them again.
     assert.deepEqual(await messages(workspace, "Many.mac"), []);
     const [versions, ...more] = server.asked();
     const asked = versions.replace("versions ", "").split(",");
+    // The 30 names are padded to 32 with one of them.
     assert.equal(asked.length, 32);
     assert.deepEqual([...new Set(asked)].sort(), classes.toSorted());
     assert.deepEqual(more, []);
-    // Another document's first check takes the classes as they are held, then asks the one query.
     assert.deepEqual(await messages(workspace, "More.mac"), []);
     assert.equal(server.asked().length, 1);
-    // Other calls are requests like it; a document that took nothing from the server asks nothing.
     const start = { line: 0, character: 0 };
     await workspace.inlayHint("Many.mac", { start, end: start });
     assert.equal(server.asked().length, 1);
     assert.deepEqual(await messages(workspace, "None.mac"), []);
     assert.deepEqual(server.asked(), []);
-    // A class that changed is read again on top of the query.
     server.classes.set("Lib.C7", { version: "v2", methods: ["Foo", "Bar"] });
     assert.deepEqual(await messages(workspace, "Many.mac"), []);
     assert.deepEqual(server.asked().slice(1), reading("Lib.C7"));
@@ -255,7 +245,6 @@ describe("5. bounded asking", () => {
     assert.deepEqual(server.asked(), ["doc Macros.inc"]);
     assert.deepEqual(await messages(workspace, "Main.mac"), []);
     assert.deepEqual(server.asked(), ["doc Macros.inc @t1"]);
-    // Another version is another text, and the routine is expanded again.
     include("t2", "OTHER 1");
     assert.deepEqual(await messages(workspace, "Main.mac"), [
       "The macro 'GREETING' is undefined; did you mean: OTHER?",
@@ -288,10 +277,8 @@ describe("6. failure", () => {
     server.classes.set("Lib.A", { version: "v2", methods: ["Bar"] });
     server.down = true;
     server.asked();
-    // The check stands.
     assert.deepEqual(await messages(workspace, "Use.cls"), []);
     assert.deepEqual(server.asked(), ["versions Lib.A", "doc %systemInclude.inc"]);
-    // A check made meanwhile takes what it cannot look up on trust, until the server answers.
     await workspace.open("New.cls", caller.replace("Use", "New").replace("Lib.A", "Lib.B"));
     assert.deepEqual(await messages(workspace, "New.cls"), [
       "Cannot look up class 'Lib.B' on the IRIS instance (IRIS is down), so it is taken on trust",
@@ -305,7 +292,6 @@ describe("6. failure", () => {
     ]);
   });
 
-  // A string, as a JavaScript host may answer by mistake: it would trap the wasm instance.
   test("an answer of getDoc that is no Doc is a failed lookup, and the workspace goes on", async () => {
     const text = "ROUTINE Macros [Type=INC]\n";
     class Loose extends Atelier {

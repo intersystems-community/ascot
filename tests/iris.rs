@@ -2,10 +2,9 @@
 //! (`http://user:password@host:port`); each test passes without doing anything when it's unset.
 //! CONTRIBUTING.md shows how to run one in Docker.
 //!
-//! After what the lookups answer come two groups. `guarantees` shows, where a real server can
-//! in a few seconds, the properties src/atelier/server_tests.rs lists and tests against a fake
-//! one. `relies_on` holds the facts about IRIS those properties rest on, each measured on
-//! 2026.2, so that a release that behaves otherwise fails here and not in a user's editor.
+//! `guarantees` shows the properties of src/atelier/server_tests.rs that a live server can show
+//! in seconds. `relies_on` pins the facts about IRIS they rest on, as measured on 2026.2, so
+//! that a release that behaves otherwise fails here.
 
 #![cfg(feature = "network")]
 
@@ -102,12 +101,8 @@ fn missing_routine_is_none() {
     assert!(chain.get_rtn("NoSuchRoutine").unwrap().is_none());
 }
 
-// What a test saves on the instance for itself, in the `USER` namespace and over the REST API
-// the lookups use: each document under a name of the test's own, deleted when the test ends,
-// also when it fails. One such test runs at a time.
 struct Probe {
     url: String,
-    // `scheme://host:port/api/atelier`, and the `Authorization` header.
     api: String,
     auth: String,
     agent: ureq::Agent,
@@ -117,7 +112,7 @@ struct Probe {
 
 static ONE: Mutex<()> = Mutex::new(());
 
-// What was asked through a connection, each request with its answer.
+// Each request with its answer.
 type Log = Arc<Mutex<Vec<(String, String)>>>;
 
 struct Recording(RawAtelier, Log);
@@ -175,14 +170,12 @@ impl Probe {
         format!("{}/v1/USER/doc/{name}", self.api)
     }
 
-    // The status of an answer and its JSON, null without one.
     fn answer(answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> (u16, Value) {
         let mut answer = answer.unwrap_or_else(|err| panic!("{err}"));
         let json = answer.body_mut().read_json().unwrap_or_default();
         (answer.status().as_u16(), json)
     }
 
-    // `GET /doc/{name}`, with `version` as `If-None-Match`.
     fn get(&self, name: &str, version: Option<&str>) -> (u16, Value) {
         let mut request = self.agent.get(self.doc(name));
         if let Some(version) = version {
@@ -201,7 +194,7 @@ impl Probe {
         self.docs.lock().unwrap().push(name.to_string());
     }
 
-    // Compiles also what is up to date; a compile that fails is its answer.
+    // Compiles also what is up to date.
     fn compiled(&self, name: &str) -> Result<(), String> {
         let url = format!("{}/v1/USER/action/compile?flags=ck", self.api);
         let request = self.agent.post(url).header("Authorization", &self.auth);
@@ -221,7 +214,6 @@ impl Probe {
         let _ = request.header("Authorization", &self.auth).call();
     }
 
-    // The class `name` with its one class method, saved and compiled.
     fn class(&self, name: &str, method: &str) {
         let text = format!("Class {name}\n{{\n\nClassMethod {method}()\n{{\n}}\n\n}}\n");
         self.save(&format!("{name}.cls"), &text);
@@ -237,7 +229,6 @@ impl Probe {
         (Recording(self.connect(), log.clone()), log)
     }
 
-    // A workspace whose lookups are validated at each call, as the wasm build's are.
     fn workspace(&self) -> (Workspace, Log) {
         let (recording, log) = self.recording();
         let iris = AtelierContext::validating(recording);
@@ -251,7 +242,7 @@ impl Drop for Probe {
         for name in docs {
             self.delete(&name);
         }
-        // The session goes with the test, as `RawAtelier`'s does.
+        // A session left open holds a license slot, as `RawAtelier`'s drop says.
         let logout = self.agent.get(format!("{}/?IRISLogout=end", self.api));
         let _ = logout.header("Authorization", &self.auth).call();
     }
@@ -266,14 +257,12 @@ fn messages(workspace: &Workspace, uri: &str) -> Vec<String> {
     diagnostics.into_iter().map(|d| d.message).collect()
 }
 
-// Each through `AtelierContext::validating`, which validates natively as the wasm build does.
 mod guarantees {
     use super::*;
 
     const NONE: [&str; 0] = [];
 
-    // 1, current answers: a first check meets the copy another document's check left, and
-    // asks about it before it answers.
+    // 1, current answers.
     #[test]
     fn a_first_check_answers_from_the_class_as_the_server_has_it_now() {
         let Some(probe) = Probe::new() else { return };
@@ -289,7 +278,7 @@ mod guarantees {
         assert_eq!(messages(&workspace, "Two.mac"), NONE);
     }
 
-    // 2, whole classes: the queries a class is read with, between two readings of its state.
+    // 2, whole classes.
     #[test]
     fn a_class_is_read_between_two_readings_of_its_state_that_agree() {
         let Some(probe) = Probe::new() else { return };
@@ -313,7 +302,7 @@ mod guarantees {
         assert!(state[0]["Members"].as_u64() >= Some(3), "{state:?}");
     }
 
-    // 2, whole classes: a compile that failed on a method's code has written the class.
+    // 2, whole classes.
     #[test]
     fn a_class_whose_compile_failed_is_taken_as_the_compile_left_it() {
         let Some(probe) = Probe::new() else { return };
@@ -325,7 +314,7 @@ mod guarantees {
         assert_eq!(cls.members[0].name, "Foo");
     }
 
-    // 3, followed changes: nobody edits the routine that uses them.
+    // 3, followed changes.
     #[test]
     fn a_class_an_include_file_and_a_routine_changed_on_the_server_are_followed() {
         let Some(probe) = Probe::new() else { return };
@@ -350,7 +339,7 @@ mod guarantees {
         let no_method =
             "Cannot find member 'Foo' in Class 'AscotLive.Followed'; did you mean: Bar?";
         assert_eq!(messages(&workspace, "Use.mac"), [no_method]);
-        // A routine that was compiled is read from what the compile made of it.
+        // A lookup reads the `.int` a compile made: a save alone changes nothing.
         routine("Bar");
         assert_eq!(messages(&workspace, "Use.mac"), [no_method]);
         compile();
@@ -362,8 +351,8 @@ mod guarantees {
         assert!(messages.iter().any(|m| m.contains("'FOLLOWED'")));
     }
 
-    // 4, not gone while compiling: a class saved and not compiled has a definition and no
-    // compiled row, as one has while it compiles.
+    // 4, not gone while compiling. Saved and not compiled, a class has a definition and no
+    // compiled row, as for a time during a compile.
     #[test]
     fn a_class_held_without_a_compiled_row_is_gone_only_once_its_definition_is() {
         let Some(probe) = Probe::new() else { return };
@@ -386,7 +375,7 @@ mod guarantees {
         assert_eq!(messages(&workspace, "Use.mac"), [no_class]);
     }
 
-    // 5, bounded asking: one query for the classes, one conditional request for the include.
+    // 5, bounded asking.
     #[test]
     fn a_call_with_nothing_changed_asks_one_query_and_each_document_by_its_version() {
         let Some(probe) = Probe::new() else { return };
@@ -408,7 +397,7 @@ mod guarantees {
         assert_eq!((include.0.as_str(), include.1.as_str()), unchanged);
     }
 
-    // 7, native builds: nothing is asked about what is held, a change or not.
+    // 7, native builds.
     #[test]
     fn a_native_context_holds_its_answer_and_asks_no_more() {
         let Some(probe) = Probe::new() else { return };
@@ -430,7 +419,6 @@ mod guarantees {
     }
 }
 
-// What ascot relies on from IRIS.
 mod relies_on {
     use super::*;
 
@@ -442,7 +430,6 @@ mod relies_on {
         rows(raw, &sql, names)
     }
 
-    // The query a class's state is read with, as a lookup sends it.
     fn state_query(probe: &Probe) -> String {
         let (recording, log) = probe.recording();
         let _ = AtelierContext::validating(recording).get_cls("%Library.String");
@@ -457,8 +444,6 @@ mod relies_on {
         format!("Class {name}\n{{\n\n{methods}}}\n")
     }
 
-    // A class's version: every compile changes it, also one that changes nothing, and a save
-    // without a compile does not.
     #[test]
     fn time_changed_is_another_after_every_compile_and_the_same_after_a_save() {
         let Some(probe) = Probe::new() else { return };
@@ -476,9 +461,7 @@ mod relies_on {
         assert_ne!(time_changed(), second);
     }
 
-    // A compile removes the compiled row of its class for a moment, too short to meet here
-    // each time: what is shown is that the definition stays all through, and is all there is
-    // of a class not compiled.
+    // That the compiled row is away for a time during a compile is too brief to show here.
     #[test]
     fn a_class_keeps_its_definition_while_it_compiles_and_without_a_compiled_row() {
         let Some(probe) = Probe::new() else { return };
@@ -501,9 +484,6 @@ mod relies_on {
         assert_eq!(versions(&raw, &["AscotLive.Defined"]).len(), 1);
     }
 
-    // A class's state: while a compile writes the class's own members its `TimeChanged` is its
-    // definition's, without an error, which is met here within some compiles; once the compile
-    // has ended it is another, and the save of another text changes the definition's alone.
     #[test]
     fn a_class_has_its_definitions_time_changed_while_a_compile_writes_it() {
         let Some(probe) = Probe::new() else { return };
@@ -536,7 +516,7 @@ mod relies_on {
         assert_ne!(saved["Defined"], compiled["Defined"]);
     }
 
-    // So no class of the system's is taken at rest for one a compile is writing.
+    // At rest, such a class would look as if a compile were writing it.
     #[test]
     fn no_system_class_has_its_definitions_time_changed_without_a_compile_error() {
         let Some(probe) = Probe::new() else { return };
@@ -546,8 +526,7 @@ mod relies_on {
         assert_eq!(rows(&probe.connect(), sql, &[]), [Value::Null; 0]);
     }
 
-    // A compile that fails on a method's code leaves the class's rows as it wrote them, its
-    // definition's `TimeChanged` and its error.
+    // Shown for a compile that fails on a method's code.
     #[test]
     fn a_compile_that_failed_leaves_the_definitions_time_changed_and_its_error() {
         let Some(probe) = Probe::new() else { return };
@@ -565,8 +544,6 @@ mod relies_on {
         assert_eq!(failed["Members"], compiled["Members"]);
     }
 
-    // A document's version: its `ts`, to which `If-None-Match` gets 304, and another after a
-    // save; a document that is not there gets 404 with Atelier's own answer, naming it.
     #[test]
     fn a_document_answers_its_ts_304_to_that_ts_and_404_when_there_is_none() {
         let Some(probe) = Probe::new() else { return };
@@ -598,7 +575,7 @@ mod relies_on {
         assert_eq!(rows(&raw, DEFINED, &["%library.string"]).len(), 0);
     }
 
-    // As many names as one query asks about.
+    // 300 is `CLASSES_PER_QUERY` in src/atelier.rs.
     #[test]
     fn a_list_of_300_names_is_accepted() {
         let Some(probe) = Probe::new() else { return };
@@ -610,7 +587,7 @@ mod relies_on {
         assert_eq!(answered[0]["Name"], "%Library.String");
     }
 
-    // The list is filled to a power of two with a name it has.
+    // ascot pads its list with a name already in it.
     #[test]
     fn a_name_repeated_in_the_list_answers_one_row() {
         let Some(probe) = Probe::new() else { return };

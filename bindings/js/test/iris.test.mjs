@@ -7,7 +7,7 @@ import * as ascot from "../dist/index.js";
 
 const { Atelier, createWorkspace } = ascot;
 
-// The two Atelier REST API requests over `fetch`, in the `%SYS` namespace unless another is given.
+// The two Atelier REST API requests over `fetch`, in the `%SYS` namespace.
 class FetchAtelier extends Atelier {
   constructor(url, namespace = "%SYS") {
     super();
@@ -31,7 +31,6 @@ class FetchAtelier extends Atelier {
     return JSON.stringify(body.result?.content ?? []);
   }
 
-  // IRIS answers 304 to the `ts` the document still has, sent as `If-None-Match`.
   async getDoc(name, version) {
     const response = await fetch(`${this.base}/doc/${encodeURIComponent(name)}`, {
       headers: version === undefined ? this.headers : { ...this.headers, "If-None-Match": version },
@@ -43,7 +42,6 @@ class FetchAtelier extends Atelier {
     return { tag: "content", val: { text: lines.join("\n"), version: ts } };
   }
 
-  // Another request of the API, for the document a test saves, compiles and deletes.
   async send(method, path, body) {
     const response = await fetch(`${this.base}/${path}`, {
       method,
@@ -106,7 +104,7 @@ test("a style of another format version is refused and the style in force stays"
   );
 });
 
-// The second call validates against the server what the first took of it.
+// The second call validates what the first took from the server.
 async function check(atelier) {
   const workspace = await createWorkspace(atelier);
   await workspace.open(uri, text);
@@ -117,8 +115,7 @@ async function check(atelier) {
   return first;
 }
 
-// What ascot guarantees about a server, under the numbers the README lists it by, where a live
-// one shows it through the wasm; tests/iris.rs has the rest.
+// The numbers are the README's; tests/iris.rs has the other properties live.
 describe(
   "a live IRIS",
   { skip: !process.env.ASCOT_TEST_IRIS && "ASCOT_TEST_IRIS is unset" },
@@ -131,7 +128,6 @@ describe(
       ]);
     });
 
-    // A class of the test's own in `USER`, which goes when the test ends.
     test("3. followed changes: a class compiled again on the server is checked against again", async () => {
       const atelier = new FetchAtelier(url, "USER");
       const name = "AscotLive.Wasm";
