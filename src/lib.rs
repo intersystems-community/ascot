@@ -214,8 +214,8 @@ struct CachedCheck {
     references: Vec<(bindings::Range, bindings::Location)>,
     hover_types: Vec<(bindings::Range, String)>,
     line_filters: diagnostic_filter::LineFilters,
-    // The style findings the formatter fixes, each with its edit, in order and disjoint. Shared,
-    // since every lookup of the document clones its check.
+    // Every style finding that has a fix, with its edit, in the edits' order; two may overlap.
+    // Shared, since every lookup of the document clones its check.
     fixes: Arc<[(Diagnostic, format::Edit)]>,
 }
 
@@ -871,6 +871,22 @@ impl WorkspaceStruct {
         }
         result
     }
+
+    // What a host is shown of `uri`'s check, the one place the filter applies: a finding it
+    // switches off has no diagnostic, no quick fix and no format edit.
+    fn reported(&self, uri: &str) -> CachedCheck {
+        let mut checked = self.ensure_checked(uri);
+        let lines = std::mem::take(&mut checked.line_filters);
+        let shown = |diagnostic| self.diagnostic_filter.apply(&lines, diagnostic);
+        let fixes = checked.fixes.iter();
+        checked.fixes = fixes
+            .filter_map(|(found, edit)| Some((shown(found.clone())?, edit.clone())))
+            .collect();
+        checked.diagnostics = (checked.diagnostics.into_iter())
+            .filter_map(shown)
+            .collect();
+        checked
+    }
 }
 
 // Keeps the first of the items alike in `key`.
@@ -1096,11 +1112,7 @@ impl bindings::GuestWorkspace for Workspace {
         if this.generated(&uri) {
             return vec![];
         }
-        let filter = &this.diagnostic_filter;
-        let checked = this.ensure_checked(&uri);
-        (checked.diagnostics.into_iter())
-            .filter_map(|diagnostic| filter.apply(&checked.line_filters, diagnostic))
-            .collect()
+        this.reported(&uri).diagnostics
     }
 
     fn inlay_hint(&self, uri: String, _range: bindings::Range) -> Vec<InlayHint> {
@@ -1119,8 +1131,11 @@ impl bindings::GuestWorkspace for Workspace {
         }
         this.ensure_details(&uri).ok()?;
         let olc = OLC::new(&text);
-        let fixes = this.ensure_checked(&uri).fixes;
-        Some(fixes.iter().map(|(_, edit)| edit.text_edit(&olc)).collect())
+        let fixes = this.reported(&uri).fixes;
+        let mut edits: Vec<_> = fixes.iter().map(|(_, edit)| edit).collect();
+        // Of two edits that overlap, one run makes the first.
+        edits.dedup_by(|next, kept| next.start < kept.end);
+        Some(edits.iter().map(|edit| edit.text_edit(&olc)).collect())
     }
 
     fn code_actions(&self, uri: String, range: bindings::Range) -> Vec<bindings::CodeAction> {
@@ -1129,21 +1144,16 @@ impl bindings::GuestWorkspace for Workspace {
             return vec![];
         }
         let olc = OLC::new(&this.doc_text(&uri).unwrap_or_default());
-        let filter = &this.diagnostic_filter;
-        let checked = this.ensure_checked(&uri);
-        (checked.fixes.iter())
+        let fixes = this.reported(&uri).fixes;
+        (fixes.iter())
             .filter(|(found, _)| found.range.start <= range.end && range.start <= found.range.end)
-            .filter_map(|(found, edit)| {
-                let edit = edit.text_edit(&olc);
-                let diagnostic = filter.apply(&checked.line_filters, found.clone())?;
-                Some(bindings::CodeAction {
-                    title: diagnostic.message.clone(),
-                    kind: Some("quickfix".to_string()),
-                    diagnostics: vec![diagnostic],
-                    edit: Some(bindings::WorkspaceEdit {
-                        changes: vec![(uri.clone(), vec![edit])],
-                    }),
-                })
+            .map(|(diagnostic, edit)| bindings::CodeAction {
+                title: diagnostic.message.clone(),
+                kind: Some("quickfix".to_string()),
+                diagnostics: vec![diagnostic.clone()],
+                edit: Some(bindings::WorkspaceEdit {
+                    changes: vec![(uri.clone(), vec![edit.text_edit(&olc)])],
+                }),
             })
             .collect()
     }
@@ -3116,6 +3126,42 @@ mod tests {
         let found = diagnostics.iter().find(|d| d.code == "S2839");
         let found = found.unwrap_or_else(|| panic!("{diagnostics:?}"));
         assert!(workspace.code_actions(uri, found.range).is_empty());
+    }
+
+    #[test]
+    fn a_fix_is_offered_and_made_where_its_finding_is_reported() {
+        let workspace = styled(
+            r#"{"command": {"case": "pascal"}, "openBrace": {"newlineBefore": false}, "indent": {"unit": "    "}}"#,
+        );
+        let uri = "Brace.cls".to_string();
+        let text = "Class Test.Brace {\nClassMethod Foo(x)\n{\n    // @ascot: off:S2839\n    set y = x\n    If y\n      {\n    }\n}\n}\n";
+        workspace.open(uri.clone(), text.to_string());
+        let whole = bindings::Range {
+            start: (0, 0).into(),
+            end: (9, 0).into(),
+        };
+        // The `{` has two fixes over one text, and the `set` under the `@ascot:` line none.
+        let fixes = |workspace: &Workspace| -> (Vec<String>, Vec<String>) {
+            let actions = workspace.code_actions(uri.clone(), whole);
+            let edits = workspace.format(uri.clone()).unwrap();
+            (
+                (actions
+                    .iter()
+                    .map(|action| action.diagnostics[0].code.clone()))
+                .collect(),
+                edits.into_iter().map(|edit| edit.new_text).collect(),
+            )
+        };
+        let (offered, made) = fixes(&workspace);
+        assert_eq!(
+            (offered, made),
+            (vec!["S8215".into(), "S6829".into()], vec![" ".into()])
+        );
+        workspace
+            .set_diagnostics(vec!["off:S8215".to_string()])
+            .unwrap();
+        let (offered, made) = fixes(&workspace);
+        assert_eq!((offered, made), (vec!["S6829".into()], vec!["    ".into()]));
     }
 
     #[test]

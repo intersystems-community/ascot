@@ -35,6 +35,7 @@ pub(crate) struct Finding {
 }
 
 /// `text` in place of the source from `start` to `end`, byte offsets.
+#[derive(Clone)]
 pub(crate) struct Edit {
     pub start: usize,
     pub end: usize,
@@ -104,8 +105,8 @@ pub(crate) fn findings_body(
 }
 
 /// The diagnostic of every finding in `text`, which `olc` indexes, added to `diagnostics`, and
-/// the fixes the formatter makes: those with an edit, each with its diagnostic, in order and
-/// disjoint. A line an edit adds ends as the lines of `text` do.
+/// every fix: the findings with an edit, each with its diagnostic, in the order of the edits, of
+/// which two may overlap. A line an edit adds ends as the lines of `text` do.
 pub(crate) fn fixes(
     findings: Vec<Finding>,
     text: &str,
@@ -124,7 +125,6 @@ pub(crate) fn fixes(
         diagnostics.push(diagnostic);
     }
     fixes.sort_by_key(|(_, edit)| (edit.start, edit.end));
-    fixes.dedup_by(|(_, next), (_, kept)| next.start < kept.end);
     fixes
 }
 
