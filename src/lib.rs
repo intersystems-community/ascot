@@ -258,6 +258,9 @@ pub struct WorkspaceStruct {
     pub(crate) iris_includes: RefCell<HashMap<String, Option<macro_expand::Include>>>,
     // `CLASS_IMPLICIT_INCLUDES` expanded once, since every class gets the same result.
     pub(crate) implicit_definitions: RefCell<Option<(MacroDefinitions, HashSet<String>)>>,
+    // The SQL names the classes project, built on first use from each indexed class's own parse
+    // alone, so dropped only when a class document is opened, changed or closed.
+    pub(crate) sql_index: RefCell<Option<check::sql::resolve::Index>>,
 }
 
 /// What the checker asks about code outside the workspace. An `Err` says why a lookup couldn't be
@@ -369,6 +372,9 @@ impl WorkspaceStruct {
         if kind == DocKind::Inc {
             self.forget_include_definitions();
         }
+        if kind == DocKind::Cls {
+            self.sql_index.take();
+        }
         let name = match kind {
             DocKind::Cls => ClassDefinitionHeader::parse_prefix(&text)
                 .map(|(header, _)| with_range_name(&header.name, &OLC::new(&text))),
@@ -408,6 +414,9 @@ impl WorkspaceStruct {
     fn remove_uri(&mut self, uri: &str) -> Vec<String> {
         if DocKind::from_uri(uri) == Some(DocKind::Inc) {
             self.forget_include_definitions();
+        }
+        if DocKind::from_uri(uri) == Some(DocKind::Cls) {
+            self.sql_index.take();
         }
         let mut affected = self.invalidate(uri);
         if let Some(Ok(cell)) = self.doc_cache.remove(uri) {
@@ -3696,6 +3705,129 @@ mod tests {
                 .map(|l| l.target_uri),
             Some("B.cls".to_string())
         );
+    }
+
+    // Whether SQL finds each name in `Demo`, a stored procedure when written `Name()` and a table
+    // otherwise: asked as a check asks, and by a statement of a routine opened anew, which must
+    // agree.
+    fn sql_finds<const N: usize>(workspace: &Workspace, names: [&str; N]) -> [bool; N] {
+        use check::sql::resolve::Lookup;
+        names.map(|name| {
+            let procedure = name.strip_suffix("()");
+            let asked = {
+                let this = workspace.borrow();
+                let env = WorkspaceEnv::new(&this);
+                match procedure {
+                    Some(name) => matches!(env.sql_procedure("Demo", name), Lookup::Found(_)),
+                    None => matches!(env.sql_table("Demo", name), Lookup::Found(_)),
+                }
+            };
+            let (statement, code) = match procedure {
+                Some(_) => (format!("CALL Demo.{name}"), "A2957"),
+                None => (format!("SELECT COUNT(*) INTO :n FROM Demo.{name}"), "A3261"),
+            };
+            let uri = "Asks.mac".to_string();
+            workspace.close(uri.clone());
+            workspace.open(
+                uri.clone(),
+                format!("ROUTINE Asks\n\t&sql({statement})\n\tQuit\n"),
+            );
+            let reported = workspace.diagnostics(uri).iter().any(|d| d.code == code);
+            assert_eq!(asked, !reported, "{statement}");
+            asked
+        })
+    }
+
+    #[test]
+    fn sql_names_follow_the_edit_of_the_class_declaring_them() {
+        let workspace = Workspace::new();
+        let edit = |table: &str, method: &str| {
+            let text = format!(
+                "Class Demo.P Extends %Persistent [ SqlTableName = {table} ] {{\nClassMethod M() [ {method} ] {{\n}}\n}}\n"
+            );
+            workspace.open("P.cls".to_string(), text);
+        };
+        let found = || sql_finds(&workspace, ["Was()", "Now()", "Old", "New"]);
+        edit("Old", "SqlName = Was");
+        assert_eq!(found(), [false, false, true, false]);
+        edit("Old", "SqlName = Was, SqlProc");
+        assert_eq!(found(), [true, false, true, false]);
+        edit("Old", "SqlName = Now, SqlProc");
+        assert_eq!(found(), [false, true, true, false]);
+        edit("New", "SqlName = Now, SqlProc");
+        assert_eq!(found(), [false, true, false, true]);
+        edit("New", "SqlName = Now");
+        assert_eq!(found(), [false, false, false, true]);
+    }
+
+    // The environment has the class too, as a table under its own name: an entry left behind
+    // would still resolve to a class, and so answer.
+    #[test]
+    fn a_sql_name_is_gone_once_the_class_declaring_it_closes() {
+        let workspace = Workspace::new();
+        let declarations = format!(
+            r#"{{"version":"{}","namespace":"USER","classes":{{"Demo.P":{{"header":"Class Demo.P Extends %Persistent","members":[]}}}},"includes":{{}},"routines":{{}}}}"#,
+            declared::DECLARATIONS_VERSION
+        );
+        workspace
+            .set_env(vec![bindings::Env::Declarations(declarations.into_bytes())])
+            .unwrap();
+        workspace.open(
+            "P.cls".to_string(),
+            "Class Demo.P Extends %Persistent [ SqlTableName = Mine ] {\nClassMethod M() [ SqlName = Proc, SqlProc ] {\n}\n}\n"
+                .to_string(),
+        );
+        assert_eq!(sql_finds(&workspace, ["Proc()", "Mine"]), [true, true]);
+        workspace.close("P.cls".to_string());
+        assert_eq!(sql_finds(&workspace, ["Proc()", "Mine"]), [false, false]);
+    }
+
+    #[test]
+    fn a_sql_name_is_found_once_a_class_declaring_it_opens() {
+        let workspace = Workspace::new();
+        assert_eq!(sql_finds(&workspace, ["Proc()", "Tab"]), [false, false]);
+        workspace.open(
+            "P.cls".to_string(),
+            "Class Demo.P Extends %Persistent [ SqlTableName = Tab ] {\nClassMethod M() [ SqlName = Proc, SqlProc ] {\n}\n}\n"
+                .to_string(),
+        );
+        assert_eq!(sql_finds(&workspace, ["Proc()", "Tab"]), [true, true]);
+    }
+
+    #[test]
+    fn of_two_same_named_classes_the_one_indexed_gives_the_sql_names() {
+        let workspace = Workspace::new();
+        let open = |uri: &str, name: &str| {
+            let text = format!(
+                "Class Demo.P {{\nClassMethod M() [ SqlName = {name}, SqlProc ] {{\n}}\n}}\n"
+            );
+            workspace.open(uri.to_string(), text);
+        };
+        let found = || sql_finds(&workspace, ["FromA()", "FromB()"]);
+        open("A.cls", "FromA");
+        assert_eq!(found(), [true, false]);
+        open("B.cls", "FromB");
+        assert_eq!(found(), [false, true]);
+        workspace.close("B.cls".to_string());
+        assert_eq!(found(), [true, false]);
+    }
+
+    #[test]
+    fn the_sql_index_is_kept_while_no_class_document_changes() {
+        let workspace = Workspace::new();
+        let class = "Class Demo.P {\nClassMethod M() [ SqlProc ] {\n}\n}\n";
+        workspace.open("P.cls".to_string(), class.to_string());
+        assert_eq!(sql_finds(&workspace, ["P_M()"]), [true]);
+        workspace.open("P.cls".to_string(), class.to_string());
+        workspace.open("R.mac".to_string(), "ROUTINE R\n\tQuit\n".to_string());
+        workspace.open("I.inc".to_string(), "ROUTINE I [Type=INC]\n".to_string());
+        workspace.close("R.mac".to_string());
+        workspace.close("I.inc".to_string());
+        workspace.set_env(vec![]).unwrap();
+        workspace.set_style(None).unwrap();
+        workspace.set_inlay_hints(Default::default());
+        workspace.set_diagnostics(vec![]).unwrap();
+        assert!(workspace.borrow().sql_index.borrow().is_some());
     }
 
     // `%flag` inside the pasted argument is the caller's variable, not `Has`'s second parameter.
