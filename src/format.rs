@@ -109,19 +109,30 @@ pub(crate) fn findings_body(
     pass.findings
 }
 
-/// The diagnostic of every finding, which `olc` places, added to `diagnostics`, and every fix:
-/// the findings with an edit, each with its diagnostic, in the order of the edits, of which two
-/// may overlap.
+/// The diagnostic of every finding in `text`, which `olc` indexes, added to `diagnostics`, and
+/// every fix: the findings with an edit, each with its diagnostic, in the order of the edits, of
+/// which two may overlap. The pass reads no line end behind a method's last line or the text's:
+/// a line added there ends as that line does in `text`, or as the lines of `text` do.
 pub(crate) fn fixes(
     findings: Vec<Finding>,
+    text: &str,
     olc: &OLC,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<(Diagnostic, Edit)> {
+    let crlf = |at: usize| match text[at..].split_once('\n') {
+        Some((line, _)) => line.ends_with('\r'),
+        None => text.contains("\r\n"),
+    };
     let mut fixes = vec![];
     for mut finding in findings {
         let edit = finding.edit.take();
         let diagnostic = finding.diagnostic(olc);
-        fixes.extend(edit.map(|edit| (diagnostic.clone(), edit)));
+        if let Some(mut edit) = edit {
+            if edit.text.starts_with('\n') && crlf(edit.start) {
+                edit.text.insert(0, '\r');
+            }
+            fixes.push((diagnostic.clone(), edit));
+        }
         diagnostics.push(diagnostic);
     }
     fixes.sort_by_key(|(_, edit)| (edit.start, edit.end));

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use tygr_objectscript::cos::{KeywordKind, KeywordUse};
 
 /// The style format's version, semver: a style is readable while it is of this version's
-/// `series`. STYLE.md lists the versions, and CONTRIBUTING.md says which part a change bumps.
+/// `series`. STYLE.md lists the versions, and CONTRIBUTING.md says what a bump updates.
 const STYLE_VERSION: &str = "0.2.0";
 
 /// What a style without a version is: the format before it had versions, read as this one is.

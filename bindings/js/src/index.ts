@@ -62,6 +62,50 @@ wasm.catch(() => {});
 // wasm instance, so this queue is module-wide, not per-Workspace.
 let tail: Promise<void> = Promise.resolve();
 
+async function queued<T>(call: () => T): Promise<Awaited<T>> {
+	const prev = tail;
+	let release!: () => void;
+	tail = new Promise<void>((resolve) => (release = resolve));
+	await prev;
+	try {
+		return await call();
+	} finally {
+		release();
+	}
+}
+
+// The workspaces that may hold a document without a current check. `QUIET_MS` after the host's
+// last call their documents are checked one after another, a timer of 0 between two letting a
+// call in: a later request finds the work done, and waits for one document at most.
+const unchecked = new Set<RawWorkspace>();
+const QUIET_MS = 300;
+const BUSY = Symbol();
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+function arm(ms: number) {
+	clearTimeout(timer);
+	timer = setTimeout(checkOne, ms);
+	// The quiet time never keeps a Node process alive. A pass under way can, to its end: a check
+	// that suspended on a lookup leaves jco's timers referenced for some 10 ms, and the next
+	// begins within them. A browser's timer is a number.
+	timer.unref?.();
+}
+
+async function checkOne() {
+	// `tail` still pending is a call queued or running, which arms the timer as it completes.
+	if ((await Promise.race([tail, BUSY])) === BUSY) return;
+	const [workspace] = unchecked;
+	if (!workspace) return;
+	unchecked.delete(workspace);
+	try {
+		const { processed, total } = await queued(() => workspace.processDocs(1));
+		if (processed < total) unchecked.add(workspace);
+	} catch {
+		// Disposed, or the check failed: the workspace stays out.
+	}
+	if (unchecked.size) arm(0);
+}
+
 function serialize(instance: RawWorkspace): Workspace {
 	return new Proxy(instance, {
 		get(target, prop, receiver) {
@@ -70,14 +114,14 @@ function serialize(instance: RawWorkspace): Workspace {
 			return async (...args: unknown[]) => {
 				if (prop === "setEnv") args = [envsOf((args[0] as Env | Env[] | undefined) ?? "latest")];
 				if (prop === "setStyle") refuseRenamed(args[0] as Style | undefined);
-				const prev = tail;
-				let release!: () => void;
-				tail = new Promise<void>((resolve) => (release = resolve));
-				await prev;
 				try {
-					return await value.apply(target, args);
+					return await queued(() => value.apply(target, args));
 				} finally {
-					release();
+					// Left in, a disposed workspace would take a turn only to throw.
+					if (prop === Symbol.dispose) unchecked.delete(target);
+					else unchecked.add(target);
+					// `processDocs` is the host asking how far the checking is, or sharing in it.
+					arm(prop === "processDocs" ? 0 : QUIET_MS);
 				}
 			};
 		},
@@ -93,7 +137,8 @@ function refuseRenamed(style?: Style): void {
 		);
 }
 
-/** A workspace whose calls run one at a time, resolving what it doesn't contain through `iris`. */
+/** A workspace whose calls run one at a time, resolving what it doesn't contain through `iris`.
+ * While no call is made, its documents that have no current check are checked one at a time. */
 export async function createWorkspace(
 	iris: Env | Env[] = "latest",
 	style?: Style,

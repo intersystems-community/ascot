@@ -91,7 +91,7 @@ pub use tygr_objectscript::{cos, sql};
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     hash::Hash,
     sync::Arc,
 };
@@ -203,6 +203,15 @@ impl DocCache {
         }
         name
     }
+
+    // Whether `ensure_checked` still has something to compute: an include file has no check of
+    // its own, and details that are an `Err` have no slot to keep one in.
+    fn pending(&self) -> bool {
+        matches!(
+            self.details,
+            None | Some(Ok(DocDetails::Cls(_, None) | DocDetails::Rtn(_, None)))
+        )
+    }
 }
 
 // The output of actually running the checker: diagnostics, inlay hints, and go-to-definition
@@ -224,7 +233,7 @@ pub struct WorkspaceStruct {
     // `RefCell` wraps only the `Ok` side -- per-entry, not around the whole map, so mutating
     // one uri's cached tiers (e.g. resolving a `#include` mid-expansion) can't conflict with
     // any other uri's; an `Err` entry is inert, only ever changing by `open` replacing it.
-    pub(crate) doc_cache: HashMap<String, Result<RefCell<DocCache>, Diagnostic>>,
+    pub(crate) doc_cache: BTreeMap<String, Result<RefCell<DocCache>, Diagnostic>>,
     // Name -> the names it looked up when last checked (found or not), and the reverse. Keyed by
     // name, not uri, so a lookup that found nothing is still an edge: whichever document later
     // claims the name stales its dependents like any other change of owner (`invalidate_name`).
@@ -249,6 +258,9 @@ pub struct WorkspaceStruct {
     pub(crate) iris_includes: RefCell<HashMap<String, Option<macro_expand::Include>>>,
     // `CLASS_IMPLICIT_INCLUDES` expanded once, since every class gets the same result.
     pub(crate) implicit_definitions: RefCell<Option<(MacroDefinitions, HashSet<String>)>>,
+    // The SQL names the classes project, built on first use from each indexed class's own parse
+    // alone, so dropped only when a class document is opened, changed or closed.
+    pub(crate) sql_index: RefCell<Option<check::sql::resolve::Index>>,
 }
 
 /// What the checker asks about code outside the workspace. An `Err` says why a lookup couldn't be
@@ -360,6 +372,9 @@ impl WorkspaceStruct {
         if kind == DocKind::Inc {
             self.forget_include_definitions();
         }
+        if kind == DocKind::Cls {
+            self.sql_index.take();
+        }
         let name = match kind {
             DocKind::Cls => ClassDefinitionHeader::parse_prefix(&text)
                 .map(|(header, _)| with_range_name(&header.name, &OLC::new(&text))),
@@ -400,6 +415,9 @@ impl WorkspaceStruct {
         if DocKind::from_uri(uri) == Some(DocKind::Inc) {
             self.forget_include_definitions();
         }
+        if DocKind::from_uri(uri) == Some(DocKind::Cls) {
+            self.sql_index.take();
+        }
         let mut affected = self.invalidate(uri);
         if let Some(Ok(cell)) = self.doc_cache.remove(uri) {
             let name = cell.into_inner().name(uri);
@@ -408,6 +426,8 @@ impl WorkspaceStruct {
             affected.extend(self.unindex(kind, uri, &name));
             self.forget_deps(&(kind, name));
         }
+        affected.sort();
+        affected.dedup();
         affected
     }
 
@@ -562,11 +582,14 @@ impl WorkspaceStruct {
         Some(self.doc(uri)?.borrow().text.clone())
     }
 
-    // Every open class by name, with its uri.
+    // Every open class by name, with its uri, in name order: of two classes claiming one SQL
+    // name, the same one is found on every run.
     pub(crate) fn class_uris(&self) -> Vec<(String, String)> {
-        (self.class_index.borrow().iter())
+        let mut uris: Vec<_> = (self.class_index.borrow().iter())
             .map(|(name, uri)| (name.clone(), uri.clone()))
-            .collect()
+            .collect();
+        uris.sort();
+        uris
     }
 
     pub(crate) fn cls_details(&self, uri: &str) -> Result<Arc<ClassDetails>, Vec<Diagnostic>> {
@@ -703,7 +726,7 @@ impl WorkspaceStruct {
     // the matches, so only they pay for a full (tier B) parse.
     fn uris_with_prefix(&self, kind: DocKind, prefix: &str) -> Vec<String> {
         self.docs()
-            .filter(|&(_, k, cell)| k == kind && cell.borrow().name.it.starts_with(prefix))
+            .filter(|&(uri, k, cell)| k == kind && cell.borrow().name(uri).starts_with(prefix))
             .map(|(uri, ..)| uri.to_string())
             .collect()
     }
@@ -773,7 +796,7 @@ impl WorkspaceStruct {
                 diagnostics.extend(self.duplicate_class_name_diagnostic(uri, cls.name.range));
                 diagnostics.extend(env.soft_diagnostics());
                 let found = doc_env.findings.take();
-                let fixes = format::fixes(found, &olc, &mut diagnostics).into();
+                let fixes = format::fixes(found, &text, &olc, &mut diagnostics).into();
                 let hints = doc_env.inlay_hints.into_inner();
                 let hover_types = doc_env.hover_types.into_inner();
                 let line_filters = doc_env.line_filters.into_inner().into_iter().collect();
@@ -800,7 +823,7 @@ impl WorkspaceStruct {
                 if let Some(style) = &self.style {
                     let text = self.doc_text(uri).unwrap_or_default();
                     let found = format::findings_rtn(&rtn.routine, &rtn.map, style);
-                    fixes = format::fixes(found, &OLC::new(&text), &mut diagnostics).into();
+                    fixes = format::fixes(found, &text, &OLC::new(&text), &mut diagnostics).into();
                 }
                 // Hints only strictly inside source text; hovers and references at its edges too.
                 let hints = doc_env
@@ -1113,12 +1136,34 @@ impl bindings::GuestWorkspace for Workspace {
         Ok(self.uris())
     }
 
+    fn process_docs(&self, n: u32) -> bindings::Progress {
+        let this = self.borrow();
+        let pending = || {
+            (this.doc_cache.iter())
+                .filter(|(_, doc)| doc.as_ref().is_ok_and(|cell| cell.borrow().pending()))
+        };
+        for (uri, _) in pending().take(n as usize) {
+            this.ensure_checked(uri);
+        }
+        let total = this.doc_cache.len();
+        bindings::Progress {
+            processed: (total - pending().count()) as u32,
+            total: total as u32,
+        }
+    }
+
     fn diagnostics(&self, uri: String) -> Vec<bindings::Diagnostic> {
         let this = self.borrow();
         if this.generated(&uri) {
             return vec![];
         }
-        this.reported(&uri).diagnostics
+        let mut diagnostics = this.reported(&uri).diagnostics;
+        // After the filter, which sets the severity: a total order, whatever the checks' own.
+        diagnostics.sort_by(|a, b| {
+            let key = |d: &bindings::Diagnostic| (d.severity, d.range.start, d.range.end);
+            (key(a), &a.code, &a.message).cmp(&(key(b), &b.code, &b.message))
+        });
+        diagnostics
     }
 
     fn inlay_hint(&self, uri: String, _range: bindings::Range) -> Vec<InlayHint> {
@@ -1225,7 +1270,7 @@ impl bindings::GuestWorkspace for Workspace {
             .filter(|(_, _, location)| *location == target)
             .map(|(src_uri, range, _)| bindings::Location::new(src_uri, range))
             .collect();
-        if include_declaration {
+        if include_declaration && !result.contains(&target) {
             result.push(target);
         }
         result
@@ -1274,7 +1319,8 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     // Members of `cls` whose name starts with `query`.
-    fn query_mem(&self, cls: String, query: String) -> Vec<(String, MemberInfo)> {
+    fn query_mem(&self, mut cls: String, query: String) -> Vec<(String, MemberInfo)> {
+        check::types::normalize_class_name(&mut cls);
         self.query_cls(cls.clone())
             .into_iter()
             .filter(|(_, info)| info.name == cls)
@@ -1577,9 +1623,7 @@ mod tests {
         assert!(affected.contains(&base_uri));
         assert!(affected.contains(&sub_uri));
 
-        let affected: HashSet<String> = workspace.close(base_uri.clone()).into_iter().collect();
-        assert!(affected.contains(&base_uri));
-        assert!(affected.contains(&sub_uri));
+        assert_eq!(workspace.close(base_uri.clone()), [base_uri, sub_uri]);
     }
 
     #[test]
@@ -1680,6 +1724,38 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_expansion_is_retried_when_an_include_it_met_changes() {
+        let workspace = Workspace::new();
+        let mac_uri = "Main.mac".to_string();
+        let inc_uri = "Shared.inc".to_string();
+        // Parses only once `$$$Open` expands to a command with its brace.
+        workspace.open(
+            mac_uri.clone(),
+            "ROUTINE Main\n#include Shared\n\t$$$Open\n\tWrite 1\n\t}\n\tQuit\n".to_string(),
+        );
+        let include = |body: &str| format!("ROUTINE Shared [Type=INC]\n#define Open {body}\n");
+        let clean = || workspace.diagnostics(mac_uri.clone()).is_empty();
+        assert!(!clean());
+        let (braced, bare) = ("If $Random(2) {", "If $Random(2)");
+        for (body, parses) in [(braced, true), (bare, false), (braced, true)] {
+            let affected = workspace.open(inc_uri.clone(), include(body));
+            assert!(affected.contains(&mac_uri), "{body}: {affected:?}");
+            assert_eq!(clean(), parses, "{body}");
+        }
+        assert!(workspace.close(inc_uri).contains(&mac_uri));
+        assert!(!clean());
+        // A new environment may hold the include.
+        let mut declarations = declared::Declarations::default();
+        let source = bindings::Source {
+            text: include(braced),
+            uri: None,
+        };
+        declarations.includes.insert("Shared".to_string(), source);
+        workspace.set_iris(Some(Box::new(declarations)));
+        assert!(clean());
+    }
+
+    #[test]
     fn opening_a_missing_class_later_invalidates_its_users() {
         let workspace = Workspace::new();
         let base_uri = "Base.cls".to_string();
@@ -1701,6 +1777,60 @@ mod tests {
             .collect();
         assert!(affected.contains(&sub_uri), "{affected:?}");
         assert_clean(&workspace, &sub_uri);
+    }
+
+    #[test]
+    fn process_docs_checks_the_documents_that_have_no_current_check() {
+        let workspace = Workspace::new();
+        for (uri, text) in [
+            ("A.cls", "Class Test.A {\n}\n"),
+            ("R.mac", "ROUTINE R\n\tQuit\n"),
+            ("I.inc", "ROUTINE I [Type=INC]\n#define X 1\n"),
+            // Neither parses: the first from its header on, the second past it.
+            ("Header.cls", "Clas Test.Header {\n}\n"),
+            ("Body.cls", "Class Test.Body {\nProperty\n}\n"),
+        ] {
+            workspace.open(uri.to_string(), text.to_string());
+        }
+        let progress = |n| {
+            let bindings::Progress { processed, total } = workspace.process_docs(n);
+            (processed, total)
+        };
+        // A header that doesn't parse leaves nothing to compute, and `n = 0` computes nothing.
+        assert_eq!(progress(0), (1, 5));
+        assert_eq!(progress(0), (1, 5));
+        assert_eq!(progress(1), (2, 5));
+        assert_eq!(progress(10), (5, 5));
+        assert_eq!(progress(1), (5, 5));
+    }
+
+    #[test]
+    fn what_stales_a_check_makes_its_document_pending_again() {
+        let (workspace, base_uri, _) = base_and_sub();
+        workspace.open("R.mac".to_string(), "ROUTINE R\n\tQuit\n".to_string());
+        // How many documents need no check, before and after checking them all.
+        let rechecked = || {
+            let before = workspace.process_docs(0).processed;
+            (before, workspace.process_docs(10).processed)
+        };
+        assert_eq!(rechecked(), (0, 3));
+        // `Sub` calls into the class edited; the routine doesn't.
+        workspace.open(
+            base_uri.clone(),
+            "Class Test.Base {\nClassMethod Foo() {\n Quit\n}\n}\n".to_string(),
+        );
+        assert_eq!(rechecked(), (1, 3));
+        workspace.set_env(vec![]).unwrap();
+        assert_eq!(rechecked(), (0, 3));
+        let _ = workspace.set_style(None, None);
+        assert_eq!(rechecked(), (0, 3));
+        workspace.set_inlay_hints(Default::default());
+        assert_eq!(rechecked(), (0, 3));
+        // The filter applies as `diagnostics` reports, so every check stays.
+        workspace.set_diagnostics(vec!["off:all".into()]).unwrap();
+        assert_eq!(rechecked(), (3, 3));
+        workspace.close(base_uri);
+        assert_eq!(rechecked(), (1, 2));
     }
 
     #[test]
@@ -1745,7 +1875,7 @@ mod tests {
         use std::io::Write;
         let file = |version: &str| {
             format!(
-                r#"{{"version":"{version}","namespace":"%SYS","classes":{{"Demo.Base":{{"header":"Class Demo.Base","members":[{{"header":"ClassMethod Hello() As %String"}}]}}}},"includes":{{}},"routines":{{}}}}"#
+                r#"{{"version":"{version}","namespace":"%SYS","classes":{{"%Library.String":{{"header":"Class %String [ ClassType = datatype ]","members":[]}},"Demo.Base":{{"header":"Class Demo.Base","members":[{{"header":"ClassMethod Hello() As %String"}}]}}}},"includes":{{}},"routines":{{}}}}"#
             )
         };
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -1957,6 +2087,19 @@ mod tests {
         // Re-checking after an unrelated no-op read shouldn't change the result.
         assert_eq!(diagnostics_of(&uri), diagnostics);
         assert_eq!(workspace.inlay_hint(uri, bindings::Range::default()), hints);
+    }
+
+    #[test]
+    fn documents_are_listed_in_uri_order() {
+        let workspace = Workspace::new();
+        let uris: Vec<String> = (10..22).map(|i| format!("C{i}.cls")).collect();
+        for (i, uri) in uris.iter().enumerate().rev() {
+            workspace.open(uri.clone(), format!("Class Test.C{i} {{\n}}\n"));
+        }
+        assert_eq!(workspace.set_inlay_hints(Default::default()), uris);
+        let symbols = workspace.workspace_symbol(String::new());
+        let listed: Vec<&String> = symbols.iter().map(|s| &s.location.uri).collect();
+        assert_eq!(listed, uris.iter().collect::<Vec<_>>());
     }
 
     #[test]
@@ -2446,6 +2589,44 @@ mod tests {
         assert_eq!(link.target_range, link.target_selection_range);
     }
 
+    // The uri a method's body is checked under is none a host answers, not even an empty one.
+    #[test]
+    fn a_hosts_empty_uri_is_not_taken_for_the_method_body() {
+        struct EmptyUriIris;
+        impl crate::IrisContext for EmptyUriIris {
+            fn get_cls(&self, _cls: &str) -> Result<Option<bindings::ClassInfo>, String> {
+                Ok(None)
+            }
+            fn get_inc(&self, name: &str) -> Result<Option<bindings::Source>, String> {
+                Ok((name == "Lib").then(|| bindings::Source {
+                    text: "ROUTINE Lib [Type=INC]\nFn(a, b)\n quit a\n".to_string(),
+                    uri: Some(String::new()),
+                }))
+            }
+            fn get_rtn(&self, _name: &str) -> Result<Option<bindings::RoutineInfo>, String> {
+                Ok(None)
+            }
+        }
+        let workspace = Workspace::native(Some(Box::new(EmptyUriIris)), None);
+        let uri = "Caller.cls".to_string();
+        workspace.open(
+            uri.clone(),
+            "Include Lib\n\nClass Test.Caller {\nClassMethod Run() {\n write $$Fn(1)\n}\n}\n"
+                .to_string(),
+        );
+        let diagnostics = workspace.diagnostics(uri.clone());
+        let short = diagnostics.iter().find(|d| d.code == "A6705");
+        let short = short.unwrap_or_else(|| panic!("{diagnostics:?}"));
+        let declared = &short.related_information[0].location;
+        assert_eq!(declared.uri, "");
+        assert_eq!(span(declared.range), ((1, 6), (1, 7)));
+        let link = workspace
+            .definition(uri, (4, 10).into())
+            .expect("expected a definition at that position");
+        assert_eq!(link.target_uri, "");
+        assert_eq!(span(link.target_selection_range), ((1, 0), (1, 2)));
+    }
+
     #[test]
     fn definition_resolves_same_routine_label_call() {
         let workspace = Workspace::new();
@@ -2489,6 +2670,80 @@ mod tests {
         let label = workspace.definition("A.cls".to_string(), (2, 5).into());
         let label = label.map(|link| span(link.target_selection_range));
         assert_eq!(label, Some(((3, 0), (3, 4))));
+    }
+
+    // `Second`'s labels, each named once by a `Goto`, a `Do` and a `$ZTRAP`.
+    const LABELS: &str = "Class Test.Labels {\nClassMethod First() {\n quit\n}\nClassMethod Second(x) {\n goto:x Done\n do Sub\n set $ZTRAP = \"Trap\"\n quit\nSub\n quit\nTrap\n quit\nDone\n quit\n}\n}\n";
+
+    #[test]
+    fn definition_resolves_a_label_of_a_class_method() {
+        let workspace = Workspace::new();
+        let uri = "Labels.cls".to_string();
+        workspace.open(uri.clone(), LABELS.to_string());
+        for (at, label) in [
+            ((5, 9), ((13, 0), (13, 4))),
+            ((6, 5), ((9, 0), (9, 3))),
+            ((7, 15), ((11, 0), (11, 4))),
+        ] {
+            let link = workspace
+                .definition(uri.clone(), at.into())
+                .expect("expected a definition at that position");
+            assert_eq!(span(link.target_selection_range), label, "{at:?}");
+            assert_eq!(span(link.target_range), label, "{at:?}");
+        }
+    }
+
+    #[test]
+    fn references_find_a_label_of_a_class_method_from_either_end() {
+        let workspace = Workspace::new();
+        let uri = "Labels.cls".to_string();
+        workspace.open(uri.clone(), LABELS.to_string());
+        let lines = |at: (usize, usize)| {
+            let mut lines: Vec<u32> = (workspace.references(uri.clone(), at.into(), true).iter())
+                .map(|l| l.range.start.line)
+                .collect();
+            lines.sort();
+            lines
+        };
+        assert_eq!(lines((5, 9)), [5, 13]);
+        assert_eq!(lines((13, 1)), [5, 13]);
+        // A label of the same name at the same place in another method is another label.
+        let twins = "Twins.cls".to_string();
+        workspace.open(
+            twins.clone(),
+            "Class Test.Twins {\nClassMethod A() {\n goto Done\nDone\n quit\n}\nClassMethod B() {\n goto Done\nDone\n quit\n}\n}\n"
+                .to_string(),
+        );
+        let found = workspace.references(twins, (2, 7).into(), true);
+        let mut lines: Vec<u32> = found.iter().map(|l| l.range.start.line).collect();
+        lines.sort();
+        assert_eq!(lines, [2, 3]);
+    }
+
+    #[test]
+    fn a_label_a_macro_pastes_as_line_and_target_is_listed_once() {
+        let workspace = Workspace::new();
+        let uri = "Mac.cls".to_string();
+        workspace.open(
+            uri.clone(),
+            "Class Test.Mac {\nClassMethod Run() {\n#define Jump(%l) goto %l ##continue\n%l quit\n $$$Jump(Out)\n}\n}\n"
+                .to_string(),
+        );
+        let found = workspace.references(uri, (4, 10).into(), true);
+        let spans: Vec<_> = found.iter().map(|l| span(l.range)).collect();
+        assert_eq!(spans, [((4, 9), (4, 12))]);
+    }
+
+    #[test]
+    fn a_label_in_a_macros_text_has_no_definition() {
+        let workspace = Workspace::new();
+        let uri = "Mac.cls".to_string();
+        workspace.open(
+            uri.clone(),
+            "Class Test.Mac {\nClassMethod Run() {\n#define Mark Done quit\n goto Done\n$$$Mark\n}\n}\n"
+                .to_string(),
+        );
+        assert!(workspace.definition(uri, (3, 7).into()).is_none());
     }
 
     #[test]
@@ -3503,6 +3758,129 @@ mod tests {
                 .map(|l| l.target_uri),
             Some("B.cls".to_string())
         );
+    }
+
+    // Whether SQL finds each name in `Demo`, a stored procedure when written `Name()` and a table
+    // otherwise: asked as a check asks, and by a statement of a routine opened anew, which must
+    // agree.
+    fn sql_finds<const N: usize>(workspace: &Workspace, names: [&str; N]) -> [bool; N] {
+        use check::sql::resolve::Lookup;
+        names.map(|name| {
+            let procedure = name.strip_suffix("()");
+            let asked = {
+                let this = workspace.borrow();
+                let env = WorkspaceEnv::new(&this);
+                match procedure {
+                    Some(name) => matches!(env.sql_procedure("Demo", name), Lookup::Found(_)),
+                    None => matches!(env.sql_table("Demo", name), Lookup::Found(_)),
+                }
+            };
+            let (statement, code) = match procedure {
+                Some(_) => (format!("CALL Demo.{name}"), "A2957"),
+                None => (format!("SELECT COUNT(*) INTO :n FROM Demo.{name}"), "A3261"),
+            };
+            let uri = "Asks.mac".to_string();
+            workspace.close(uri.clone());
+            workspace.open(
+                uri.clone(),
+                format!("ROUTINE Asks\n\t&sql({statement})\n\tQuit\n"),
+            );
+            let reported = workspace.diagnostics(uri).iter().any(|d| d.code == code);
+            assert_eq!(asked, !reported, "{statement}");
+            asked
+        })
+    }
+
+    #[test]
+    fn sql_names_follow_the_edit_of_the_class_declaring_them() {
+        let workspace = Workspace::new();
+        let edit = |table: &str, method: &str| {
+            let text = format!(
+                "Class Demo.P Extends %Persistent [ SqlTableName = {table} ] {{\nClassMethod M() [ {method} ] {{\n}}\n}}\n"
+            );
+            workspace.open("P.cls".to_string(), text);
+        };
+        let found = || sql_finds(&workspace, ["Was()", "Now()", "Old", "New"]);
+        edit("Old", "SqlName = Was");
+        assert_eq!(found(), [false, false, true, false]);
+        edit("Old", "SqlName = Was, SqlProc");
+        assert_eq!(found(), [true, false, true, false]);
+        edit("Old", "SqlName = Now, SqlProc");
+        assert_eq!(found(), [false, true, true, false]);
+        edit("New", "SqlName = Now, SqlProc");
+        assert_eq!(found(), [false, true, false, true]);
+        edit("New", "SqlName = Now");
+        assert_eq!(found(), [false, false, false, true]);
+    }
+
+    // The environment has the class too, as a table under its own name: an entry left behind
+    // would still resolve to a class, and so answer.
+    #[test]
+    fn a_sql_name_is_gone_once_the_class_declaring_it_closes() {
+        let workspace = Workspace::new();
+        let declarations = format!(
+            r#"{{"version":"{}","namespace":"USER","classes":{{"Demo.P":{{"header":"Class Demo.P Extends %Persistent","members":[]}}}},"includes":{{}},"routines":{{}}}}"#,
+            declared::DECLARATIONS_VERSION
+        );
+        workspace
+            .set_env(vec![bindings::Env::Declarations(declarations.into_bytes())])
+            .unwrap();
+        workspace.open(
+            "P.cls".to_string(),
+            "Class Demo.P Extends %Persistent [ SqlTableName = Mine ] {\nClassMethod M() [ SqlName = Proc, SqlProc ] {\n}\n}\n"
+                .to_string(),
+        );
+        assert_eq!(sql_finds(&workspace, ["Proc()", "Mine"]), [true, true]);
+        workspace.close("P.cls".to_string());
+        assert_eq!(sql_finds(&workspace, ["Proc()", "Mine"]), [false, false]);
+    }
+
+    #[test]
+    fn a_sql_name_is_found_once_a_class_declaring_it_opens() {
+        let workspace = Workspace::new();
+        assert_eq!(sql_finds(&workspace, ["Proc()", "Tab"]), [false, false]);
+        workspace.open(
+            "P.cls".to_string(),
+            "Class Demo.P Extends %Persistent [ SqlTableName = Tab ] {\nClassMethod M() [ SqlName = Proc, SqlProc ] {\n}\n}\n"
+                .to_string(),
+        );
+        assert_eq!(sql_finds(&workspace, ["Proc()", "Tab"]), [true, true]);
+    }
+
+    #[test]
+    fn of_two_same_named_classes_the_one_indexed_gives_the_sql_names() {
+        let workspace = Workspace::new();
+        let open = |uri: &str, name: &str| {
+            let text = format!(
+                "Class Demo.P {{\nClassMethod M() [ SqlName = {name}, SqlProc ] {{\n}}\n}}\n"
+            );
+            workspace.open(uri.to_string(), text);
+        };
+        let found = || sql_finds(&workspace, ["FromA()", "FromB()"]);
+        open("A.cls", "FromA");
+        assert_eq!(found(), [true, false]);
+        open("B.cls", "FromB");
+        assert_eq!(found(), [false, true]);
+        workspace.close("B.cls".to_string());
+        assert_eq!(found(), [true, false]);
+    }
+
+    #[test]
+    fn the_sql_index_is_kept_while_no_class_document_changes() {
+        let workspace = Workspace::new();
+        let class = "Class Demo.P {\nClassMethod M() [ SqlProc ] {\n}\n}\n";
+        workspace.open("P.cls".to_string(), class.to_string());
+        assert_eq!(sql_finds(&workspace, ["P_M()"]), [true]);
+        workspace.open("P.cls".to_string(), class.to_string());
+        workspace.open("R.mac".to_string(), "ROUTINE R\n\tQuit\n".to_string());
+        workspace.open("I.inc".to_string(), "ROUTINE I [Type=INC]\n".to_string());
+        workspace.close("R.mac".to_string());
+        workspace.close("I.inc".to_string());
+        workspace.set_env(vec![]).unwrap();
+        workspace.set_style(None, None).unwrap();
+        workspace.set_inlay_hints(Default::default());
+        workspace.set_diagnostics(vec![]).unwrap();
+        assert!(workspace.borrow().sql_index.borrow().is_some());
     }
 
     // `%flag` inside the pasted argument is the caller's variable, not `Has`'s second parameter.
