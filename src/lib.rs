@@ -1139,8 +1139,9 @@ impl bindings::GuestWorkspace for Workspace {
         let olc = OLC::new(&text);
         let fixes = this.reported(&uri).fixes;
         // Of two fixes whose edits overlap, one run makes the first. Where two put text at one
-        // place, the later fix's comes first: it is the inner one's (`For i=1:1:3 Do Step:x`:
-        // the argument, then the `}`).
+        // place, the later fix's comes first, the inner one's (`For i=1:1:3 Do Step:x`: the
+        // argument, then the `}`), and a line break comes last: it parts that place from what
+        // follows.
         let (mut taken, mut made) = (BTreeSet::new(), vec![]);
         for (_, fix) in fixes.iter() {
             let clear = |edit: &format::Edit| {
@@ -1153,7 +1154,7 @@ impl bindings::GuestWorkspace for Workspace {
             }
         }
         let mut edits: Vec<_> = made.into_iter().rev().flatten().collect();
-        edits.sort_by_key(|edit| (edit.start, edit.end));
+        edits.sort_by_key(|edit| (edit.start, edit.end, edit.text.trim().is_empty()));
         Some(edits.iter().map(|edit| edit.text_edit(&olc)).collect())
     }
 
