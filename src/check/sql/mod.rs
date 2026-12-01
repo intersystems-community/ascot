@@ -742,8 +742,8 @@ mod tests {
         }
     }
 
-    // IRIS compiles no class whose superclass is missing, so no document shows this: a class may
-    // project a table when its first superclass is one nobody can see, not when another is.
+    // A class may project a table when its first superclass is one nobody can see, not when
+    // another is. IRIS refuses to compile either (ERROR #5373).
     #[test]
     fn a_first_superclass_nobody_can_see_may_give_a_class_a_table() {
         use crate::bindings::GuestWorkspace;
