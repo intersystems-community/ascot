@@ -255,8 +255,8 @@ pub struct WorkspaceStruct {
     pub(crate) iris_includes: RefCell<HashMap<String, Option<macro_expand::Include>>>,
     // `CLASS_IMPLICIT_INCLUDES` expanded once, since every class gets the same result.
     pub(crate) implicit_definitions: RefCell<Option<(MacroDefinitions, HashSet<String>)>>,
-    // The SQL names the classes project, built on first use from each class's own parse alone, so
-    // dropped only when a class document is opened, changed or closed.
+    // The SQL names the classes project, built on first use from each indexed class's own parse
+    // alone, so dropped only when a class document is opened, changed or closed.
     pub(crate) sql_index: RefCell<Option<check::sql::resolve::Index>>,
 }
 
