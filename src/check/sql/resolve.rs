@@ -194,7 +194,7 @@ impl<'a> WorkspaceEnv<'a> {
                     seen.push(name.clone());
                     name = self.qualify_class_name(&first.it, Some(&name));
                 }
-                // An IRIS class's is the compiled one, inherited already.
+                // Its class type is the compiled one, inherited already.
                 Some(Class::Iris(info)) => return Some(info.class_type == persistent),
                 Some(Class::Unknown(_)) | None if name == "%Library.Persistent" => {
                     return Some(true);
