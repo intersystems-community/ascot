@@ -229,7 +229,7 @@ pub type LGapXLGap<T> = Wrap<LGap, T, LGap>;
 // A list's comma, with the whitespace a list allows on each side kept as ranges, for the style.
 pub type CommaSep<Before, After = Before> = Wrap<Ranged<Before>, StringEq!(","), Ranged<After>>;
 
-// A comma between two present items: its offset, and the whitespace on each side.
+// A comma between two present items: its offset, and the blanks that touch it on each side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommaAt {
     pub start: usize,
@@ -237,25 +237,36 @@ pub struct CommaAt {
     pub after: usize,
 }
 
-impl<B, A> From<&CommaSep<B, A>> for CommaAt {
-    fn from(comma: &CommaSep<B, A>) -> Self {
-        CommaAt {
-            start: comma.prefix.end,
-            before: comma.prefix.end - comma.prefix.start,
-            after: comma.suffix.end - comma.suffix.start,
-        }
+impl CommaAt {
+    // None when a gap holds a line break: that is layout, not spacing.
+    fn of(before: &str, start: usize, after: &str) -> Option<CommaAt> {
+        let blank = |ch: &char| *ch == ' ' || *ch == '\t';
+        (!before.contains('\n') && !after.contains('\n')).then(|| CommaAt {
+            start,
+            before: before.chars().rev().take_while(blank).count(),
+            after: after.chars().take_while(blank).count(),
+        })
+    }
+
+    pub fn at<B: Print, A: Print>(comma: &CommaSep<B, A>) -> Option<CommaAt> {
+        let (before, after) = (comma.prefix.print(), comma.suffix.print());
+        CommaAt::of(&before, comma.prefix.end, &after)
     }
 }
 
-// A list's commas, leaving out those next to an omitted item (`$lb(1,,3)`), which no spacing fits.
-pub fn commas_of<T, B, A>(list: &VecSep<T, CommaSep<B, A>>) -> Vec<CommaAt> {
+// A list's commas, leaving out those next to an omitted item (`$lb(1,,3)`, `..Run(,x)`), which no
+// spacing fits.
+pub fn commas_of<T: Print, B: Print, A: Print>(list: &VecSep<T, CommaSep<B, A>>) -> Vec<CommaAt> {
     let empty_item = |i: usize| {
-        list.seps.get(i).map(|next| next.prefix.start)
-            == list.seps.get(i.wrapping_sub(1)).map(|prev| prev.suffix.end)
+        let (prev, next) = (list.seps.get(i.wrapping_sub(1)), list.seps.get(i));
+        match prev.zip(next) {
+            Some((prev, next)) => next.prefix.start == prev.suffix.end,
+            None => (list.items.get(i)).is_some_and(|item| item.print().is_empty()),
+        }
     };
     (list.seps.iter().enumerate())
         .filter(|&(i, _)| !empty_item(i) && !empty_item(i + 1))
-        .map(|(_, comma)| comma.into())
+        .filter_map(|(_, comma)| CommaAt::at(comma))
         .collect()
 }
 
@@ -4281,10 +4292,9 @@ fn arg_commas(args: &GenericFunArgs) -> Vec<CommaAt> {
     let present = |arg: &ArgOf<Option<FunArg>>| arg.wrapped.start < arg.wrapped.end;
     (list.seps.iter().zip(list.items.windows(2)))
         .filter(|(_, pair)| pair.iter().all(present))
-        .map(|(comma, pair)| CommaAt {
-            start: comma.start,
-            before: comma.start - pair[0].wrapped.end,
-            after: pair[1].wrapped.start - comma.end,
+        .filter_map(|(comma, pair)| {
+            let (before, after) = (pair[0].suffix.as_str(), pair[1].prefix.as_str());
+            CommaAt::of(before, comma.start, after)
         })
         .collect()
 }

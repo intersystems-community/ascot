@@ -6,8 +6,8 @@
 //! `Label+offset` reaches or crosses the line: in a method that is a procedure block, unless a
 //! method that is none follows it in the class, and in a routine's procedure block that no label
 //! of the old kind, no command line and no comment line outside a procedure follows. Function
-//! keywords and the commas inside parentheses stay the type check's to report: they sit in
-//! expressions, which only it walks.
+//! keywords and the commas of a list are the type check's to find, since only it walks
+//! expressions: it files them with the pass's.
 
 use std::ops::Deref;
 
@@ -25,7 +25,7 @@ use crate::{
     style::Styles,
 };
 
-type Span = std::ops::Range<usize>;
+pub(crate) type Span = std::ops::Range<usize>;
 
 /// A style rule broken at `range`, with the one edit that satisfies it, when one does.
 pub(crate) struct Finding {
@@ -43,6 +43,26 @@ pub(crate) struct Edit {
 }
 
 impl Finding {
+    // The finding shown at `at`, where `spot`, the text a fix would replace, is the document's
+    // own; `fix` is the text to put there, when one edit satisfies the rule. Both are ranges of
+    // the text `map` expanded, behind which nothing is known from `map.uncertain` on.
+    pub(crate) fn of(
+        map: Option<&SourceMap>,
+        kind: TypeErrorKind,
+        at: Span,
+        spot: Span,
+        fix: Option<String>,
+    ) -> Option<Finding> {
+        let (range, spot) = match map {
+            Some(map) if map.uncertain.is_some_and(|from| from <= at.start) => return None,
+            Some(map) => (map.map_range(at)?.0, map.editable(spot)?),
+            None => (at, spot),
+        };
+        let (start, end) = (spot.start, spot.end);
+        let edit = fix.map(|text| Edit { start, end, text });
+        Some(Finding { kind, range, edit })
+    }
+
     pub(crate) fn diagnostic(self, olc: &OLC) -> Diagnostic {
         let range = olc.span(self.range.start, self.range.end);
         self.kind.at(range).into()
@@ -109,14 +129,22 @@ pub(crate) fn findings_body(
     pass.findings
 }
 
+/// The longest line IRIS takes in a class and in a routine, in UTF-16 units (measured: a method
+/// line of 32,768 is refused with `<MAXSTRING>` when the class is saved, a routine line of 65,536
+/// when it is compiled).
+pub(crate) const CLASS_LINE: usize = 32_767;
+pub(crate) const ROUTINE_LINE: usize = 65_535;
+
 /// The diagnostic of every finding in `text`, which `olc` indexes, added to `diagnostics`, and
 /// every fix: the findings with an edit, each with its diagnostic, in the order of the edits, of
 /// which two may overlap. The pass reads no line end behind a method's last line or the text's:
-/// a line added there ends as that line does in `text`, or as the lines of `text` do.
+/// a line added there ends as that line does in `text`, or as the lines of `text` do. A finding
+/// whose edit could take a line past `limit` keeps no fix.
 pub(crate) fn fixes(
     findings: Vec<Finding>,
     text: &str,
     olc: &OLC,
+    limit: usize,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<(Diagnostic, Edit)> {
     let crlf = |at: usize| match text[at..].split_once('\n') {
@@ -136,7 +164,28 @@ pub(crate) fn fixes(
         diagnostics.push(diagnostic);
     }
     fixes.sort_by_key(|(_, edit)| (edit.start, edit.end));
-    fixes
+    // Edits on one line, or on lines one of them joins, are judged together, by those lines as
+    // written and what each edit adds: whichever of them a host makes, no line passes `limit`.
+    let units = |text: &str| text.encode_utf16().count();
+    let grown = |edit: &Edit| units(&edit.text).saturating_sub(units(&text[edit.start..edit.end]));
+    let joins = |edit: &Edit| text[edit.start..edit.end].contains('\n');
+    let line_end = |at: usize| text[at..].find('\n').map_or(text.len(), |end| at + end);
+    let mut within = Vec::with_capacity(fixes.len());
+    let mut fixes = fixes.into_iter().peekable();
+    while let Some(first) = fixes.next() {
+        let from = text[..first.1.start].rfind('\n').map_or(0, |end| end + 1);
+        let mut to = line_end(first.1.end);
+        let mut run = vec![first];
+        while let Some(next) = fixes.next_if(|(_, edit)| edit.start <= to) {
+            to = to.max(line_end(next.1.end));
+            run.push(next);
+        }
+        let made: usize = run.iter().map(|(_, edit)| grown(edit)).sum();
+        let fits = units(text[from..to].trim_end_matches('\r')) + made <= limit;
+        within
+            .extend((run.into_iter()).filter(|(_, edit)| fits || grown(edit) == 0 && !joins(edit)));
+    }
+    within
 }
 
 /// `text` with `edits`, as `Workspace::format` returns them, applied.
@@ -161,9 +210,10 @@ struct Pass<'a> {
     base: usize,
     style: &'a Styles,
     findings: Vec<Finding>,
-    // Behind a macro call IRIS computes that stands as a command: it may govern the rest of its
-    // line (measured: `##expression("if 0 ")` before a `For` block).
-    behind_call: bool,
+    // Where the first macro call IRIS computes that stands as a command on its source line starts:
+    // it may govern the rest of that line (measured: `##expression("if 0 ")` before a `For`
+    // block) or quote it, past the `}` of a block on the line (`##expression("write ""say ")`).
+    call: usize,
     // Where the edits found so far start a new line.
     breaks: Vec<usize>,
 }
@@ -199,7 +249,7 @@ impl<'a> Pass<'a> {
             base,
             style,
             findings: vec![],
-            behind_call: false,
+            call: usize::MAX,
             breaks: vec![],
         }
     }
@@ -213,20 +263,15 @@ impl<'a> Pass<'a> {
         self.map.editable(self.expanded(span)).is_some()
     }
 
-    // The finding shown at `at`, where `spot`, the text a fix would replace, is the document's
-    // own; `fix` is the text to put there, when one edit satisfies the rule.
     fn report(&mut self, kind: TypeErrorKind, at: Span, spot: Span, fix: Option<String>) {
         let (at, spot) = (self.expanded(at), self.expanded(spot));
-        if self.behind_call || self.map.uncertain.is_some_and(|from| from <= at.start) {
-            return;
+        if !self.behind_call(at.start) {
+            (self.findings).extend(Finding::of(Some(self.map), kind, at, spot, fix));
         }
-        let (Some(spot), Some((range, _))) = (self.map.editable(spot), self.map.map_range(at))
-        else {
-            return;
-        };
-        let (start, end) = (spot.start, spot.end);
-        let edit = fix.map(|text| Edit { start, end, text });
-        self.findings.push(Finding { kind, range, edit });
+    }
+
+    fn behind_call(&self, at: usize) -> bool {
+        self.call < at && self.map.source_line(self.call) == self.map.source_line(at)
     }
 
     fn slice(&self, span: Span) -> &'a str {
@@ -342,22 +387,22 @@ impl<'a> Pass<'a> {
     }
 
     fn routine_main(&mut self, main: &RoutineMain, ctx: Ctx) {
-        self.new_per_block(lines_of(main).flat_map(before_call));
         for line in lines_of(main) {
             self.command_line(line, ctx);
         }
+        self.new_per_block(lines_of(main).flat_map(before_call));
     }
 
     fn procedure_body(&mut self, body: &ProcedureBody, ctx: Ctx) {
-        let line_n = body.main.line_n.iter().flat_map(|l| l.items.iter());
-        let line_1 = body.main.line_1.iter().flat_map(before_call);
-        self.new_per_block(line_1.chain(line_n.flat_map(before_call)));
         if let Some(line) = &body.main.line_1 {
             self.command_line(line, ctx);
         }
         for line in body.main.line_n.iter().flat_map(|l| l.items.iter()) {
             self.command_line(line, ctx);
         }
+        let line_n = body.main.line_n.iter().flat_map(|l| l.items.iter());
+        let line_1 = body.main.line_1.iter().flat_map(before_call);
+        self.new_per_block(line_1.chain(line_n.flat_map(before_call)));
         self.elements(
             body.subroutines.iter().flat_map(|subs| subs.items.iter()),
             ctx,
@@ -409,6 +454,15 @@ impl<'a> Pass<'a> {
         if !line.periods.is_empty() {
             return;
         }
+        if let Some(first) = commands_of(line).next() {
+            let kw = first.keywords(first.start).into_iter().next();
+            let end = kw.map_or(first.end, |kw| kw.start + kw.text.len());
+            let end = end.min(self.line(first.start).end - self.base);
+            self.indentation(first.start..end, ctx.depth);
+        }
+        for command in commands_of(line) {
+            self.command(command, ctx);
+        }
         if let Some(max) = self.style.rules.max_commands_per_line {
             // What the document wrote: a macro call is one command, and none counts behind one
             // left as written.
@@ -424,23 +478,13 @@ impl<'a> Pass<'a> {
                 self.report(TypeErrorKind::CommandsPerLine { max }, at, gap(pair), None);
             }
         }
-        if let Some(first) = commands_of(line).next() {
-            let kw = first.keywords(first.start).into_iter().next();
-            let end = kw.map_or(first.end, |kw| kw.start + kw.text.len());
-            let end = end.min(self.line(first.start).end - self.base);
-            self.indentation(first.start..end, ctx.depth);
-        }
-        let behind_call = self.behind_call;
-        for command in commands_of(line) {
-            self.command(command, ctx);
-        }
-        self.behind_call = behind_call;
         if let Some(last) = commands_of(line).last() {
             self.comments(last.end, ctx.depth);
         }
     }
 
     fn command(&mut self, command: &Ranged<Command>, ctx: Ctx) {
+        self.parts(command, ctx);
         for kw in command.keywords(command.start) {
             let Some(expected) = self.style.keywords.expected(&kw) else {
                 continue;
@@ -449,6 +493,9 @@ impl<'a> Pass<'a> {
             let kind = keyword_style(&kw, &expected);
             self.report(kind, at.clone(), at, Some(expected));
         }
+    }
+
+    fn parts(&mut self, command: &Ranged<Command>, ctx: Ctx) {
         let in_loop = Ctx {
             in_loop: true,
             ..ctx
@@ -528,7 +575,9 @@ impl<'a> Pass<'a> {
                 let (at, first) = (command.start..command.end, command.start..command.start + 1);
                 self.report(TypeErrorKind::QuitExits, at, first, None);
             }
-            Command::CallMacro(_) => self.behind_call = true,
+            Command::CallMacro(_) if !self.behind_call(self.base + command.start) => {
+                self.call = self.base + command.start
+            }
             _ => {}
         }
     }
@@ -608,18 +657,11 @@ impl<'a> Pass<'a> {
         }
     }
 
+    // A block's braces against the style, around the walk of its body: whether a line break sits
+    // between each pair of neighbours the style has an opinion on. A `#dim` owns its line, and a
+    // dotted line its dots: IRIS refuses a brace joined to either, so that join is not asked for.
     fn curry<G>(&mut self, curry: &CurryBlock<G>, ctx: Ctx) {
         self.comments(curry.gap.start, ctx.depth);
-        self.braces(curry, ctx);
-        let depth = ctx.depth + 1;
-        self.comments(curry.block.start + 1, depth);
-        self.procedure_body(&curry.block.wrapped, Ctx { depth, ..ctx });
-    }
-
-    // A block's braces against the style: whether a line break sits between each pair of
-    // neighbours the style has an opinion on. A `#dim` owns its line, and a dotted line its dots:
-    // IRIS refuses a brace joined to either, so that join is not asked for.
-    fn braces<G>(&mut self, curry: &CurryBlock<G>, ctx: Ctx) {
         let (open, close) = (curry.block.start, curry.block.end - 1);
         self.indentation(open..open + 1, ctx.depth);
         self.indentation(close..close + 1, ctx.depth);
@@ -670,6 +712,9 @@ impl<'a> Pass<'a> {
                 },
             );
         }
+        let depth = ctx.depth + 1;
+        self.comments(curry.block.start + 1, depth);
+        self.procedure_body(&curry.block.wrapped, Ctx { depth, ..ctx });
         if let (Some(wanted), Some((last, dotted))) =
             (rules.close_brace.and_then(|b| b.newline_before), last)
             && (wanted || !dotted && !matches!(**last, Command::Dim(_)))

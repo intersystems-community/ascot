@@ -26,7 +26,7 @@ Use it as a [**CLI** tool](#ascot-as-a-cli-tool), from **AI agents** via
   hover.
 - **Inlay Hints**: inferred types, argument names, and parameter default
   values shown inline.
-- **Formatting**: code brought to the configured style, keyword spelling,
+- **Formatting**: code brought to the configured style, spelling, commas,
   indentation and brace placement, from every host: `ascot format` on the CLI,
   `Workspace::format` in the library, the WIT `format` and `code-actions`
   exports, LSP formatting and code actions (a quick fix per style finding that
@@ -157,17 +157,20 @@ ascot format --style <FILE> [--iris ...] [--root DIR] [-d VERB:TARGETS]... [--ch
 ```
 
 Rewrites every `.cls`/`.mac`/`.int` file under each `PATH` to the [style](#style):
-command keywords take the form and case the `command` rules give them, a
-block's braces, its first command and an `Else`, `ElseIf` or `Catch` after it go
+command keywords, function names and system variables take the form and case
+the `command`, `function` and `variable` rules give them, a list's commas take
+the spacing of `spaceAfterComma`, a block's braces, its first command and
+an `Else`, `ElseIf` or `Catch` after it go
 on a line of their own or not as `openBrace` and `closeBrace` say, and each
-line sits at the depth `indent` gives it. Keywords and indentation are fixed
+line sits at the depth `indent` gives it. Keywords, commas and indentation are fixed
 anywhere. A line is added or removed only where no `Label+offset` can reach: in
 a class, in a method that is a procedure block, unless a method that is none
 comes after it by name; in a routine, in a procedure that no label, command
 line or comment line outside a procedure follows (a `#;` or `##;` comment, a
 `///` at column 0 and an include file's `;` or `//` comment leave no line and do
 not count). A line is added only under a style with an `indent` unit, which
-indents it. What `-d` or an `@ascot:` line
+indents it. No fix makes a line longer than IRIS takes: 65,535 characters in a
+routine, 32,767 in a class. What `-d` or an `@ascot:` line
 [switches off](#diagnostics-filter) is not reported and so not fixed.
 `--check` writes nothing and exits non-zero listing the files that would change.
 
