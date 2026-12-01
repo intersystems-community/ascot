@@ -70,6 +70,7 @@ impl Edit {
 /// The findings of a routine as `map` expanded it, where they are placed.
 pub(crate) fn findings_rtn(rtn: &cos::Routine, map: &SourceMap, style: &Styles) -> Vec<Finding> {
     let mut pass = Pass::new(map, 0, style);
+    pass.comments(pass.line(0).end, 1);
     pass.routine_main(&rtn.main, Ctx::new(false));
     let elements: Vec<_> = (rtn.subroutines.iter())
         .flat_map(|subs| subs.items.iter())
@@ -101,6 +102,7 @@ pub(crate) fn findings_body(
     style: &Styles,
 ) -> Vec<Finding> {
     let mut pass = Pass::new(map, base, style);
+    pass.comments(0, 1);
     pass.procedure_body(body, Ctx::new(block));
     pass.findings
 }
@@ -287,9 +289,17 @@ impl<'a> Pass<'a> {
         }
         let kind = TypeErrorKind::Indentation {
             wanted: described(&wanted, unit, false),
-            found: described(found, unit, true),
+            found: described(found, unit, depth > 0),
         };
         self.report(kind, at, spot, Some(wanted));
+    }
+
+    // The `indent` rule for the comment lines of their own in the gap that starts at `from`.
+    fn comments(&mut self, from: usize, depth: usize) {
+        let units = cos::gap_units(self.slice(from..self.text.len() - self.base));
+        for i in (0..units.len()).filter(|&i| comment_line(&units, i)) {
+            self.indentation(from + units[i].start..from + units[i].end, depth);
+        }
     }
 
     fn routine_main(&mut self, main: &RoutineMain, ctx: Ctx) {
@@ -326,12 +336,17 @@ impl<'a> Pass<'a> {
                     let (open, close) = (procedure.body.start, procedure.body.end - 1);
                     self.indentation(open..open + 1, 0);
                     self.indentation(close..close + 1, 0);
+                    self.comments(open + 1, ctx.depth);
                     self.procedure_body(&procedure.body.wrapped, ctx);
+                    self.comments(close + 1, ctx.depth);
                     if let Some(trailer) = &procedure.trailer {
                         self.routine_main(&trailer.lines, ctx);
                     }
                 }
-                cos::RoutineElement::Subroutine(label) => self.routine_main(&label.body, ctx),
+                cos::RoutineElement::Subroutine(label) => {
+                    self.comments(label.body.start, ctx.depth);
+                    self.routine_main(&label.body, ctx);
+                }
             }
         }
     }
@@ -371,6 +386,7 @@ impl<'a> Pass<'a> {
         if let Some(first) = commands_of(line).next() {
             let kw = first.keywords(first.start).into_iter().next();
             let end = kw.map_or(first.end, |kw| kw.start + kw.text.len());
+            let end = end.min(self.line(first.start).end - self.base);
             self.indentation(first.start..end, ctx.depth);
         }
         let behind_call = self.behind_call;
@@ -378,6 +394,9 @@ impl<'a> Pass<'a> {
             self.command(command, ctx);
         }
         self.behind_call = behind_call;
+        if let Some(last) = commands_of(line).last() {
+            self.comments(last.end, ctx.depth);
+        }
     }
 
     fn command(&mut self, command: &Ranged<Command>, ctx: Ctx) {
@@ -434,9 +453,16 @@ impl<'a> Pass<'a> {
             }
             Command::For(cos::ForCommand { bdy, .. }) => self.governed(kw(), bdy.as_ref(), in_loop),
             Command::Try(cos::TryCommand {
-                b1, kw_catch, b2, ..
+                b1,
+                dims,
+                kw_catch,
+                b2,
+                ..
             }) => {
                 self.block(b1, in_loop);
+                for dim in dims.iter().flat_map(|dims| dims.lines.iter()) {
+                    self.indentation(dim.start..dim.end, ctx.depth);
+                }
                 self.chain(close_brace_of(b1), kw_catch, "Catch", ctx);
                 self.block(b2, in_loop);
             }
@@ -539,8 +565,10 @@ impl<'a> Pass<'a> {
     }
 
     fn curry<G>(&mut self, curry: &CurryBlock<G>, ctx: Ctx) {
+        self.comments(curry.gap.start, ctx.depth);
         self.braces(curry, ctx);
         let depth = ctx.depth + 1;
+        self.comments(curry.block.start + 1, depth);
         self.procedure_body(&curry.block.wrapped, Ctx { depth, ..ctx });
     }
 
@@ -609,6 +637,7 @@ impl<'a> Pass<'a> {
 
     // `Else`, `ElseIf` or `Catch` (`keyword`, at `kw`) after the block whose `}` is at `close`.
     fn chain<K>(&mut self, close: Option<usize>, kw: &Ranged<K>, keyword: &'static str, ctx: Ctx) {
+        self.comments(close.map_or(kw.start, |close| close + 1), ctx.depth);
         self.indentation(kw.start..kw.end, ctx.depth);
         let rules = self.style.rules.close_brace;
         let (Some(close), Some(wanted)) = (close, rules.and_then(|b| b.newline_after)) else {
@@ -753,7 +782,7 @@ fn comment_line(units: &[Ranged<GapUnit>], i: usize) -> bool {
 }
 
 // `ws` as the message counts it, in `unit`'s kind of whitespace: `8 spaces`, `1 tab`, `spaces and
-// tabs`; the indentation `found` is a bare `6` when it is of that kind.
+// tabs`, `to column 0`; the indentation `found` is a bare `6` when it is of that kind.
 fn described(ws: &str, unit: &str, found: bool) -> String {
     let tab = unit.contains('\t');
     let own = ws.chars().filter(|&ch| (ch == '\t') == tab).count();
@@ -763,6 +792,7 @@ fn described(ws: &str, unit: &str, found: bool) -> String {
         format!("{n} {}{s}", if tab { "tab" } else { "space" })
     };
     match (own, other) {
+        (0, 0) if !found => "to column 0".to_string(),
         (n, 0) if found => n.to_string(),
         (n, 0) => name(n, tab),
         (0, n) => name(n, !tab),

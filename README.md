@@ -334,9 +334,11 @@ warning: R.mac:4:2-8 - Use `Return` to leave a method or procedure; `Quit` is fo
 `indent` sets the one level of indentation code is written with,
 `{ "indent": { "unit": "    " } }` for four spaces or `"\t"` for a tab: a
 method body's or a label's commands sit one level in, each `{ }` block adds
-one, and a brace on a line of its own sits at its block's depth. Lines of
-embedded SQL, HTML or Python, comments and a command's continuation lines are
-left as written. A fix that adds a line needs the unit, which indents it.
+one, and a brace on a line of its own sits at its block's depth, as does a
+comment line of its own at the depth of the code around it. Lines of embedded
+SQL, HTML or Python, `#;` comments, the lines of a longer `/* */` comment and a
+command's continuation lines are left as written. A fix that adds a line needs
+the unit, which indents it.
 
 Every rule is described in [STYLE.md](STYLE.md). [`style.json`](style.json) is
 the recommended style, commands long and lowercase, functions and system
