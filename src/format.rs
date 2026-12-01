@@ -856,6 +856,12 @@ impl<'a> Pass<'a> {
     }
 
     fn curry<G>(&mut self, curry: &CurryBlock<G>, ctx: Ctx) {
+        // A block whole on a line behind a macro call left as written may be no code to IRIS
+        // (measured: behind `#define N ##expression(42) // n`, `Set n=$$$N If y { Set r=1 }`
+        // compiles, and is refused once the block is spread over lines).
+        let (open, close) = (curry.block.start, self.base + curry.block.end);
+        let line = ctx.line || self.behind_kept(open) && close <= self.line(open).end;
+        let ctx = Ctx { line, ..ctx };
         self.comments(curry.gap.start, ctx.depth);
         self.braces(curry, ctx);
         let depth = ctx.depth + 1;
@@ -935,6 +941,9 @@ impl<'a> Pass<'a> {
             return;
         };
         let before = rules.and_then(|b| b.newline_before);
+        if wanted && self.behind_kept(close + 1) {
+            return;
+        }
         self.gap(
             wanted,
             close + 1..kw.start,
