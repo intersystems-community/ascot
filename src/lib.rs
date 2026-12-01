@@ -879,12 +879,11 @@ impl WorkspaceStruct {
         let lines = std::mem::take(&mut checked.line_filters);
         let shown = |diagnostic| self.diagnostic_filter.apply(&lines, diagnostic);
         let fixes = checked.fixes.iter();
-        checked.fixes = fixes
-            .filter_map(|(found, edit)| Some((shown(found.clone())?, edit.clone())))
-            .collect();
-        checked.diagnostics = (checked.diagnostics.into_iter())
-            .filter_map(shown)
-            .collect();
+        let fix = |(found, edit): &(Diagnostic, format::Edit)| {
+            Some((shown(found.clone())?, edit.clone()))
+        };
+        checked.fixes = fixes.filter_map(fix).collect();
+        checked.diagnostics = (checked.diagnostics.into_iter().filter_map(shown)).collect();
         checked
     }
 }
@@ -3155,27 +3154,21 @@ mod tests {
             end: (9, 0).into(),
         };
         // The `{` has two fixes over one text, and the `set` under the `@ascot:` line none.
-        let fixes = |workspace: &Workspace| -> (Vec<String>, Vec<String>) {
+        let fixes = |workspace: &Workspace| -> String {
             let actions = workspace.code_actions(uri.clone(), whole);
-            let edits = workspace.format(uri.clone()).unwrap();
-            (
-                (actions
-                    .iter()
-                    .map(|action| action.diagnostics[0].code.clone()))
-                .collect(),
-                edits.into_iter().map(|edit| edit.new_text).collect(),
-            )
+            let offered = actions.iter().map(|action| &*action.diagnostics[0].code);
+            let made = workspace.format(uri.clone()).unwrap();
+            let made = made.iter().map(|edit| format!("{:?}", edit.new_text));
+            offered
+                .chain([";"])
+                .map(str::to_string)
+                .chain(made)
+                .collect()
         };
-        let (offered, made) = fixes(&workspace);
-        assert_eq!(
-            (offered, made),
-            (vec!["S8215".into(), "S6829".into()], vec![" ".into()])
-        );
-        workspace
-            .set_diagnostics(vec!["off:S8215".to_string()])
-            .unwrap();
-        let (offered, made) = fixes(&workspace);
-        assert_eq!((offered, made), (vec!["S6829".into()], vec!["    ".into()]));
+        assert_eq!(fixes(&workspace), "S8215S6829;\" \"");
+        let off = vec!["off:S8215".to_string()];
+        workspace.set_diagnostics(off).unwrap();
+        assert_eq!(fixes(&workspace), "S6829;\"    \"");
     }
 
     #[test]

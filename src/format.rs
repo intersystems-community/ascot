@@ -79,14 +79,12 @@ pub(crate) fn findings_rtn(rtn: &cos::Routine, map: &SourceMap, style: &Styles) 
     // between (measured: behind `Plain` and `Proc() public { }`, `Do Plain+7` and `Do Proc+4` run
     // a line after the block, and an offset into the block is `<NOLINE>`).
     let pinned = |element: &&cos::RoutineElement| match element {
-        cos::RoutineElement::Procedure(procedure) => (procedure.trailer.iter())
+        cos::RoutineElement::Procedure(procedure) if map.uncertain.is_none() => (procedure.trailer)
+            .iter()
             .any(|trailer| lines_of(&trailer.lines).any(|line| line.commands.is_some())),
-        cos::RoutineElement::Subroutine(_) => true,
+        _ => true,
     };
-    let free = match map.uncertain {
-        Some(_) => elements.len(),
-        None => elements.iter().rposition(pinned).map_or(0, |last| last + 1),
-    };
+    let free = elements.iter().rposition(pinned).map_or(0, |last| last + 1);
     pass.elements(elements[..free].iter().copied(), Ctx::new(false));
     pass.elements(elements[free..].iter().copied(), Ctx::new(true));
     pass.findings
@@ -694,6 +692,7 @@ impl<'a> Pass<'a> {
         let (above, below) = units.split_at(last.map_or(0, |last| last + 1));
         let text = |units: &[Ranged<GapUnit>], depth| self.lines(span.start, units, depth);
         let (unit, blank) = (self.unit(), below.iter().all(is_blank));
+        let is_gap = |unit: &Ranged<GapUnit>| is_blank(unit) || is_break(unit);
         // IRIS refuses a `#;` comment behind code, which the grammar reads: left alone.
         let refused = (units.iter().take_while(|unit| !is_break(unit))).any(|unit| {
             use cos::LineCommentStart::HELineComment;
@@ -706,7 +705,7 @@ impl<'a> Pass<'a> {
             let indent = self.level(ctx.depth);
             fix = indent.map(|indent| format!("{}{indent}", self.line_break(span.start)));
         } else if !units.iter().any(|unit| matches!(**unit, GapUnit::Line(_))) {
-            let runs = units.chunk_by(|a, b| is_comment(a) == is_comment(b));
+            let runs = units.chunk_by(|a, b| is_gap(a) == is_gap(b));
             let join = |run: &[Ranged<GapUnit>]| match run.iter().any(is_break) {
                 true => " ".to_string(),
                 false => text(run, 0),
@@ -729,7 +728,10 @@ impl<'a> Pass<'a> {
             let own = self.lead(span.start - 1);
             let split = self.style.rules.close_brace.and_then(|b| b.newline_before);
             let lead = unit.filter(|_| own.is_some() || split == Some(true));
-            let first = above.iter().position(is_comment).unwrap_or_default();
+            let first = above
+                .iter()
+                .position(|unit| !is_gap(unit))
+                .unwrap_or_default();
             let below = match unit {
                 Some(unit) if blank => unit.repeat(ctx.depth),
                 _ => text(below, 0),
@@ -751,10 +753,9 @@ impl<'a> Pass<'a> {
 
 // What a join does at a line comment, which nothing can follow on its line: a brace steps over it.
 enum Step {
-    // The `{` behind the gap goes up, in front of the gap's first comment, with what stands up to
-    // this offset: nothing, or the blanks before code that shares its line and keeps a line.
+    // The `{` behind the gap, with the blanks up to this offset, goes in front of the first comment.
     Up(usize),
-    // The `}` before the gap goes down, behind the gap's comments.
+    // The `}` before the gap goes behind the last comment.
     Down,
 }
 
@@ -766,23 +767,15 @@ fn is_break(unit: &Ranged<GapUnit>) -> bool {
     matches!(**unit, GapUnit::Break(_))
 }
 
-fn is_comment(unit: &Ranged<GapUnit>) -> bool {
-    matches!(**unit, GapUnit::Range(_) | GapUnit::Line(_))
-}
-
 // Whether the unit at `i` is a comment the `indent` rule places as it does a command, when it
 // starts its line: `//` or `;`, or a `/* */` of one line that ends its line. A `#;` or `##;`
 // comment is the preprocessor's and stays, and so do the lines of a longer `/* */`.
 fn comment_line(units: &[Ranged<GapUnit>], i: usize) -> bool {
     use cos::LineCommentStart::{HELineComment, HHELineComment};
+    let rest = || units[i + 1..].iter().find(|unit| !is_blank(unit));
     match units.get(i).map(|unit| &**unit) {
-        Some(GapUnit::Line(comment)) => {
-            !matches!(comment.start, HELineComment(_) | HHELineComment(_))
-        }
-        Some(GapUnit::Range(comment)) => {
-            let rest = units[i + 1..].iter().find(|unit| !is_blank(unit));
-            !comment.0.as_str().contains('\n') && rest.is_some_and(is_break)
-        }
+        Some(GapUnit::Line(c)) => !matches!(c.start, HELineComment(_) | HHELineComment(_)),
+        Some(GapUnit::Range(c)) => !c.0.as_str().contains('\n') && rest().is_some_and(is_break),
         _ => false,
     }
 }
