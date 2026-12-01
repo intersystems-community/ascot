@@ -902,6 +902,42 @@ mod tests {
         }
     }
 
+    // What a class nobody can see declares is not known, so a declaration that comes after it on
+    // the way up the superclasses may not be the one the class has: it contests no other, and a
+    // call to its name is checked no further. IRIS refuses to compile the class (ERROR #5373).
+    #[test]
+    fn a_declaration_after_a_superclass_nobody_can_see_claims_its_name_only_maybe() {
+        use crate::bindings::GuestWorkspace;
+        let base = "Class Test.Base {\nClassMethod Count(a, b) [ SqlProc ] {\n Write a, b\n}\n}\n";
+        let first =
+            "Class Test.First Extends Test.Base {\nClassMethod Count(a, b) [ Abstract ] {\n}\n}\n";
+        let own = "ClassMethod Own(n) [ SqlName = Sub_Count, SqlProc ] {\n Write n\n}\n";
+        let call = "Class Test.Use {\nClassMethod Run() {\n &sql(SELECT Test.Sub_Count(1, 2, 3) INTO :m)\n Write m\n}\n}\n";
+        for (extends, expected) in [
+            ("Test.Base, Lib.Unseen", ["A8823", "A1935"]),
+            ("Lib.Unseen, Test.Base", ["", ""]),
+            // The implementation behind an abstract override, reached again past the class.
+            ("Test.First, Test.Base, Lib.Unseen", ["A8823", "A1935"]),
+            ("Test.First, Lib.Unseen, Test.Base", ["", ""]),
+        ] {
+            for (members, uri, expected) in
+                [(own, "Sub.cls", expected[0]), ("", "Use.cls", expected[1])]
+            {
+                let workspace = crate::Workspace::native(None, None);
+                let sub = format!("Class Test.Sub Extends ({extends}) {{\n{members}}}\n");
+                for (uri, text) in [("Base.cls", base), ("First.cls", first), ("Use.cls", call)] {
+                    workspace.open(uri.to_string(), text.to_string());
+                }
+                workspace.open("Sub.cls".to_string(), sub);
+                let codes: Vec<String> = (workspace.diagnostics(uri.to_string()).into_iter())
+                    .map(|diagnostic| diagnostic.code)
+                    .filter(|code| code != "A8061")
+                    .collect();
+                assert_eq!(codes.join(" "), expected, "{extends}, {uri}");
+            }
+        }
+    }
+
     fn names(occurrences: &[(String, bool)]) -> Vec<&str> {
         occurrences.iter().map(|(name, _)| name.as_str()).collect()
     }

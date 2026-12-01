@@ -4,6 +4,7 @@
 //! stored procedure is a class method or class query with `SqlProc`, named `Class_Member` or by
 //! its `SqlName`. The workspace is asked first, then IRIS.
 
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
@@ -95,7 +96,8 @@ struct SqlMember {
     // What `cls` projects it as.
     sql_name: String,
     is_query: bool,
-    takes: usize,
+    // How many arguments a call may pass; `None` where that is not known.
+    takes: Option<usize>,
     variadic: bool,
     // Whether it is a stored procedure; `None` where that is not known: a generator writes the
     // method's code, or IRIS's declarations leave open what `cls` has or what it projects.
@@ -118,11 +120,9 @@ impl Claim for SqlMember {
 fn claimed(claims: &[SqlMember]) -> Lookup<Option<ProcInfo>> {
     match claims {
         [] => Lookup::Missing,
-        // A lone workspace claim that may be none, as a generator's: found, and nothing more.
-        [only] if only.procedure.is_none() && only.location.is_some() => Lookup::Found(None),
-        [only] => Lookup::Found(Some(ProcInfo {
+        [only] => Lookup::Found(only.takes.map(|takes| ProcInfo {
             is_query: only.is_query,
-            takes: only.takes,
+            takes,
             variadic: only.variadic,
         })),
         _ => Lookup::Found(None),
@@ -570,21 +570,32 @@ impl<'a> WorkspaceEnv<'a> {
                 .map_or_else(|| default_procedure_name(cls, name), str::to_string)
         };
         let classes: Vec<_> = self.ancestry(cls).collect();
+        // What a class nobody can see declares is not known: `unseen` where `cls` has such a
+        // superclass, `passed` once the walk below is past one.
+        let unseen =
+            (classes.iter()).any(|(_, class)| matches!(class, None | Some(Class::Unknown(_))));
+        let passed = Cell::new(false);
+        // The names of which a later declaration may be the one `cls` has: after a method IRIS's
+        // declarations give it, which do not tell `Abstract`, and where a class nobody can see
+        // comes first.
+        let open = RefCell::new(HashSet::new());
         // Of each name `cls` has the first declaration met; in place of an abstract method it
         // inherits, the implementation of the class kept here until that is met.
         let mut awaited: HashMap<(bool, &str), Option<String>> = HashMap::new();
         let mut has = |key, origin: &str, is_abstract| match awaited.entry(key) {
             Entry::Vacant(first) => {
-                let other = (is_abstract && origin != cls).then(|| self.implemented(cls, key.1));
+                let other = (is_abstract && origin != cls)
+                    .then(|| self.implemented(cls, key.1))
+                    .flatten();
+                if passed.get() || other == Some(None) {
+                    open.borrow_mut().insert(key);
+                }
                 first.insert(other.flatten()).is_none()
             }
             Entry::Occupied(mut from) => {
                 from.get().as_deref() == Some(origin) && from.insert(None).is_some()
             }
         };
-        // IRIS's declarations do not tell `Abstract`: after a method they give `cls`, a later
-        // declaration of the name may be the one it has.
-        let mut open = HashSet::new();
         let mut members = vec![];
         for (origin, class) in &classes {
             match class {
@@ -628,25 +639,25 @@ impl<'a> WorkspaceEnv<'a> {
                             _ => continue,
                         };
                         let key = (is_query, m.name.it.as_str());
-                        let maybe = open.contains(&key);
-                        if !(has(key, origin, false) || maybe)
-                            || !sql.as_ref().is_some_and(|sql| sql.procedure)
-                        {
+                        let had = has(key, origin, false);
+                        let maybe = open.borrow().contains(&key);
+                        if !(had || maybe) || !sql.as_ref().is_some_and(|sql| sql.procedure) {
                             continue;
                         }
                         let projected = self.projects_query(cls, ty, origin);
                         if projected == Some(false) {
                             continue;
                         }
+                        let procedure = (certain && !maybe && projected.is_some()).then_some(true);
                         members.push(SqlMember {
                             cls: cls.to_string(),
                             origin: origin.clone(),
                             name: m.name.it.clone(),
                             sql_name: sql_name(origin, &m.name.it, sql),
                             is_query,
-                            takes,
+                            takes: procedure.map(|_| takes),
                             variadic,
-                            procedure: (certain && !maybe && projected.is_some()).then_some(true),
+                            procedure,
                             location: Some(Location::new(uri.clone(), m.name.range)),
                         });
                     }
@@ -665,16 +676,15 @@ impl<'a> WorkspaceEnv<'a> {
                             _ => None,
                         };
                         let key = (is_query, m.name.as_str());
-                        let mine = has(key, origin, false) || open.contains(&key);
+                        let mine = has(key, origin, false) || open.borrow().contains(&key);
                         if mine && !is_query {
-                            open.insert(key);
+                            open.borrow_mut().insert(key);
                         }
                         if !mine || procedure == Some(false) {
                             continue;
                         }
                         let ty = sig.t.as_deref().filter(|_| is_query).map(Ty::from);
-                        let projected = self.projects_query(cls, ty.as_ref(), origin);
-                        if projected == Some(false) {
+                        if self.projects_query(cls, ty.as_ref(), origin) == Some(false) {
                             continue;
                         }
                         members.push(SqlMember {
@@ -683,11 +693,13 @@ impl<'a> WorkspaceEnv<'a> {
                             name: m.name.clone(),
                             sql_name: sql_name(origin, &m.name, &sig.sql),
                             is_query,
-                            takes: sig.normal.len(),
+                            // `unseen`, not `passed`: IRIS may reach the class nobody can see
+                            // before a class met here earlier.
+                            takes: (!unseen).then(|| sig.normal.len()),
                             variadic: sig.variadic.is_some(),
                             // A class method may be abstract or a generator's, which IRIS's
                             // declarations do not tell.
-                            procedure: procedure.filter(|_| is_query && projected.is_some()),
+                            procedure: procedure.filter(|_| is_query && !unseen),
                             location: None,
                         });
                     }
@@ -695,7 +707,7 @@ impl<'a> WorkspaceEnv<'a> {
                     members[start..]
                         .sort_by(|a, b| (a.is_query, &a.name).cmp(&(b.is_query, &b.name)));
                 }
-                Some(Class::Unknown(_)) | None => {}
+                Some(Class::Unknown(_)) | None => passed.set(true),
             }
         }
         members
@@ -717,12 +729,15 @@ impl<'a> WorkspaceEnv<'a> {
 
     // IRIS 2026.2: of a method it does not declare, a class has the first declaration that is
     // not abstract, else the first, going up its superclasses in order and not above a class
-    // that declares the method. The class of that first one that is not abstract.
-    fn implemented(&self, cls: &str, method: &str) -> Option<String> {
+    // that declares the method. The class of that first one that is not abstract; `Some(None)`
+    // where one that may be it comes before, of which it is not known whether it is abstract.
+    fn implemented(&self, cls: &str, method: &str) -> Option<Option<String>> {
         let is_abstract = |class: &Option<Class>| match class {
             Some(Class::Workspace(_, details)) => {
                 match details.members.method.get(method).map(|m| &m.kind) {
-                    Some(MemberKindSpecificDetails::MethodOrClassMethod(m)) => Some(m.is_abstract),
+                    Some(MemberKindSpecificDetails::MethodOrClassMethod(m)) => {
+                        Some(Some(m.is_abstract))
+                    }
                     _ => None,
                 }
             }
@@ -730,12 +745,16 @@ impl<'a> WorkspaceEnv<'a> {
             Some(Class::Iris(info)) => (info.members.iter())
                 .filter(|m| matches!(m.kind, MemberKind::Method(_) | MemberKind::ClassMethod(_)))
                 .any(|m| m.name == method)
-                .then_some(false),
-            Some(Class::Unknown(_)) | None => None,
+                .then_some(None),
+            // A class nobody can see may declare the method.
+            Some(Class::Unknown(_)) | None => Some(None),
         };
-        (self.ancestry_up_to(cls, |class| is_abstract(class).is_some()))
-            .find(|(_, class)| is_abstract(class) == Some(false))
-            .map(|(origin, _)| origin)
+        (self.ancestry_up_to(cls, |class| is_abstract(class).is_some())).find_map(
+            |(origin, class)| match is_abstract(&class)? {
+                Some(true) => None,
+                known => Some(known.map(|_| origin)),
+            },
+        )
     }
 
     // Each of `mine`, the claims of `cls` in the order they count, that another contests, with
