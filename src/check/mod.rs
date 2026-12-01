@@ -2066,7 +2066,8 @@ fn check_if<'a>(
             check_branch(env, flow, thn);
             let mut flow = if_false;
             for eif in eifs {
-                if_false = if flow.is_live() || flow.looped() {
+                // An `ElseIf` no path reaches tests nothing.
+                if_false = if flow.is_live() {
                     check_and(&eif.cnds.first, &eif.cnds.remaining, env, &mut flow, true)?
                 } else {
                     flow.split()
@@ -2148,23 +2149,14 @@ fn check_while<'a>(
     range: bindings::Range,
     block: &impl CheckCommand,
 ) -> Result<(), QuasiTypeError> {
-    // The condition is re-evaluated every iteration, so it's part of each loop pass: the first
-    // (throwaway) pass primes whatever it writes (e.g. a `$LISTNEXT` by-ref pointer), and the
-    // second re-applies its refinement to the state the body left behind. The loop is left where
-    // the pass after the last would find it false: quietly, not `primed`, so `while 1` has no exit.
+    // The condition is re-evaluated every iteration, so it heads each loop pass. The loop is left
+    // where the last pass, which starts from every iteration's state, finds it false, so
+    // `while 1` has no exit.
     let if_false = std::cell::RefCell::new(None);
-    let condition = |flow: &mut Flow<'a>| check_and(&cnds.first, &cnds.remaining, env, flow, false);
     flow.with_loop(range, false, true, env, |flow| {
-        let mut next = flow.split();
-        condition(flow)?;
-        block.check(env, flow)?;
-        flow.merge_continues(range)?;
-        next.merge(flow.split()).with_range(|| range)?;
-        let mark = env.soft_diagnostics_mark();
-        let exit = env.with_hints_suppressed(|| condition(&mut next));
-        env.soft_diagnostics_since(mark);
-        if_false.replace(Some(exit?));
-        Ok(())
+        let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
+        if_false.replace(Some(exit));
+        block.check(env, flow)
     })?;
     match if_false.into_inner() {
         Some(if_false) => flow.merge_loop_exit(if_false),
@@ -2215,15 +2207,28 @@ fn check_for<'a>(
                 ranged,
             } = check_for_specs(env, flow, specs)?;
             let range = block.map(|b| env.range(b)).unwrap_or_default();
-            if let Left(local) = var.as_local(env, flow)? {
+            // The first iteration has the first value, a constant when a number spells it.
+            let (cos::ForSpec::Range { start: first, .. } | cos::ForSpec::Value(first)) =
+                &specs.items[0];
+            let first = first.print().trim().parse().ok().map(Const::Integer);
+            let local = var.as_local(env, flow)?.left();
+            if let Some(local) = local.clone() {
                 let name = local.name.clone();
-                flow.handle_set(local, declared.into(), env.range(var))?;
+                let first = first.map_or_else(|| declared.clone().into(), PowerTy::Const);
+                flow.handle_set(local, first, env.range(var))?;
                 if ranged {
                     flow.read(&name)?;
                 }
             }
             flow.with_loop(range, optional, infinite, env, |flow| {
-                block.map_or(Ok(()), |block| block.check(env, flow))
+                block.map_or(Ok(()), |block| block.check(env, flow))?;
+                flow.merge_continues(range)?;
+                // From the second iteration on it holds any value of the ranges or the list.
+                if let Some(local) = local.clone().filter(|_| flow.is_live()) {
+                    flow.handle_refine(local, declared.clone().into())
+                        .with_range(|| range)?;
+                }
+                Ok(())
             })
         }
         None => {
@@ -3198,10 +3203,11 @@ fn check_infix<'a, X>(
         }
         cos::InfixOperation::Other { op, rhs: rhs_node } => {
             let op = op.deref();
-            // `&&` and `||` leave their right operand unevaluated when the left one decides.
+            // `&&` and `||` leave their right operand unevaluated when the left one decides; a
+            // quiet pass walks it all the same, as it walks both branches of a constant `If`.
             if let (PowerTy::Const(c), cos::Operator::LA(_) | cos::Operator::LO(_)) = (&*lhs, op)
                 && c.truthy() == matches!(op, cos::Operator::LO(_))
-                && !flow.looped()
+                && !env.soft_diagnostics_suppressed()
             {
                 return Ok(PowerTy::Const(c.truthy().into()));
             }

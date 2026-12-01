@@ -1809,7 +1809,8 @@ type_error_kinds! {
     Unreachable,
     /// Every value the condition can hold is true, or every one is false, so one branch of the
     /// `If`, `ElseIf` or postconditional never runs. IRIS compiles and runs the code as written.
-    /// Remove the test, or let the value vary.
+    /// Remove the test, or let the value vary. Inside a loop, a condition that the first
+    /// iterations do not reach is not reported.
     ///
     /// ```objectscript compiles
     /// Class Demo.ConditionAlways

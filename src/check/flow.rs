@@ -81,9 +81,6 @@ struct Shared<'a> {
     // Set once an `if` branch's checking failed partway (see `check_branch`): the deferred "never
     // read"/"never assigned" reports can't be trusted after that.
     incomplete: Cell<bool>,
-    // Set by a loop: its two passes are not a fixed point, so a constant after it may not be one.
-    // Set from the start in an error handler, which the body's loops can enter.
-    looped: Cell<bool>,
 }
 
 struct LoopContext {
@@ -233,7 +230,7 @@ impl<'a> Flow<'a> {
 
     // Falls back to `current_range` for a `QuasiTypeError` that never picked up a more specific
     // one (e.g. it isn't tied to the expression currently being checked). A no-op during a
-    // loop's throwaway priming pass (see `WorkspaceEnv::suppress_soft_diagnostics`).
+    // quiet pass (see `WorkspaceEnv::suppress_soft_diagnostics`).
     pub(crate) fn add_soft_diagnostic(&self, err: QuasiTypeError) {
         self.shared.env.add_soft_error(err, self.current_range);
     }
@@ -268,14 +265,6 @@ impl<'a> Flow<'a> {
             }
             walked => walked.map(Some),
         }
-    }
-
-    // Runs `f` as a throwaway priming pass: nothing it reports or hints survives.
-    pub(crate) fn primed<T>(&mut self, env: &CodeEnv, f: impl FnOnce(&mut Self) -> T) -> T {
-        let was_suppressed = self.shared.env.suppress_soft_diagnostics();
-        let result = env.with_hints_suppressed(|| f(self));
-        self.shared.env.restore_soft_diagnostics(was_suppressed);
-        result
     }
 
     // A label, held to `output` (see `LabelEntry::output`); an error handler starts from `join`,
@@ -500,7 +489,6 @@ impl<'a> Flow<'a> {
                 // A handler, or any nested label, may hand what it assigns on to another label or
                 // back to its block, so its deferred reports can't be trusted.
                 incomplete: Cell::new(is_handler || (may_exist && procedure_block)),
-                looped: Cell::new(is_handler),
             }),
             bindings: Some(bindings),
             loop_context: None,
@@ -572,10 +560,9 @@ impl<'a> Flow<'a> {
         handler: impl Fn(&mut Self) -> Result<(), TypeError>,
     ) -> Result<(), QuasiTypeError> {
         self.bindings()?;
-        self.shared.looped.set(true);
         let before = self.split();
         let outer = self.loop_context.replace(LoopContext::new(range));
-        let result = self.run_loop_passes(range, infinite, env, &before, handler);
+        let result = self.run_loop_passes(range, infinite, env, handler);
         // Restored even when a pass failed: an enclosing `if` branch may swallow that failure
         // (`check_branch`) and carry on, and a leaked context would then trip its `merge`.
         let quits = std::mem::replace(&mut self.loop_context, outer).map(|context| context.quits);
@@ -592,22 +579,40 @@ impl<'a> Flow<'a> {
         range: bindings::Range,
         infinite: bool,
         env: &CodeEnv,
-        before: &Self,
         handler: impl Fn(&mut Self) -> Result<(), TypeError>,
     ) -> Result<(), QuasiTypeError> {
-        self.primed(env, &handler)?;
-        // Run the body a second time, starting with union of all continue and the before
-        self.merge_continues(range)?;
-        self.merge_bindings(before.bindings.clone())
-            .with_range(|| range)?;
-        self.loop_context = Some(LoopContext::new(range));
-        handler(self)?;
-        // A `Continue` heads back to the loop head just like falling off the end of the body.
-        self.merge_continues(range)?;
-        if infinite {
-            self.bindings = None;
+        // Each pass is an iteration: the first from the state before the loop, the next from
+        // that joined with what the passes before it left at the head, until nothing is new.
+        let state = |flow: &Self| {
+            let active = flow.traps.active.clone();
+            (flow.bindings.clone(), active, flow.new_all, flow.detached)
+        };
+        let (start, mut heads) = (env.pass_mark(), vec![]);
+        loop {
+            heads.push(state(self));
+            let (mark, incomplete) = (env.pass_mark(), self.shared.incomplete.get());
+            let last = handler(self).and_then(|()| {
+                // A `Continue` heads back to the loop head like falling off the end of the body.
+                self.merge_continues(range)?;
+                let head = heads.last().and_then(|head| head.0.clone());
+                let end = std::mem::replace(&mut self.bindings, head);
+                self.merge_bindings(end.clone()).with_range(|| range)?;
+                // An earlier head counts: two classes that extend each other join to either one.
+                let last = heads.contains(&state(self));
+                if last {
+                    self.bindings = end.filter(|_| !infinite);
+                }
+                Ok(last)
+            });
+            let ended = last.as_ref().ok().copied();
+            env.end_pass(start[0], mark, heads.len() == 1, ended);
+            if last? {
+                return Ok(());
+            }
+            // What this pass found dead the next may reach; only the last pass's `Quit`s leave.
+            self.shared.incomplete.set(incomplete);
+            self.loop_context = Some(LoopContext::new(range));
         }
-        Ok(())
     }
 
     pub(crate) fn merge_continues(&mut self, range: bindings::Range) -> Result<(), TypeError> {
@@ -693,9 +698,7 @@ impl<'a> Flow<'a> {
                 }
                 false_branch
             }
-            // Never during priming: deadness here reflects pre-loop bindings a real iteration
-            // can still widen (e.g. `Const("")` reassigned in the body), so killing a branch
-            // now would wrongly cut the priming walk short.
+            // Never in a quiet pass, which is there to see every assignment the code can make.
             PowerTy::Const(c) if !self.shared.env.soft_diagnostics_suppressed() => {
                 self.settle(c.truthy(), report)
             }
@@ -827,10 +830,6 @@ impl<'a> Flow<'a> {
     // Whether a path still runs here: a `Quit`, `Return` or `Throw` on every way in ends it.
     pub(crate) fn is_live(&self) -> bool {
         self.bindings.is_some()
-    }
-
-    pub(crate) fn looped(&self) -> bool {
-        self.shared.looped.get()
     }
 
     // `Throw`, `Halt`, a `Goto` out of the body: this path is done, with none of
@@ -1088,9 +1087,8 @@ impl<'a> Flow<'a> {
             binding.assigned_at = HashSet::from([range]);
             binding.incoming = false;
             // `or_insert`, not a blind `insert`: the only way this exact (name, range) pair is
-            // set twice is the loop body being simulated twice (throwaway pass, then real) — if
-            // the throwaway write was already marked read, that must survive the real pass
-            // re-executing the same `Set`.
+            // set twice is a loop body walked once per pass — if an earlier pass's write was
+            // already marked read, that must survive a later pass re-executing the same `Set`.
             self.shared
                 .reading_list
                 .borrow_mut()
@@ -1333,7 +1331,7 @@ impl<'a> Flow<'a> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Binding {
     declared: Option<WithRange<Ty>>,
     assigned: PowerTy,
@@ -1441,7 +1439,7 @@ impl Binding {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Bindings {
     bindings: HashMap<String, Binding>,
 }

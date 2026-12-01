@@ -1856,8 +1856,8 @@ impl<'a> WorkspaceEnv<'a> {
         self.add_soft_diagnostic(err.into_error(|| range).into());
     }
 
-    // Brackets a loop's throwaway priming pass (see `Flow::with_loop`): returns the previous
-    // state, to be handed back to `restore_soft_diagnostics` afterward.
+    // Brackets a quiet pass: returns the previous state, to be handed back to
+    // `restore_soft_diagnostics` afterward.
     pub(crate) fn suppress_soft_diagnostics(&self) -> bool {
         self.suppress_soft_diagnostics.replace(true)
     }
@@ -1953,8 +1953,8 @@ pub struct WorkspaceEnv<'a> {
     generated: RefCell<HashMap<String, Rc<HashMap<String, Generated>>>>,
     // IRIS's description of each class asked about, or `None` for one it hasn't got.
     iris_classes: RefCell<HashMap<String, Option<Arc<bindings::ClassInfo>>>>,
-    // Set during a loop's throwaway priming pass (see `Flow::with_loop`) — its findings reflect
-    // pre-loop bindings only, not real, so every soft diagnostic raised meanwhile is dropped.
+    // Set during a quiet pass, which is there for what it looks up or assigns: every soft
+    // diagnostic raised meanwhile is dropped.
     suppress_soft_diagnostics: Cell<bool>,
     // The classes whose `Extends` are being resolved, whose ancestors `qualify_class_name` can't
     // consult yet.
@@ -2499,27 +2499,61 @@ impl<'a> CodeEnv<'a> {
         }
     }
 
-    // Records a local variable's inferred type at `range`, for hover — same throwaway-pass
-    // suppression as `hint`, since a priming pass shouldn't leave stale/duplicate entries.
+    // Records a local variable's inferred type at `range`, for hover — same quiet-pass
+    // suppression as `hint`, since such a pass shouldn't leave stale/duplicate entries.
     pub fn hover_type(&self, range: bindings::Range, ty: String) {
         if !self.base.suppress_hints.get() {
             self.base.hover_types.borrow_mut().push((range, ty))
         }
     }
 
-    // A priming pass records nothing, as for hints.
+    // A quiet pass records nothing, as for hints.
     pub fn line_filter(&self, range: bindings::Range, filter: Filter) {
         if !self.base.suppress_hints.get() {
             self.base.line_filters.borrow_mut().push((range, filter))
         }
     }
 
-    // Runs `f` with inlay-hint emission suppressed, for a throwaway priming pass.
+    // Runs `f` with inlay-hint emission suppressed, for a quiet pass.
     pub fn with_hints_suppressed<T>(&self, f: impl FnOnce() -> T) -> T {
         let was_suppressed = self.base.suppress_hints.replace(true);
         let result = f();
         self.base.suppress_hints.set(was_suppressed);
         result
+    }
+
+    // Where a loop pass begins in the soft diagnostics, the inlay hints and the hover types.
+    pub(crate) fn pass_mark(&self) -> [usize; 3] {
+        let hints = self.base.inlay_hints.borrow().len();
+        let hovers = self.base.hover_types.borrow().len();
+        [self.soft_diagnostics_mark(), hints, hovers]
+    }
+
+    // A loop pass begun at `mark` is over, `last` when it ended well. Only the last pass, which
+    // starts from every iteration's state, leaves hints and says that a value is or may be
+    // undefined: a join keeps that, as it does not keep a class. That a condition is always so,
+    // or a statement unreachable, stays only if every pass since `start` (the `first` one's
+    // mark) said it in the same words and no error ended a pass. Any other report replaces what
+    // an earlier pass made at the same place under the same code.
+    pub(crate) fn end_pass(&self, start: usize, mark: [usize; 3], first: bool, last: Option<bool>) {
+        let is = |d: &bindings::Diagnostic, codes: &[&str]| codes.contains(&d.code.as_str());
+        let mut reports = self.soft_diagnostics_since(mark[0]);
+        let mut earlier = self.soft_diagnostics_since(start);
+        if last != Some(true) {
+            self.base.inlay_hints.borrow_mut().truncate(mark[1]);
+            self.base.hover_types.borrow_mut().truncate(mark[2]);
+            reports.retain(|new| !is(new, &["A7095", "A6627", "A6826"]));
+        }
+        let always = |d: &bindings::Diagnostic| is(d, &["A8456", "A1203"]);
+        let kept = |new: &bindings::Diagnostic| first || earlier.contains(new);
+        reports.retain(|new| !always(new) || last.is_some() && kept(new));
+        earlier.retain(|old| match always(old) {
+            true => reports.contains(old),
+            false => !(reports.iter()).any(|new| (new.range, &new.code) == (old.range, &old.code)),
+        });
+        for report in earlier.into_iter().chain(reports) {
+            self.add_soft_diagnostic(report);
+        }
     }
 }
 
