@@ -152,11 +152,9 @@ second argument is the host's own indentation unit, such as the editor's when th
 one: it indents the lines a fix adds when the style states no `indent.unit`, and switches no
 rule on.
 [STYLE.md](https://github.com/intersystems-community/ascot/blob/main/STYLE.md#version) says
-which versions an ascot reads. A key that `Style` doesn't declare is ignored, where the command
-line refuses a style file that holds one, and a value that `Style`'s types refuse, such as a
-`version` that is a number or a `form` that is none of its cases, is a `TypeError` raised before
-the version is looked at. One undeclared key is rejected as the command line rejects it:
-`requireDescription.minBodyLines`, which format `0.1.0` renamed `minBodyCommands`.
+which versions an ascot reads. The style is read as the command line reads a style file, and
+refused with the same message: a key that `Style` doesn't declare is `` unknown field `comand` ``,
+and a value of the wrong type is `invalid type: string "one", expected u32`.
 
 Load every file of a project into one `Workspace` so cross-file references resolve, and
 call `open` again on each edit. `close(uri)` removes a document; a closed editor tab is

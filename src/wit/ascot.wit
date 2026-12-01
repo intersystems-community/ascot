@@ -726,6 +726,9 @@ interface exported {
     };
     use imported.{env};
 
+    // A style from its JSON text, read as a style file is; why it isn't one is the error.
+    parse-style: func(json: string) -> result<style, string>;
+
     resource workspace {
         constructor();
         // Open or edit (kind from `uri`'s extension); returns the uris now stale.

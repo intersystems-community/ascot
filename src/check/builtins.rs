@@ -1590,7 +1590,7 @@ fn check_branches<'a, 'e>(
     let reached = flow.is_live();
     for (condition, value) in branches {
         // The arms after one that is always taken are not evaluated.
-        if reached && !(flow.is_live() || flow.looped()) {
+        if reached && !flow.is_live() {
             exhaustive = true;
             break;
         }
@@ -1607,7 +1607,7 @@ fn check_branches<'a, 'e>(
                 covered.extend(consts(&this).into_iter().flatten().cloned());
                 let both = (target.as_const(), this.as_const());
                 related(target, TermOp::Eq, &this).unwrap_or_else(|| match both {
-                    (Some(x), Some(y)) if !flow.looped() => PowerTy::Const(x.same_value(y).into()),
+                    (Some(x), Some(y)) => PowerTy::Const(x.same_value(y).into()),
                     _ => PowerTy::from("%Boolean"),
                 })
             }
