@@ -1004,7 +1004,7 @@ fn nearest(check: &dyn Resolver, name: &Name, schemas: &[String], procedures: bo
     Suggestions(top_similar(
         &written,
         candidates.iter().map(String::as_str),
-        3,
+        5,
     ))
 }
 
@@ -1144,7 +1144,7 @@ pub(super) fn column_issue(frames: &[Frame], column: &ColumnRef) -> Option<TypeE
     Some(TypeErrorKind::SqlFieldNotFound {
         field: name.clone(),
         tables: tables_text(frames[0]),
-        suggestions: Suggestions(top_similar(name, columns, 1)),
+        suggestions: Suggestions(top_similar(name, columns, 5)),
     })
 }
 
@@ -1163,7 +1163,7 @@ fn field_issue(columns: &Columns, name: &str, table: &str) -> Option<TypeErrorKi
         Some(TypeErrorKind::SqlFieldNotFound {
             field: format!("{table}.{name}"),
             tables: table.to_string(),
-            suggestions: Suggestions(top_similar(name, columns, 1)),
+            suggestions: Suggestions(top_similar(name, columns, 5)),
         })
     } else {
         Some(TypeErrorKind::SqlUnconfirmed {
