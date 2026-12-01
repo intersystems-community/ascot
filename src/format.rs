@@ -474,9 +474,9 @@ impl<'a> Pass<'a> {
 
     fn commands(&mut self, commands: &[&Ranged<Command>], ctx: Ctx) {
         let max = self.style.rules.max_commands_per_line.filter(|_| !ctx.line);
+        let room = max.map_or(usize::MAX, |max| (max as usize).saturating_sub(commands.len()));
         let behind_call = self.behind_call;
-        for (i, command) in commands.iter().enumerate() {
-            let room = max.map_or(usize::MAX, |max| (max as usize).saturating_sub(i + 1));
+        for command in commands {
             self.command(command, Ctx { room, ..ctx });
         }
         self.behind_call = behind_call;
@@ -830,13 +830,18 @@ impl<'a> Pass<'a> {
         self.commands(&commands, inner);
         let found = std::mem::replace(&mut self.findings, found);
         let mut fix = vec![self.edit(gap, format!("{before}{{{after}"))];
+        let mut split = None;
         for finding in found {
             let code = finding.kind.code();
             let layout = ["S8215", "S4933", "S3627", "S9048", "S5260"].contains(&code);
             if layout && finding.edits.is_empty() {
                 return vec![];
             }
-            if layout || code == "S2684" {
+            // The lines of a command made several, once: each of its arguments holds them.
+            let first = finding.edits.first().map(|edit| edit.start);
+            let lines = code == "S6307" && finding.edits.iter().any(|e| e.text.contains('\n'));
+            if layout || code == "S2684" || lines && split != first {
+                split = first.filter(|_| lines);
                 fix.extend(finding.edits.into_iter().map(Some));
             }
         }
