@@ -113,14 +113,22 @@ enum Command {
     /// first command and an `Else`, `ElseIf` or `Catch` after it on a line of their own or not,
     /// as `openBrace` and `closeBrace` say, inside procedure blocks and method bodies only,
     /// where no `Label+offset` reaches a line; a routine with such an offset keeps every line
-    /// count. Indents lines anywhere as the `indent` rule says. Files are rewritten in place.
+    /// count. Indents lines anywhere as the `indent` rule says; without its unit, no line is
+    /// added. Files are rewritten in place.
+    ///
+    /// The files are loaded and checked as `analyze` does: the code is read as IRIS compiles it,
+    /// with its macros expanded. What a macro generates and a macro call's arguments are left
+    /// alone, and so is a method body or routine from the first macro or include file that cannot
+    /// be found; `ascot analyze` says which.
     Format {
         /// The JSON file of style rules to bring the files to
         #[arg(long, value_name = "FILE")]
         style: PathBuf,
-        /// Indent a line the formatter adds by this many spaces instead of a tab
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..))]
-        indent: Option<u8>,
+        #[command(flatten)]
+        iris: IrisArgs,
+        /// Load every file under this directory, and format only the paths
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
         /// Write nothing; list the files that would change, and exit 1 if there are any
         #[arg(long)]
         check: bool,
@@ -239,14 +247,11 @@ fn main() {
             format,
             root,
             paths,
-        } => analyze(
-            root.as_deref(),
-            paths.iter().map(PathBuf::as_path),
-            iris.open(),
-            style.load(),
-            filter.filter(),
-            format,
-        ),
+        } => {
+            let paths = paths.iter().map(PathBuf::as_path);
+            let (workspace, files) = load(root.as_deref(), paths, iris.open(), style.load());
+            analyze(workspace, files, filter.filter(), format)
+        }
         Command::Diagnostics { dir } => ascot::reference::write(&dir)
             .unwrap_or_else(|err| die(format!("diagnostics: {}: {err}", dir.display()))),
         #[cfg(feature = "declare")]
@@ -258,15 +263,16 @@ fn main() {
         #[cfg(feature = "format")]
         Command::Format {
             style,
-            indent,
+            iris,
+            root,
             check,
             paths,
-        } => format_files(
-            &load_style(&style.display().to_string()),
-            indent,
-            check,
-            &paths,
-        ),
+        } => {
+            let style = load_style(&style.display().to_string());
+            let paths = paths.iter().map(PathBuf::as_path);
+            let (workspace, files) = load(root.as_deref(), paths, iris.open(), Some(style));
+            format_files(workspace, files, check)
+        }
         #[cfg(feature = "mcp")]
         Command::Mcp { shared_fs } => {
             let rt = tokio::runtime::Runtime::new().expect("failed to start tokio runtime");
@@ -398,18 +404,16 @@ async fn run_mcp_server(shared_fs: bool) {
     (server.waiting().await).unwrap_or_else(|err| die(format!("MCP server error: {err:?}")));
 }
 
-/// Add every `.cls`/`.mac`/`.int`/`.inc` file under each of `paths` to a workspace and report
-/// all diagnostics; under a `root`, the workspace is every file under it and `paths` choose which
-/// are reported. A path that doesn't exist or a file that can't be read is an error, not an empty
-/// result: a typo'd path or an unread file in a CI step must not pass forever.
-fn analyze<'a>(
+/// Add every `.cls`/`.mac`/`.int`/`.inc` file under each of `paths` to a workspace; under a
+/// `root`, the workspace is every file under it and `paths` choose which files are returned. A
+/// path that doesn't exist or a file that can't be read is an error, not an empty result: a
+/// typo'd path or an unread file in a CI step must not pass forever.
+fn load<'a>(
     root: Option<&Path>,
     paths: impl Iterator<Item = &'a Path>,
     iris: Option<Box<dyn IrisContext>>,
     style: Option<Style>,
-    filter: Filter,
-    format: Format,
-) {
+) -> (Workspace, Vec<PathBuf>) {
     // Under a root, the paths are looked up among its files, so both are made canonical.
     let canonical = |path: &Path| {
         fs::canonicalize(path)
@@ -440,9 +444,13 @@ fn analyze<'a>(
     };
 
     let workspace = Workspace::native(iris, style);
-    workspace.set_diagnostic_filter(filter);
     insert_files(&workspace, &loaded);
+    (workspace, files)
+}
 
+/// Report all diagnostics of `files`, which `load` put into `workspace`.
+fn analyze(workspace: Workspace, files: Vec<PathBuf>, filter: Filter, format: Format) {
+    workspace.set_diagnostic_filter(filter);
     let (total, failing) = report_diagnostics(&workspace, &files, format);
     eprintln!("{total} diagnostic(s) across {} file(s)", files.len());
     // `exit` runs no destructors; dropping the workspace ends its IRIS session.
@@ -481,14 +489,11 @@ impl ProgressBars {
     }
 }
 
-/// Rewrites, or with `check` lists, every file under `paths` whose procedure blocks and method
-/// bodies `style` would change. A file that doesn't parse, or a routine IRIS generated, is skipped
-/// with a warning.
+/// Rewrites, or with `check` lists, each of `files` whose procedure blocks and method bodies the
+/// style of `workspace`, which `load` put them into, would change. A file that doesn't parse, or
+/// a routine IRIS generated, is skipped with a warning.
 #[cfg(feature = "format")]
-fn format_files(style: &Style, indent: Option<u8>, check: bool, paths: &[PathBuf]) {
-    let styles = ascot::style::Styles::new(style);
-    let indent = indent.map_or("\t".to_string(), |n| " ".repeat(n as usize));
-    let mut files = collect_docs(paths);
+fn format_files(workspace: Workspace, mut files: Vec<PathBuf>, check: bool) {
     files.retain(|file| file.extension().is_some_and(|ext| ext != "inc"));
     let mut changed = 0;
     for file in &files {
@@ -504,13 +509,18 @@ fn format_files(style: &Style, indent: Option<u8>, check: bool, paths: &[PathBuf
             );
             continue;
         }
-        let Some(edits) = ascot::format::edits(&text, &uri, &styles, &indent) else {
-            eprintln!(
-                "Warning: {} does not parse as written; skipped",
-                file.display()
-            );
+        // The file may have changed since it was loaded: the edits are of the text written back.
+        workspace.open(uri.clone(), text.clone());
+        let Some(edits) = workspace.format(uri.clone()) else {
+            eprintln!("Warning: {} does not parse; skipped", file.display());
             continue;
         };
+        let diagnostics = workspace.diagnostics(uri);
+        if let Some(missing) = diagnostics.iter().find(|d| d.code == "A7831") {
+            let message = &missing.message;
+            let file = file.display();
+            eprintln!("Warning: {file}: {message}; the code after it is left as written");
+        }
         if edits.is_empty() {
             continue;
         }
@@ -524,6 +534,7 @@ fn format_files(style: &Style, indent: Option<u8>, check: bool, paths: &[PathBuf
     }
     let verb = if check { "would change" } else { "formatted" };
     eprintln!("{changed} of {} file(s) {verb}", files.len());
+    drop(workspace);
     if check && changed > 0 {
         exit(1);
     }

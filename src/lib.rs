@@ -223,6 +223,9 @@ struct CachedCheck {
     references: Vec<(bindings::Range, bindings::Location)>,
     hover_types: Vec<(bindings::Range, String)>,
     line_filters: diagnostic_filter::LineFilters,
+    // The style findings the formatter fixes, each with its edit, in order and disjoint. Shared,
+    // since every lookup of the document clones its check.
+    fixes: Arc<[(Diagnostic, format::Edit)]>,
 }
 
 #[derive(Default)]
@@ -783,10 +786,8 @@ impl WorkspaceStruct {
                 let mut diagnostics = check::check_cls(&doc_env, &cls);
                 diagnostics.extend(self.duplicate_class_name_diagnostic(uri, cls.name.range));
                 diagnostics.extend(env.soft_diagnostics());
-                if let Some(style) = &self.style {
-                    let findings = format::findings_cls(&cls, &text, &olc, style, None);
-                    diagnostics.extend(findings.into_iter().map(|f| f.diagnostic(&olc)));
-                }
+                let found = doc_env.findings.take();
+                let fixes = format::fixes(found, &text, &olc, &mut diagnostics).into();
                 let hints = doc_env.inlay_hints.into_inner();
                 let hover_types = doc_env.hover_types.into_inner();
                 let line_filters = doc_env.line_filters.into_inner().into_iter().collect();
@@ -798,6 +799,7 @@ impl WorkspaceStruct {
                     references,
                     hover_types,
                     line_filters,
+                    fixes,
                 }
             }
             DocDetails::Rtn(rtn, None) => {
@@ -808,24 +810,11 @@ impl WorkspaceStruct {
                 diagnostics.extend(env.soft_diagnostics());
                 let mut diagnostics = rtn.map.relocate_diagnostics(diagnostics, uri);
                 diagnostics.extend(rtn.map.unresolved.iter().cloned());
-                // The style reads the routine as written, its macros unexpanded; when those hide
-                // the syntax, the expanded routine, reported in the source's terms.
+                let mut fixes = Arc::default();
                 if let Some(style) = &self.style {
                     let text = self.doc_text(uri).unwrap_or_default();
-                    let map = &rtn.map;
-                    diagnostics.extend(match cos::Routine::parse(&text) {
-                        Ok(raw) => {
-                            let olc = OLC::new(&text);
-                            let found = format::findings_rtn(&raw, &text, style, None);
-                            found.into_iter().map(|f| f.diagnostic(&olc)).collect()
-                        }
-                        Err(_) => {
-                            let expanded = &map.expanded_text;
-                            let found = format::findings_rtn(&rtn.routine, expanded, style, None);
-                            let found = found.into_iter().map(|f| f.diagnostic(&map.expanded_olc));
-                            map.relocate_diagnostics(found.collect(), uri)
-                        }
-                    });
+                    let found = format::findings_rtn(&rtn.routine, &rtn.map, &text, style);
+                    fixes = format::fixes(found, &text, &OLC::new(&text), &mut diagnostics).into();
                 }
                 // Hints only strictly inside source text; hovers and references at its edges too.
                 let hints = doc_env
@@ -874,6 +863,7 @@ impl WorkspaceStruct {
                     references,
                     hover_types,
                     line_filters,
+                    fixes,
                 }
             }
             // An include that parses has nothing to check on its own -- see `DocDetails::Inc`.
@@ -1157,30 +1147,16 @@ impl bindings::GuestWorkspace for Workspace {
         this.ensure_checked(&uri).hints
     }
 
-    fn format(
-        &self,
-        uri: String,
-        options: bindings::FormattingOptions,
-    ) -> Option<Vec<bindings::TextEdit>> {
+    fn format(&self, uri: String) -> Option<Vec<bindings::TextEdit>> {
         let this = self.borrow();
         let text = this.doc_text(&uri)?;
-        if this.generated(&uri) {
+        if this.generated(&uri) || this.style.is_none() {
             return Some(vec![]);
         }
-        let Some(style) = &this.style else {
-            return Some(vec![]);
-        };
-        // Every line an edit adds carries the indent, and 4 GB of it ends a wasm instance: bounded
-        // as `ascot format --indent` is.
-        let spaces = " ".repeat(options.tab_size.min(255) as usize);
-        let indent = if options.insert_spaces {
-            spaces.as_str()
-        } else {
-            "\t"
-        };
-        let edits = format::edits(&text, &uri, style, indent)?;
+        this.ensure_details(&uri).ok()?;
         let olc = OLC::new(&text);
-        Some(edits.into_iter().map(|edit| edit.text_edit(&olc)).collect())
+        let fixes = this.ensure_checked(&uri).fixes;
+        Some(fixes.iter().map(|(_, edit)| edit.text_edit(&olc)).collect())
     }
 
     fn code_actions(&self, uri: String, range: bindings::Range) -> Vec<bindings::CodeAction> {
@@ -1188,21 +1164,14 @@ impl bindings::GuestWorkspace for Workspace {
         if this.generated(&uri) {
             return vec![];
         }
-        let Some((text, style)) = this.doc_text(&uri).zip(this.style.as_ref()) else {
-            return vec![];
-        };
-        // No formatting options come with a code action request: the document's own indentation.
-        let fixes = format::fixes(&text, &uri, style, format::indent_of(&text)).unwrap_or_default();
-        let olc = OLC::new(&text);
-        let (start, end) = (olc.offset(range.start), olc.offset(range.end));
+        let olc = OLC::new(&this.doc_text(&uri).unwrap_or_default());
         let filter = &this.diagnostic_filter;
-        let lines = this.ensure_checked(&uri).line_filters;
-        fixes
-            .into_iter()
-            .filter(|fix| fix.range.start <= end && start <= fix.range.end)
-            .filter_map(|mut fix| {
-                let edit = fix.edit.take()?.text_edit(&olc);
-                let diagnostic = filter.apply(&lines, fix.diagnostic(&olc))?;
+        let checked = this.ensure_checked(&uri);
+        (checked.fixes.iter())
+            .filter(|(found, _)| found.range.start <= range.end && range.start <= found.range.end)
+            .filter_map(|(found, edit)| {
+                let edit = edit.text_edit(&olc);
+                let diagnostic = filter.apply(&checked.line_filters, found.clone())?;
                 Some(bindings::CodeAction {
                     title: diagnostic.message.clone(),
                     kind: Some("quickfix".to_string()),
@@ -1600,11 +1569,6 @@ mod tests {
             (range.end.line, range.end.character),
         )
     }
-
-    const OPTIONS: bindings::FormattingOptions = bindings::FormattingOptions {
-        tab_size: 4,
-        insert_spaces: true,
-    };
 
     // A link's target as `references` lists it.
     fn target(link: &bindings::LocationLink) -> bindings::Location {
@@ -2052,7 +2016,7 @@ mod tests {
                 .is_empty()
         );
         let set = || bindings::Range::point((3, 1).into());
-        assert_eq!(workspace.format(generated.clone(), OPTIONS), Some(vec![]));
+        assert_eq!(workspace.format(generated.clone()), Some(vec![]));
         assert!(workspace.code_actions(generated.clone(), set()).is_empty());
         let call = (6, 4).into();
         assert!(workspace.definition(generated, call).is_some());
@@ -2063,12 +2027,7 @@ mod tests {
             .replace("methodimpl", "public");
         workspace.open(edited.clone(), text);
         assert!(!workspace.diagnostics(edited.clone()).is_empty());
-        assert!(
-            !workspace
-                .format(edited.clone(), OPTIONS)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(!workspace.format(edited.clone()).unwrap().is_empty());
         assert_eq!(workspace.code_actions(edited, set()).len(), 1);
     }
 
@@ -3365,36 +3324,30 @@ mod tests {
             (&text[start..end], edits[0].new_text.as_str()),
             ("set", "Set")
         );
-        assert_eq!(workspace.format(uri.clone(), OPTIONS).as_ref(), Some(edits));
+        assert_eq!(workspace.format(uri.clone()).as_ref(), Some(edits));
         assert!(workspace.code_actions(uri, at(1, 0)).is_empty());
     }
 
     #[test]
-    fn a_quick_fix_indents_a_line_it_adds_as_the_document_does() {
+    fn a_fix_adds_a_line_only_with_the_styles_indentation() {
         let workspace = styled(r#"{"openBrace": {"newlineAfter": true}}"#);
         let uri = "Fix.cls".to_string();
         let text = "Class Test.Fix {\nClassMethod Foo(x)\n{\n    If x { Set y = 1 }\n}\n}\n";
         workspace.open(uri.clone(), text.to_string());
-        let actions = workspace.code_actions(uri.clone(), bindings::Range::point((3, 11).into()));
+        let at = bindings::Range::point((3, 11).into());
+        let found = workspace.diagnostics(uri.clone());
+        assert!(found.iter().any(|d| d.code == "S4933"), "{found:?}");
+        assert!(workspace.code_actions(uri.clone(), at).is_empty());
+        assert_eq!(workspace.format(uri.clone()), Some(vec![]));
+        let style = r#"{"openBrace": {"newlineAfter": true}, "indent": {"unit": "    "}}"#;
+        let style = style::parse(style).unwrap();
+        workspace.set_style(Some(style)).unwrap();
+        let actions = workspace.code_actions(uri.clone(), at);
         assert_eq!(actions.len(), 1, "{actions:?}");
         assert_eq!(actions[0].diagnostics[0].code, "S4933");
         let edits = &actions[0].edit.as_ref().unwrap().changes[0].1;
         assert_eq!(edits[0].new_text, "\n        ");
-        assert_eq!(workspace.format(uri, OPTIONS).as_ref(), Some(edits));
-    }
-
-    #[test]
-    fn format_takes_a_tab_size_over_255_as_255() {
-        let workspace = styled(r#"{"openBrace": {"newlineAfter": true}}"#);
-        let uri = "Wide.cls".to_string();
-        let text = "Class Test.Wide {\nClassMethod Foo(x)\n{\n If x { Set y = 1 }\n}\n}\n";
-        workspace.open(uri.clone(), text.to_string());
-        let options = bindings::FormattingOptions {
-            tab_size: 256,
-            insert_spaces: true,
-        };
-        let edits = workspace.format(uri, options).unwrap();
-        assert_eq!(edits[0].new_text, format!("\n {}", " ".repeat(255)));
+        assert_eq!(workspace.format(uri).as_ref(), Some(edits));
     }
 
     #[test]
@@ -3412,23 +3365,23 @@ mod tests {
     }
 
     #[test]
-    fn a_brace_never_joins_a_line_ending_in_a_macro_call() {
+    fn a_brace_joins_a_line_ending_in_a_macro_call_unless_iris_computes_it() {
         let workspace = styled(r#"{"closeBrace": {"newlineBefore": false}}"#);
         let uri = "Macro.cls".to_string();
-        let text = "Class Test.Macro {\nClassMethod Foo(x)\n{\n If x {\n  Set y = 1\n }\n If x {\n  $$$Macro(1)\n }\n If x {\n  Set y = $$$Macro(1)\n }\n}\n}\n";
+        // `Macro` has no definition: nothing is known from its block on.
+        let text = "Class Test.Macro {\nClassMethod Foo(x)\n{\n#define Two 2\n#define Now ##expression($h)\n If x {\n  Set y = 1\n }\n If x {\n  Set y = $$$Two\n }\n If x {\n  Set y = $$$Now\n }\n If x {\n  $$$Macro(1)\n }\n If x {\n  Set y = 1\n }\n}\n}\n";
         workspace.open(uri.clone(), text.to_string());
         let diagnostics = workspace.diagnostics(uri.clone());
         let braces: Vec<_> = (diagnostics.iter())
             .filter(|d| d.code == "S3627")
             .map(|d| d.range.start.line)
             .collect();
-        assert_eq!(braces, [5, 8, 11], "{diagnostics:?}");
-        let edits = workspace.format(uri, OPTIONS).unwrap();
-        assert_eq!(edits.len(), 1, "{edits:?}");
-        assert_eq!(
-            (span(edits[0].range), edits[0].new_text.as_str()),
-            (((4, 11), (5, 1)), " ")
-        );
+        assert_eq!(braces, [7, 10], "{diagnostics:?}");
+        let edits = workspace.format(uri).unwrap();
+        let edits: Vec<_> = (edits.iter())
+            .map(|edit| (span(edit.range), edit.new_text.as_str()))
+            .collect();
+        assert_eq!(edits, [(((6, 11), (7, 1)), " "), (((9, 16), (10, 1)), " ")]);
     }
 
     #[test]

@@ -231,7 +231,13 @@ pub struct SourceMap {
     included: HashMap<String, OLC>,
     // Every top-level macro invocation's own source span, sorted by start — lets `hover` answer
     // "what did the call at this source position expand to?" See `macro_expansion_at_position`.
+    // A `##lit(...)`'s and a `##beginlit ... ##endlit`'s span too: no style edit goes inside one.
     invocations: Vec<std::ops::Range<usize>>,
+    // Where each macro call left as written ends in the expanded text.
+    pub(crate) kept: Vec<usize>,
+    // From where the expanded text may not be what IRIS compiles: the first macro call without a
+    // definition, or whatever else did not resolve.
+    pub(crate) uncertain: Option<usize>,
     // Unresolved `#include`s, already positioned — must NOT go through `relocate_diagnostics`.
     pub(crate) unresolved: Vec<Diagnostic>,
     // The top-level file's own `#include` directives: source span and the include's name.
@@ -390,6 +396,33 @@ impl SourceMap {
     ) -> Option<(std::ops::Range<usize>, Fidelity)> {
         let (origin, range, fidelity) = self.locate_range(expanded)?;
         origin.uri.is_none().then_some((range, fidelity))
+    }
+
+    // The source text a style edit may replace for `expanded`: one run of the document's own text
+    // outside every macro call; an empty range is the point where such text ends, or else starts.
+    // Measured on IRIS 2026.2: a line break in a call's arguments is MPP5612 and in a `##lit`
+    // MPP5618, and a body pastes an argument into its own string literal.
+    pub(crate) fn editable(
+        &self,
+        expanded: std::ops::Range<usize>,
+    ) -> Option<std::ops::Range<usize>> {
+        let own = |range| {
+            let (source, fidelity) = self.map_range(range)?;
+            let apart = |call: &std::ops::Range<usize>| {
+                source.end <= call.start || call.end <= source.start
+            };
+            let own = fidelity != Fidelity::Inexact || source.is_empty();
+            (own && self.invocations.iter().all(apart)).then_some(source)
+        };
+        let at = expanded.start;
+        if at < expanded.end {
+            return own(expanded);
+        }
+        let before = at.checked_sub(1).and_then(|start| own(start..at));
+        let point = before
+            .map(|own| own.end)
+            .or_else(|| Some(own(at..at + 1)?.start))?;
+        Some(point..point)
     }
 
     pub(crate) fn map_point(&self, offset: usize) -> Option<(usize, Fidelity)> {
@@ -726,6 +759,9 @@ impl WorkspaceStruct {
                         let at = |offset: usize| origin.range.start + (offset - unit_start);
                         let def = definitions.get(&name.print());
                         let compile_time = def.is_some_and(MacroDefinition::is_compile_time);
+                        if def.is_none() {
+                            dones.uncertain.get_or_insert(dones.text.len());
+                        }
                         if let Some(method) = dones.body_macros.get(&name.print()).cloned()
                             && def.is_some()
                         {
@@ -845,6 +881,7 @@ impl WorkspaceStruct {
                             _ => None,
                         };
                         substitutions += usize::from(items.is_some());
+                        let kept = items.is_none();
                         // Not substituted -- `name` either isn't a `#define`d macro at all, is
                         // compile-time evaluated (e.g. `$$$ERROR`, resolved by `check::mod`
                         // instead) or its arity didn't match. Left as literal text, but its own
@@ -896,6 +933,9 @@ impl WorkspaceStruct {
                                                 None,
                                             )?;
                                             arg_texts.push(expanded.text);
+                                            if expanded.uncertain.is_some() {
+                                                dones.uncertain.get_or_insert(dones.text.len());
+                                            }
                                             for (kind, _) in expanded.unresolved {
                                                 dones.note_unresolved(kind, &origin);
                                             }
@@ -914,14 +954,21 @@ impl WorkspaceStruct {
                                 None => dones.push(&unit.print(), &origin, precise),
                             },
                         }
+                        dones.kept.extend(kept.then_some(dones.text.len()));
                     }
                     // Only `text` is pushed, so a precise origin is narrowed past the `##lit(`.
                     MacroRedex::Lit(open, text, _) => {
+                        if origin.uri.is_none() {
+                            dones.invocations.push(origin.range.clone());
+                        }
                         let start = origin.range.start + open.print().len();
                         let piece = origin.narrowed(precise, start..start + text.print().len());
                         dones.push(&text.print(), &piece, precise)
                     }
                     MacroRedex::BeginLit(open, text, _) => {
+                        if origin.uri.is_none() {
+                            dones.invocations.push(origin.range.clone());
+                        }
                         let start = origin.range.start + open.print().len();
                         let piece = origin.narrowed(precise, start..start + text.print().len());
                         dones.push(&text.print(), &piece, precise)
@@ -1346,6 +1393,8 @@ struct DoneList {
     // call visible directly in the routine's source — one nested inside another macro's
     // `#define`d body has no source span of its own to record.
     invocations: Vec<std::ops::Range<usize>>,
+    kept: Vec<usize>,
+    uncertain: Option<usize>,
     // `#include`s naming a file not open in the workspace — dropped rather than spliced back in
     // literally, since the raw `#include Name` text rarely re-parses and would otherwise mask
     // this diagnostic behind a generic syntax error.
@@ -1375,6 +1424,7 @@ impl DoneList {
     }
 
     fn note_unresolved(&mut self, kind: TypeErrorKind, origin: &Origin) {
+        self.uncertain.get_or_insert(self.text.len());
         self.unresolved.push((kind, origin.clone()));
     }
 
@@ -1396,6 +1446,7 @@ impl DoneList {
             .extend(expanded.map.into_iter().map(|(range, origin, precise)| {
                 (start + range.start..start + range.end, origin, precise)
             }));
+        self.uncertain = self.uncertain.or(expanded.uncertain.map(|at| start + at));
         self.unresolved.extend(expanded.unresolved);
     }
 
@@ -1413,7 +1464,8 @@ impl DoneList {
                 let piece =
                     origin.narrowed(precise, origin.range.start + done..origin.range.start + i);
                 self.push(&text[done..i], &piece, precise);
-                self.push(" ", origin, false);
+                let at = origin.range.start + i;
+                self.push(" ", &origin.narrowed(precise, at..at), false);
                 done = i;
             }
             at_line_start = ch == '\n';
@@ -1439,6 +1491,8 @@ impl DoneList {
             expanded_text: self.text,
             included: self.included,
             invocations,
+            kept: self.kept,
+            uncertain: self.uncertain,
             unresolved: Vec::new(),
             include_directives: self.include_directives,
             include_names: self.include_names,
@@ -1594,9 +1648,13 @@ mod tests {
 
     const SRC: &str = "ROUTINE X\n#define SETIT(%a) Set %a = $$Bar()\n#define CALLFOO Do Foo(1)\n $$$SETIT(yy)\n $$$CALLFOO\nFoo(a)\n Quit\nBar()\n Quit 1\n";
 
-    fn map() -> SourceMap {
+    fn expand(src: &str) -> SourceMap {
         let workspace = WorkspaceStruct::default();
-        workspace.expand_rtn("X.mac", SRC).0.unwrap().map
+        workspace.expand_rtn("X.mac", src).0.unwrap().map
+    }
+
+    fn map() -> SourceMap {
+        expand(SRC)
     }
 
     // Where `text` is in the expanded text and in the source.
@@ -1665,5 +1723,42 @@ mod tests {
             map.map_point(line),
             Some((invocation.start, Fidelity::AtBoundary))
         );
+    }
+
+    #[test]
+    fn an_edit_replaces_the_documents_own_text_outside_every_call() {
+        let map = map();
+        let (e, s) = find(&map, "Quit 1");
+        assert_eq!(map.editable(e..e + 6), Some(s..s + 6));
+        let set = map.expanded_text.find("Set yy").unwrap();
+        let call = invocation("$$$SETIT(yy)").start;
+        assert_eq!(map.editable(set - 1..set), Some(call - 1..call));
+        assert_eq!(map.editable(set..set), Some(call..call));
+        assert_eq!(map.editable(set..set + 3), None);
+        let (e, _) = find(&map, "yy");
+        assert_eq!(map.editable(e..e + 2), None);
+    }
+
+    #[test]
+    fn a_call_left_as_written_is_kept_and_one_without_a_definition_ends_what_is_known() {
+        let map =
+            expand("ROUTINE X\n#define Now ##expression($h)\n Set a = $$$Now\n Set b = $$$Nope\n");
+        let now = map.expanded_text.find("$$$Now").unwrap();
+        let nope = map.expanded_text.find("$$$Nope").unwrap();
+        assert_eq!(map.kept, [now + 6, nope + 7]);
+        assert_eq!(map.uncertain, Some(nope));
+    }
+
+    #[test]
+    fn the_space_before_a_dim_at_column_0_stands_for_its_place() {
+        let src = "ROUTINE X\nRun() {\n#dim x As %String\n}\n";
+        let map = expand(src);
+        let space = map.expanded_text.find(" #dim").unwrap();
+        let hash = src.find("#dim").unwrap();
+        assert_eq!(
+            map.map_range(space..space + 1),
+            Some((hash..hash, Fidelity::Inexact))
+        );
+        assert_eq!(map.editable(space..space + 1), Some(hash..hash));
     }
 }
