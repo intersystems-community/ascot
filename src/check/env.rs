@@ -2004,6 +2004,8 @@ pub struct DocumentEnv<'a> {
     pub line_filters: RefCell<Vec<(bindings::Range, Filter)>>,
     // What the shape pass found in the method bodies checked so far.
     pub findings: RefCell<Vec<crate::format::Finding>>,
+    // The commands the method body checked last writes, under a style that counts them.
+    pub commands: Cell<usize>,
     suppress_hints: Cell<bool>,
     // How the text `olc` indexes was expanded from the document, when it was.
     source_map: Option<&'a SourceMap>,
@@ -2019,6 +2021,7 @@ impl<'a> DocumentEnv<'a> {
             hover_types: RefCell::new(vec![]),
             line_filters: RefCell::new(vec![]),
             findings: RefCell::new(vec![]),
+            commands: Cell::new(0),
             suppress_hints: Cell::new(false),
             source_map: None,
         }
@@ -2352,7 +2355,20 @@ impl<'a> CodeEnv<'a> {
             let block = self.procedure_block;
             let found = crate::format::findings_body(body, block, map, self.offset, style);
             self.base.findings.borrow_mut().extend(found);
+            if style.rules.require_description.is_some() {
+                let commands = super::written_commands(self, either::Left(body));
+                self.base.commands.set(commands);
+            }
         }
+    }
+
+    // Where the text at `offset` of the body stands in the document: at its call for what a
+    // macro expands to, nowhere for an include file's.
+    pub(crate) fn source_start(&self, offset: usize) -> Option<usize> {
+        let (Some(map), at) = (self.base.source_map, self.offset + offset) else {
+            return Some(offset);
+        };
+        Some(map.map_range(at..at + 1)?.0.start)
     }
 }
 

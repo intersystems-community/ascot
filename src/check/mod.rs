@@ -505,6 +505,7 @@ impl MethodDetails {
             Some((shifter.range(source_map.map_lsp_range(range)?.0), filter))
         });
         env.line_filters.borrow_mut().extend(relocated);
+        env.commands.set(method_env.commands.get());
         let found = method_env.findings.into_inner().into_iter();
         let shifted = found.map(|finding| finding.shifted(self.header_start));
         env.findings.borrow_mut().extend(shifted);
@@ -751,7 +752,9 @@ fn labels_in_blocks<'b>(body: &'b ProcedureBody, out: &mut Vec<&'b cos::RoutineE
 fn sql_publics(body: &ProcedureBody) -> HashSet<String> {
     let mut names = HashSet::new();
     walk_blocks(body, &mut |it| {
-        if let Left(Command::ESQL(_, statement, _)) = it {
+        if let Left(command) = it
+            && let Command::ESQL(_, statement, _) = &**command
+        {
             let hosts = sql::analyze(&(**statement).clone().desugar(), None);
             names.insert("SQLCODE".to_string());
             names.extend(
@@ -764,10 +767,26 @@ fn sql_publics(body: &ProcedureBody) -> HashSet<String> {
     names
 }
 
+// The commands the document writes in `body`, or under a label of the old kind: what one macro
+// call expands to counts once, and an include file's code not at all.
+fn written_commands(env: &CodeEnv, body: Either<&ProcedureBody, &RoutineMain>) -> usize {
+    let mut starts = HashSet::new();
+    let mut visit = |it: Either<&Ranged<Command>, &ProcedureBody>| {
+        let command = it.left();
+        starts.extend(command.and_then(|command| env.source_start(command.start)));
+    };
+    match body {
+        Left(body) => walk_blocks(body, &mut visit),
+        Right(lines) => (lines.as_command_lines().flat_map(commands_of))
+            .for_each(|command| walk_command(command, &mut visit)),
+    }
+    starts.len()
+}
+
 // Every command of `body`, its labels' and its blocks' included, and every body a block nests.
 fn walk_blocks<'b>(
     body: &'b ProcedureBody,
-    visit: &mut dyn FnMut(Either<&'b Command, &'b ProcedureBody>),
+    visit: &mut dyn FnMut(Either<&'b Ranged<Command>, &'b ProcedureBody>),
 ) {
     let labels = body.subroutines.iter().flat_map(|subs| subs.items.iter());
     let in_labels = labels.filter_map(|elem| match elem {
@@ -782,13 +801,13 @@ fn walk_blocks<'b>(
 }
 
 fn walk_command<'b>(
-    command: &'b Command,
-    visit: &mut dyn FnMut(Either<&'b Command, &'b ProcedureBody>),
+    command: &'b Ranged<Command>,
+    visit: &mut dyn FnMut(Either<&'b Ranged<Command>, &'b ProcedureBody>),
 ) {
     visit(Left(command));
     let mut blocks: Vec<&'b cos::Block> = vec![];
     let mut bodies: Vec<&'b ProcedureBody> = vec![];
-    match command {
+    match &**command {
         Command::If(cos::IfCommand {
             branches: Some(branches),
             ..
@@ -4555,11 +4574,17 @@ pub(crate) fn check_rtn(
     for (i, (elem, details)) in elements.iter().enumerate() {
         let Some(details) = details else { continue };
         if details.formal_list && details.doc.is_empty() {
-            let lines = match elem {
-                cos::RoutineElement::Procedure(p) => body_lines(env.range(&p.body), true),
-                cos::RoutineElement::Subroutine(s) => body_lines(env.range(&s.body), false),
+            let body = match elem {
+                cos::RoutineElement::Procedure(p) => Left(&p.body.wrapped),
+                cos::RoutineElement::Subroutine(s) => Right(&*s.body),
             };
-            diagnostics.extend(undescribed(env.style(), "label", lines, details.name.range));
+            let commands = written_commands(&env, body);
+            diagnostics.extend(undescribed(
+                env.style(),
+                "label",
+                commands,
+                details.name.range,
+            ));
         }
         check_argument_order(env.style(), &details.normal_args, &mut diagnostics);
         let result = match elem {
@@ -4584,22 +4609,20 @@ pub(crate) fn check_rtn(
     diagnostics
 }
 
-// A `kind` wanting a description: its body is `lines` lines, the style's minimum or more.
+// A `kind` wanting a description: its body is `commands` commands, the style's minimum or more.
 fn undescribed(
     style: Option<&crate::style::Styles>,
     kind: &str,
-    lines: usize,
+    commands: usize,
     range: bindings::Range,
 ) -> Option<bindings::Diagnostic> {
     let min = style?.rules.require_description.as_ref()?.min_body_lines as usize;
     let kind = kind.to_string();
-    (lines >= min).then(|| TypeErrorKind::Undescribed { kind, lines }.at(range).into())
-}
-
-// The lines a body spans, blank ones included; between the braces, for a body in them.
-fn body_lines(range: bindings::Range, braced: bool) -> usize {
-    let spanned = (range.end.line - range.start.line) as usize;
-    spanned.saturating_sub(usize::from(braced))
+    (commands >= min).then(|| {
+        TypeErrorKind::Undescribed { kind, commands }
+            .at(range)
+            .into()
+    })
 }
 
 // What IRIS does with a class keyword it can't place: refuse the class for a bad `ClassType`,
@@ -4734,13 +4757,6 @@ pub(crate) fn check_cls(
     }
     let style = env.base.style();
     for member in members {
-        if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
-            && !method.is_private
-            && member.doc.is_empty()
-        {
-            let lines = body_lines(method.body.range, true);
-            diagnostics.extend(undescribed(style, "method", lines, member.name.range));
-        }
         if let MemberKindSpecificDetails::Index(index) = &member.kind {
             let this = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.name.it.clone())));
             let plain_keys = index
@@ -4819,6 +4835,13 @@ pub(crate) fn check_cls(
             && !(has_unresolved_include && matches!(err.kind, TypeErrorKind::InvalidSyntax { .. }))
         {
             diagnostics.push(err.into());
+        }
+        let commands = env.commands.take();
+        if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
+            && !method.is_private
+            && member.doc.is_empty()
+        {
+            diagnostics.extend(undescribed(style, "method", commands, member.name.range));
         }
     }
     // Without one of its include files, no body is known to be what IRIS compiles.
