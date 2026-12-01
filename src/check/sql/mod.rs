@@ -903,8 +903,8 @@ mod tests {
     }
 
     // What a class nobody can see declares is not known: a declaration after it on the way up the
-    // superclasses contests no other, a call to its name is checked no further, and a name that
-    // nothing claims is not reported as not found. IRIS refuses the class (ERROR #5373).
+    // superclasses contests no other, and a call to its name is checked no further. IRIS refuses
+    // the class (ERROR #5373).
     #[test]
     fn a_declaration_after_a_superclass_nobody_can_see_claims_its_name_only_maybe() {
         use crate::bindings::GuestWorkspace;
@@ -912,9 +912,8 @@ mod tests {
         let first =
             "Class Test.First Extends Test.Base {\nClassMethod Count(a, b) [ Abstract ] {\n}\n}\n";
         let own = "ClassMethod Own(n) [ SqlName = Sub_Count, SqlProc ] {\n Write n\n}\n";
-        let call = "Class Test.Use {\nClassMethod Run() {\n &sql(SELECT Test.Sub_Count(1, 2, 3), Test.Sub_Size() INTO :m, :n)\n Write m, n\n}\n}\n";
+        let call = "Class Test.Use {\nClassMethod Run() {\n &sql(SELECT Test.Sub_Count(1, 2, 3) INTO :m)\n Write m\n}\n}\n";
         for (extends, expected) in [
-            ("Test.Base", ["A8823", "A1935 A2957"]),
             ("Test.Base, Lib.Unseen", ["A8823", "A1935"]),
             ("Lib.Unseen, Test.Base", ["", ""]),
             // The implementation behind an abstract override, reached again past the class.

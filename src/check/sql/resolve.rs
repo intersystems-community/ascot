@@ -88,7 +88,7 @@ trait Claim: Clone {
 }
 
 // A method or class query, as the class `cls` has it, declared there or inherited from `origin`.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct SqlMember {
     cls: String,
     origin: String,
@@ -555,17 +555,6 @@ impl<'a> WorkspaceEnv<'a> {
     fn claims_in(&self, cls: &str, name: &str) -> Vec<SqlMember> {
         let mut members = self.sql_members(cls);
         members.retain(|member| member.sql_name.eq_ignore_ascii_case(name));
-        // What a class nobody can see declares is not known: `cls` may inherit the name there.
-        if members.is_empty()
-            && (self.ancestry(cls).skip(1))
-                .any(|(_, class)| matches!(class, None | Some(Class::Unknown(_))))
-        {
-            members.push(SqlMember {
-                cls: cls.to_string(),
-                sql_name: name.to_string(),
-                ..Default::default()
-            });
-        }
         members
     }
 
