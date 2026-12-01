@@ -590,7 +590,7 @@ impl<'a> WorkspaceEnv<'a> {
             match class {
                 Some(Class::Workspace(uri, details)) => {
                     for m in details.members.in_order() {
-                        let (is_query, takes, variadic, sql, certain) = match &m.kind {
+                        let (is_query, takes, variadic, sql, certain, ty) = match &m.kind {
                             // IRIS 2026.2 refuses `SqlProc` on an instance method (ERROR #5310)
                             // and projects nothing for an abstract method.
                             MemberKindSpecificDetails::MethodOrClassMethod(method)
@@ -610,13 +610,21 @@ impl<'a> WorkspaceEnv<'a> {
                                     method.mode,
                                     Some(CodeMode::ObjectGenerator(_) | CodeMode::Generator(_))
                                 ),
+                                None,
                             ),
                             MemberKindSpecificDetails::Query {
                                 normal_args,
                                 variadic_arg,
+                                ty,
                                 sql,
-                                ..
-                            } => (true, normal_args.len(), variadic_arg.is_some(), sql, true),
+                            } => (
+                                true,
+                                normal_args.len(),
+                                variadic_arg.is_some(),
+                                sql,
+                                true,
+                                ty.as_ref(),
+                            ),
                             _ => continue,
                         };
                         let key = (is_query, m.name.it.as_str());
@@ -624,6 +632,10 @@ impl<'a> WorkspaceEnv<'a> {
                         if !(has(key, origin, false) || maybe)
                             || !sql.as_ref().is_some_and(|sql| sql.procedure)
                         {
+                            continue;
+                        }
+                        let projected = self.projects_query(cls, ty, origin);
+                        if projected == Some(false) {
                             continue;
                         }
                         members.push(SqlMember {
@@ -634,7 +646,7 @@ impl<'a> WorkspaceEnv<'a> {
                             is_query,
                             takes,
                             variadic,
-                            procedure: (certain && !maybe).then_some(true),
+                            procedure: (certain && !maybe && projected.is_some()).then_some(true),
                             location: Some(Location::new(uri.clone(), m.name.range)),
                         });
                     }
@@ -660,6 +672,11 @@ impl<'a> WorkspaceEnv<'a> {
                         if !mine || procedure == Some(false) {
                             continue;
                         }
+                        let ty = sig.t.as_deref().filter(|_| is_query).map(Ty::from);
+                        let projected = self.projects_query(cls, ty.as_ref(), origin);
+                        if projected == Some(false) {
+                            continue;
+                        }
                         members.push(SqlMember {
                             cls: cls.to_string(),
                             origin: origin.clone(),
@@ -670,7 +687,7 @@ impl<'a> WorkspaceEnv<'a> {
                             variadic: sig.variadic.is_some(),
                             // A class method may be abstract or a generator's, which IRIS's
                             // declarations do not tell.
-                            procedure: procedure.filter(|_| is_query),
+                            procedure: procedure.filter(|_| is_query && projected.is_some()),
                             location: None,
                         });
                     }
@@ -682,6 +699,20 @@ impl<'a> WorkspaceEnv<'a> {
             }
         }
         members
+    }
+
+    // IRIS 2026.2 projects a class query whose type is `%ExtentSQLQuery` or a subclass of it, as
+    // the `Extent` a persistent class inherits, only for a class with a table: whether `cls`
+    // projects one of type `ty` that `origin` declares, `None` where its table is not known.
+    fn projects_query(&self, cls: &str, ty: Option<&Ty>, origin: &str) -> Option<bool> {
+        let extent = matches!(ty, Some(Ty::OREF(ClsOrIns::Ins(ty)))
+            if (self.ancestry(&self.qualify_class_name(&ty.name, Some(origin))))
+                .any(|(name, _)| name == "%Library.ExtentSQLQuery"));
+        if extent {
+            self.projects_table(cls)
+        } else {
+            Some(true)
+        }
     }
 
     // IRIS 2026.2: of a method it does not declare, a class has the first declaration that is

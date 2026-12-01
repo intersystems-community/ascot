@@ -1216,7 +1216,8 @@ type_error_kinds! {
     /// gets SQLCODE -359 or -30 when it runs. In a cursor's `SELECT`, the class fails to compile
     /// instead. Fix the name, or mark the member `SqlProc`. Without a schema, IRIS finds a
     /// table-valued function only where it searches one schema. An instance method or an abstract
-    /// method provides no stored procedure.
+    /// method provides no stored procedure, nor does the `Extent` query a persistent class inherits
+    /// where the class projects no table, as with `NoExtent`.
     ///
     /// ```objectscript env=none
     /// Class Demo.SqlProcedureNotFound

@@ -878,6 +878,30 @@ mod tests {
         );
     }
 
+    // A class projects a query of the extent type as it has a table, which is not known behind a
+    // first superclass nobody can see: the query's claim then contests no other, and a call to
+    // the name is checked no further. IRIS refuses to compile that class (ERROR #5373).
+    #[test]
+    fn a_query_of_the_extent_type_claims_its_name_as_the_class_has_a_table() {
+        use crate::bindings::GuestWorkspace;
+        for (extends, expected) in [
+            ("", vec!["A1935"]),
+            (" Extends Lib.Record", vec![]),
+            (" Extends %Persistent", vec!["A8823"]),
+        ] {
+            let workspace = crate::Workspace::native(None, None);
+            let text = format!(
+                "Class Test.Local{extends} {{\nQuery Ext() As %ExtentSQLQuery [ SqlProc ] {{\n}}\nClassMethod Own(n) [ SqlName = Local_Ext, SqlProc ] {{\n &sql(SELECT Test.Local_Ext(:n, 2) INTO :m)\n Write m\n}}\n}}\n"
+            );
+            workspace.open("Local.cls".to_string(), text);
+            let codes: Vec<String> = (workspace.diagnostics("Local.cls".to_string()).into_iter())
+                .map(|diagnostic| diagnostic.code)
+                .filter(|code| code != "A8061")
+                .collect();
+            assert_eq!(codes, expected, "{extends}");
+        }
+    }
+
     fn names(occurrences: &[(String, bool)]) -> Vec<&str> {
         occurrences.iter().map(|(name, _)| name.as_str()).collect()
     }
