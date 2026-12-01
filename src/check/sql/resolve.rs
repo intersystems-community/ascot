@@ -16,6 +16,7 @@ use crate::details::{ClassDetails, MemberKindSpecificDetails, Positions};
 use crate::{DocKind, sql_schema};
 
 use super::{ColumnRef, Frame, Hosts, Name, Resolver, TableRef};
+use tygr_objectscript::cos::CodeMode;
 use tygr_objectscript::sql::SQL;
 use tygr_objectscript::sql::desugar::Desugar;
 
@@ -96,7 +97,8 @@ struct SqlMember {
     is_query: bool,
     takes: usize,
     variadic: bool,
-    // Whether it is a stored procedure; `None` where IRIS's declarations carry no SQL names.
+    // Whether it is a stored procedure; `None` where that is not known: IRIS's declarations
+    // carry no SQL names, or a generator writes the method's code.
     procedure: Option<bool>,
     // The member's name, in a workspace document.
     location: Option<Location>,
@@ -116,6 +118,8 @@ impl Claim for SqlMember {
 fn claimed(claims: &[SqlMember]) -> Lookup<Option<ProcInfo>> {
     match claims {
         [] => Lookup::Missing,
+        // A workspace generator's lone claim may be no procedure: found, and nothing more.
+        [only] if only.procedure.is_none() && only.location.is_some() => Lookup::Found(None),
         [only] => Lookup::Found(Some(ProcInfo {
             is_query: only.is_query,
             takes: only.takes,
@@ -560,7 +564,7 @@ impl<'a> WorkspaceEnv<'a> {
             match class {
                 Some(Class::Workspace(uri, details)) => {
                     for m in details.members.in_order() {
-                        let (is_query, takes, variadic, sql) = match &m.kind {
+                        let (is_query, takes, variadic, sql, certain) = match &m.kind {
                             // IRIS 2026.2 refuses `SqlProc` on an instance method (ERROR #5310)
                             // and projects nothing for an abstract method.
                             MemberKindSpecificDetails::MethodOrClassMethod(method)
@@ -574,13 +578,19 @@ impl<'a> WorkspaceEnv<'a> {
                                 method.normal_args.len(),
                                 method.variadic_arg.is_some(),
                                 &method.sql,
+                                // Nor for a method whose generator writes no code, and what
+                                // a generator writes is not known here.
+                                !matches!(
+                                    method.mode,
+                                    Some(CodeMode::ObjectGenerator(_) | CodeMode::Generator(_))
+                                ),
                             ),
                             MemberKindSpecificDetails::Query {
                                 normal_args,
                                 variadic_arg,
                                 sql,
                                 ..
-                            } => (true, normal_args.len(), variadic_arg.is_some(), sql),
+                            } => (true, normal_args.len(), variadic_arg.is_some(), sql, true),
                             _ => continue,
                         };
                         if !has((is_query, m.name.it.as_str()), origin, false)
@@ -596,7 +606,7 @@ impl<'a> WorkspaceEnv<'a> {
                             is_query,
                             takes,
                             variadic,
-                            procedure: Some(true),
+                            procedure: certain.then_some(true),
                             location: Some(Location::new(uri.clone(), m.name.range)),
                         });
                     }

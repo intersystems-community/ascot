@@ -3037,7 +3037,8 @@ type_error_kinds! {
     /// arguments, as for one whose whole body is `Quit` of its only argument. With fewer, the
     /// method raises `<UNDEFINED>` when it reads the missing one. In a class, the later declaration
     /// is marked, or the class's name when both are inherited. Of two classes, each is marked, but
-    /// not a superclass of the other. Give one of the two another `SqlName`.
+    /// not a superclass of the other. Give one of the two another `SqlName`. A method generator is
+    /// not reported: IRIS projects it only where it writes code.
     ///
     /// ```objectscript
     /// Class Demo.Invoice
