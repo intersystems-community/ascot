@@ -472,13 +472,17 @@ impl<'a> Pass<'a> {
                 }
             }
             AndOperator::Comma => {
-                let ops = (first.ops.iter()).chain(remaining.iter().flat_map(|cnd| cnd.ops.iter()));
-                for op in ops {
-                    if let InfixOperation::Other { op: operator, .. } = op.deref()
-                        && matches!(operator.deref(), Operator::LA(_))
-                    {
-                        self.report(kind(), op.start..op.end, op.start..op.start + 1, None);
-                    }
+                // A comma means what `&&` does only with nothing but `&&` behind it in its
+                // condition (measured: `a && b || c` and `a, b || c` differ).
+                let and = |op: &&Ranged<InfixOperation<cos::MGap>>| match &***op {
+                    InfixOperation::Other { op, .. } => matches!(&**op, Operator::LA(_)),
+                    InfixOperation::Match { .. } => false,
+                };
+                let conditions = [&first.ops]
+                    .into_iter()
+                    .chain(remaining.iter().map(|cnd| &cnd.ops));
+                for op in conditions.flat_map(|ops| ops.iter().rev().take_while(and)) {
+                    self.report(kind(), op.start..op.end, op.start..op.start + 1, None);
                 }
             }
         }

@@ -2408,10 +2408,11 @@ type_error_kinds! {
     ArgumentPostconditional,
     /// Under `{"conditionAnd":"double-ampersand"}`, the conditions of an `If`, `ElseIf`, `While` or
     /// `Do ... While` joined by a comma are reported, as in `If a, b`. Under `"comma"`, conditions
-    /// joined by `&&` are reported. Both forms stop at the first false condition. ObjectScript
-    /// evaluates operators left to right, so `If n >= low && n <= high` means
-    /// `((n >= low) && n) <= high`. Join the conditions as the message says, with parentheses
-    /// around each condition that has operators of its own.
+    /// joined by `&&` are reported where a comma means the same: when only `&&` follows in the
+    /// condition, since `If a && b || c` is not `If a, b || c`. Both forms stop at the first false
+    /// condition. ObjectScript evaluates operators left to right, so `If n >= low && n <= high`
+    /// means `((n >= low) && n) <= high`. Join the conditions as the message says, with
+    /// parentheses around each condition that has operators of its own.
     ///
     /// ```objectscript style={"conditionAnd":"double-ampersand"}
     /// Class Demo.AndOperator
