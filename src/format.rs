@@ -277,14 +277,16 @@ impl<'a> Pass<'a> {
 
     fn routine_main(&mut self, main: &RoutineMain, ctx: Ctx) {
         let lines = || (main.line_1.iter()).chain(main.line_n.iter().flat_map(|l| l.items.iter()));
-        self.new_per_block(lines().flat_map(commands_of));
+        self.new_per_block(lines().flat_map(before_call));
         for line in lines() {
             self.command_line(line, ctx);
         }
     }
 
     fn procedure_body(&mut self, body: &ProcedureBody, ctx: Ctx) {
-        self.new_per_block(body_commands(&body.main).map(|(command, _)| command));
+        let line_n = body.main.line_n.iter().flat_map(|l| l.items.iter());
+        let line_1 = body.main.line_1.iter().flat_map(before_call);
+        self.new_per_block(line_1.chain(line_n.flat_map(before_call)));
         if let Some(line) = &body.main.line_1 {
             self.command_line(line, ctx);
         }
@@ -488,7 +490,8 @@ impl<'a> Pass<'a> {
                     if let InfixOperation::Other { op: operator, .. } = op.deref()
                         && matches!(operator.deref(), Operator::LA(_))
                     {
-                        self.report(kind(), op.start..op.end, op.start..op.start + 1, None);
+                        let amp = op.start + operator.prefix.len();
+                        self.report(kind(), op.start..op.end, amp..amp + 1, None);
                     }
                 }
             }
@@ -666,6 +669,11 @@ fn commands_of<S>(line: &cos::CommandLine<S>) -> impl Iterator<Item = &Ranged<Co
     line.commands
         .iter()
         .flat_map(|commands| commands.items.iter())
+}
+
+// A line's commands before a macro call left as written, which may govern the rest of the line.
+fn before_call<S>(line: &cos::CommandLine<S>) -> impl Iterator<Item = &Ranged<Command>> {
+    commands_of(line).take_while(|c| !matches!(***c, Command::CallMacro(_)))
 }
 
 // A body's commands in order, each with whether its line is dotted.
