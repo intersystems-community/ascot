@@ -747,7 +747,7 @@ mod tests {
     }
 
     // A context that tells no SQL names leaves open what its classes project: a name one of
-    // them may claim makes no conflict. Either way a call to the name is checked no further.
+    // them may claim is not contested. Either way a call to the name is checked no further.
     #[test]
     fn a_class_outside_the_workspace_claims_a_name_only_when_sql_names_are_told() {
         use crate::bindings::{self, GuestWorkspace};

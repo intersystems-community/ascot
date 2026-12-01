@@ -1,8 +1,8 @@
 //! The names embedded SQL uses, resolved against the classes: a table is a persistent class of
 //! the schema's package, named after the class or its `SqlTableName`, or a view a class query
 //! projects with `SqlView`; a column is a property under its `SqlFieldName` or its own name; a
-//! stored procedure is a method or class query with `SqlProc`, named `Class_Member` or by its
-//! `SqlName`. The workspace is asked first, then IRIS.
+//! stored procedure is a class method or class query with `SqlProc`, named `Class_Member` or by
+//! its `SqlName`. The workspace is asked first, then IRIS.
 
 use std::collections::{HashMap, HashSet};
 
@@ -589,7 +589,7 @@ impl<'a> WorkspaceEnv<'a> {
                     }
                 }
                 Some(Class::Iris(info)) => {
-                    let own = members.len();
+                    let start = members.len();
                     for m in &info.members {
                         let (sig, is_query) = match &m.kind {
                             MemberKind::Method(sig) | MemberKind::ClassMethod(sig) => (sig, false),
@@ -615,7 +615,7 @@ impl<'a> WorkspaceEnv<'a> {
                         });
                     }
                     // A live instance lists a class's members in no fixed order.
-                    members[own..]
+                    members[start..]
                         .sort_by(|a, b| (a.is_query, &a.name).cmp(&(b.is_query, &b.name)));
                 }
                 Some(Class::Unknown(_)) | None => {}
