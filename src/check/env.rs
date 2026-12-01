@@ -1394,6 +1394,15 @@ impl<'a> WorkspaceEnv<'a> {
     // `cls` and its ancestors, nearest first in IRIS's precedence order and each once, resolved
     // as they come so a search stops as soon as it can.
     pub(super) fn ancestry(&self, cls: &str) -> impl Iterator<Item = (String, Option<Class>)> + '_ {
+        self.ancestry_up_to(cls, |_| false)
+    }
+
+    // The same, but not going up from a class that is `top`.
+    pub(super) fn ancestry_up_to<'s>(
+        &'s self,
+        cls: &str,
+        top: impl Fn(&Option<Class>) -> bool + 's,
+    ) -> impl Iterator<Item = (String, Option<Class>)> + 's {
         let mut seen = HashSet::new();
         let mut pending = vec![cls.to_string()];
         std::iter::from_fn(move || {
@@ -1425,7 +1434,9 @@ impl<'a> WorkspaceEnv<'a> {
                     }
                     Some(Class::Unknown(_)) | None => vec![],
                 };
-                pending.extend(supers.into_iter().rev());
+                if !top(&resolved) {
+                    pending.extend(supers.into_iter().rev());
+                }
                 return Some((cls, resolved));
             }
         })

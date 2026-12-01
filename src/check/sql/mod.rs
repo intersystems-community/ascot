@@ -74,7 +74,7 @@ pub(crate) trait Resolver {
         vec!["SQLUser".to_string()]
     }
     fn table(&self, schema: &str, table: &str) -> Lookup<Option<Columns>>;
-    fn procedure(&self, schema: &str, name: &str) -> Lookup<ProcInfo>;
+    fn procedure(&self, schema: &str, name: &str) -> Lookup<Option<ProcInfo>>;
     fn report(&self, kind: TypeErrorKind, range: &Range<usize>);
 }
 
@@ -641,18 +641,18 @@ mod tests {
             }
         }
 
-        fn procedure(&self, _: &str, name: &str) -> Lookup<ProcInfo> {
+        fn procedure(&self, _: &str, name: &str) -> Lookup<Option<ProcInfo>> {
             match name.to_ascii_uppercase().as_str() {
-                "T_COUNT" => Lookup::Found(ProcInfo {
+                "T_COUNT" => Lookup::Found(Some(ProcInfo {
                     is_query: false,
                     takes: 0,
                     variadic: false,
-                }),
-                "T_BYNAME" => Lookup::Found(ProcInfo {
+                })),
+                "T_BYNAME" => Lookup::Found(Some(ProcInfo {
                     is_query: true,
                     takes: 1,
                     variadic: false,
-                }),
+                })),
                 _ => Lookup::Missing,
             }
         }
@@ -739,6 +739,78 @@ mod tests {
         for (text, at, code) in wrong {
             let expected = format!("{code} at {}", text.find(at).unwrap());
             assert_eq!(reports(text), [expected], "{text}");
+        }
+    }
+
+    // A context that tells no SQL names leaves open what its classes project: a name one of
+    // them may claim is not contested, and a call to it is checked no further.
+    #[test]
+    fn a_class_outside_the_workspace_claims_a_name_only_when_sql_names_are_told() {
+        use crate::bindings::{self, GuestWorkspace};
+        struct Base(bool);
+        impl crate::IrisContext for Base {
+            fn get_cls(&self, cls: &str) -> Result<Option<bindings::ClassInfo>, String> {
+                let rows = bindings::MemberInfo {
+                    doc: String::new(),
+                    name: "Rows".to_string(),
+                    aliases: vec![],
+                    deprecated: false,
+                    final_: false,
+                    kind: bindings::MemberKind::Query(bindings::Signature {
+                        normal: vec![],
+                        variadic: None,
+                        t: None,
+                        procedure_block: None,
+                        sql: Some(bindings::SqlProjection {
+                            procedure: true,
+                            ..Default::default()
+                        }),
+                    }),
+                    uri: None,
+                    origin: Some(cls.to_string()),
+                };
+                Ok((cls == "Test.Base").then(|| bindings::ClassInfo {
+                    name: cls.to_string(),
+                    members: vec![rows],
+                    ..Default::default()
+                }))
+            }
+            fn get_inc(&self, _: &str) -> Result<Option<bindings::Source>, String> {
+                Ok(None)
+            }
+            fn get_rtn(&self, _: &str) -> Result<Option<bindings::RoutineInfo>, String> {
+                Ok(None)
+            }
+            fn sql_names_declared(&self) -> bool {
+                self.0
+            }
+        }
+        for (told, expected) in [(false, vec![]), (true, vec!["A8823"])] {
+            let workspace = crate::Workspace::native(Some(Box::new(Base(told))), None);
+            let uri = "Sub.cls".to_string();
+            let sub = "Class Test.Sub Extends Test.Base {\nClassMethod Own(n) [ SqlName = Sub_Rows, SqlProc ] {\n &sql(SELECT Test.Sub_Rows(:n, 2) INTO :m)\n Write m\n}\n}\n";
+            workspace.open(uri.clone(), sub.to_string());
+            let codes: Vec<String> = (workspace.diagnostics(uri).into_iter())
+                .map(|diagnostic| diagnostic.code)
+                .collect();
+            assert_eq!(codes, expected, "SQL names told: {told}");
+        }
+    }
+
+    #[test]
+    fn of_two_documents_declaring_a_class_the_one_its_name_resolves_to_is_checked() {
+        use crate::bindings::GuestWorkspace;
+        let workspace = crate::Workspace::native(None, None);
+        let class = |members: &str| format!("Class Test.Bill {{\n{members}}}\n");
+        let net = "ClassMethod Net() [ SqlName = Total, SqlProc ] {}\n";
+        let tax = "ClassMethod Tax() [ SqlName = Total, SqlProc ] {}\n";
+        workspace.open("a.cls".to_string(), class(""));
+        workspace.open("b.cls".to_string(), class(&format!("{net}{tax}")));
+        for (uri, expected) in [("a.cls", vec!["A3717"]), ("b.cls", vec!["A8823", "A3717"])] {
+            let codes: Vec<String> = (workspace.diagnostics(uri.to_string()).into_iter())
+                .map(|diagnostic| diagnostic.code)
+                .collect();
+            assert_eq!(codes, expected, "{uri}");
         }
     }
 

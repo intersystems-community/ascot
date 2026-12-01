@@ -61,7 +61,7 @@ pub fn pages() -> Vec<(String, String)> {
               that diagnostic lands. A code can be dropped or re-ranked with `-d`, as in \
               `-d off:A1234`; see the README's Diagnostics Filter. The style rules are in STYLE.md, and \
               [style.json](style.json) is the recommended style file: commands long and lowercase, \
-              functions and system variables long and uppercase.\n\n";
+              functions and system variables long and uppercase, one tab per level of indentation.\n\n";
     for (label, plural) in [
         ("Error", "Errors"),
         ("Warning", "Warnings"),

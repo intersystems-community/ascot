@@ -131,11 +131,11 @@ function serialize(instance: RawWorkspace): Workspace {
 }
 
 // jco reads a count that is left out as 0, which asks every method for a description: the key
-// that format "0.2.0" renamed must not pass as a style without the new one.
+// that format "0.1.0" renamed must not pass as a style without the new one.
 function refuseRenamed(style?: Style): void {
 	if (style?.requireDescription && "minBodyLines" in style.requireDescription)
 		throw new Error(
-			'`requireDescription.minBodyLines` was renamed `requireDescription.minBodyCommands` in format "0.2.0": the count is in commands',
+			'`requireDescription.minBodyLines` was renamed `requireDescription.minBodyCommands` in format "0.1.0": the count is in commands',
 		);
 }
 

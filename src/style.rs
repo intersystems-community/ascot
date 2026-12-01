@@ -12,13 +12,13 @@ use tygr_objectscript::cos::{KeywordKind, KeywordUse};
 
 /// The style format's version, semver: a style is readable while it is of this version's
 /// `series`. STYLE.md lists the versions, and CONTRIBUTING.md says what a bump updates.
-const STYLE_VERSION: &str = "0.2.0";
+const STYLE_VERSION: &str = "0.1.0";
 
 /// What a style without a version is: the format before it had versions, read as this one is.
 const UNVERSIONED: &str = "0.0.0";
 
-/// Why a style that still names the count as the formats before "0.2.0" did is refused.
-const RENAMED: &str = "`requireDescription.minBodyLines` was renamed `requireDescription.minBodyCommands` in format \"0.2.0\": the count is in commands";
+/// Why a style that still names the count as the formats before "0.1.0" did is refused.
+const RENAMED: &str = "`requireDescription.minBodyLines` was renamed `requireDescription.minBodyCommands` in format \"0.1.0\": the count is in commands";
 
 // A `Style`, resolved once per workspace: `rules` as given, keyword styles merged.
 pub struct Styles {
@@ -441,19 +441,19 @@ mod tests {
     #[test]
     fn parse_reads_its_own_series_or_no_version_and_refuses_another() {
         assert!(parse("{}").is_ok());
-        for version in ["null", r#""0.0.0""#, r#""0.2.0""#, r#""0.2.4""#, r#""0.2""#] {
+        for version in ["null", r#""0.0.0""#, r#""0.1.0""#, r#""0.1.4""#, r#""0.1""#] {
             let json = format!(r#"{{"version": {version}}}"#);
             assert!(parse(&json).is_ok(), "{json}");
         }
         // Whatever else the style holds: `rule` may be a key of the format it was written in.
-        for version in ["0.1.0", "0.3.0", "0.0.1", "1.0", "1.0.0", "10.1.0", "", "0"] {
+        for version in ["0.2.0", "0.3.0", "0.0.1", "1.0", "1.0.0", "10.1.0", "", "0"] {
             let err = parse(&format!(r#"{{"version": "{version}", "rule": true}}"#)).unwrap_err();
             assert_eq!(
                 err,
                 format!(r#"this style is format "{version}"; this ascot reads "{STYLE_VERSION}""#)
             );
         }
-        for version in ["0.2", "1", "true"] {
+        for version in ["0.1", "1", "true"] {
             let err = parse(&format!(r#"{{"version": {version}, "rule": true}}"#)).unwrap_err();
             assert_eq!(
                 err,
@@ -475,13 +475,13 @@ mod tests {
         ] {
             let refused = |version: &str| parse(&format!("{{{version}{rest}}}")).unwrap_err();
             assert_eq!(
-                refused(r#""version": "0.2.4", "#),
+                refused(r#""version": "0.1.4", "#),
                 format!(
-                    r#"{unknown} in a style of format "0.2.4"; this ascot reads "{STYLE_VERSION}""#
+                    r#"{unknown} in a style of format "0.1.4"; this ascot reads "{STYLE_VERSION}""#
                 )
             );
             // A line break in the stated version is printed escaped.
-            assert!(refused(r#""version": "0.2.\n", "#).contains(r#"format "0.2.\n";"#));
+            assert!(refused(r#""version": "0.1.\n", "#).contains(r#"format "0.1.\n";"#));
             let own = format!(r#""version": "{STYLE_VERSION}", "#);
             let unversioned = format!(r#""version": "{UNVERSIONED}", "#);
             for version in ["", r#""version": null, "#, &unversioned, &own] {
@@ -497,17 +497,11 @@ mod tests {
         for style in [
             r#"{"requireDescription": {"minBodyLines": 5}}"#,
             r#"{"version": "0.0.0", "requireDescription": {"minBodyLines": 5}}"#,
-            r#"{"version": "0.2.0", "requireDescription": {"minBodyLines": 5}}"#,
+            r#"{"version": "0.1.0", "requireDescription": {"minBodyLines": 5}}"#,
             r#"{"requireDescription": {"minBodyLines": 5, "minBodyCommands": 5}}"#,
         ] {
             assert_eq!(parse(style).unwrap_err(), RENAMED, "{style}");
         }
-        // The format that had the old key is refused as a whole.
-        assert_eq!(
-            parse(r#"{"version": "0.1.0", "requireDescription": {"minBodyLines": 5}}"#)
-                .unwrap_err(),
-            format!(r#"this style is format "0.1.0"; this ascot reads "{STYLE_VERSION}""#)
-        );
     }
 
     #[test]
