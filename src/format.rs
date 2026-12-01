@@ -226,9 +226,10 @@ impl<'a> Pass<'a> {
         crate::style::is_indent(unit).then_some(unit)
     }
 
-    // `depth` levels of indentation for a line a fix adds: none without the style's unit.
+    // `depth` levels of indentation for a line a fix adds: none without the style's unit and the
+    // host's.
     fn level(&self, depth: usize) -> Option<String> {
-        Some(self.unit()?.repeat(depth))
+        Some(self.style.unit.as_ref()?.repeat(depth))
     }
 
     // `span` as the blanks, line breaks and comments of a gap; `None` when it holds anything else.

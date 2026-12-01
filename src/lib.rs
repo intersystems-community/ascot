@@ -1018,7 +1018,7 @@ impl Workspace {
     pub fn native(iris: Option<Box<dyn IrisContext>>, style: Option<Style>) -> Self {
         Workspace(RefCell::new(WorkspaceStruct {
             iris,
-            style: style.as_ref().map(style::Styles::new),
+            style: style.as_ref().map(|style| style::Styles::new(style, None)),
             ..Default::default()
         }))
     }
@@ -1089,10 +1089,17 @@ impl bindings::GuestWorkspace for Workspace {
         Ok(self.set_iris(iris_handle(env)?))
     }
 
-    fn set_style(&self, style: Option<Style>) -> Result<Vec<String>, String> {
+    fn set_style(
+        &self,
+        style: Option<Style>,
+        indent_unit: Option<String>,
+    ) -> Result<Vec<String>, String> {
         style.as_ref().map(style::validate).transpose()?;
+        if indent_unit.as_deref().is_some_and(|u| !style::is_indent(u)) {
+            return Err("the indentation unit must be spaces or a tab".to_string());
+        }
         let mut this = self.borrow_mut();
-        this.style = style.as_ref().map(style::Styles::new);
+        this.style = style.map(|style| style::Styles::new(&style, indent_unit));
         Ok(this.forget(false))
     }
 
@@ -2988,12 +2995,15 @@ mod tests {
             "ROUTINE Style\nf(x)\n s y=x\n Quit y\n".to_string(),
         );
         assert!(style_messages(&workspace, &uri).is_empty());
-        assert_eq!(workspace.set_style(Some(style)), Ok(vec![uri.clone()]));
+        assert_eq!(
+            workspace.set_style(Some(style), None),
+            Ok(vec![uri.clone()])
+        );
         assert_eq!(
             style_messages(&workspace, &uri),
             ["2:1 Command keyword `s` should be written `Set`"]
         );
-        assert_eq!(workspace.set_style(None), Ok(vec![uri.clone()]));
+        assert_eq!(workspace.set_style(None, None), Ok(vec![uri.clone()]));
         assert!(style_messages(&workspace, &uri).is_empty());
     }
 
@@ -3013,7 +3023,7 @@ mod tests {
         let mut style = style::parse(r#"{"command": {"form": "short"}}"#).unwrap();
         style.version = Some("0.2.0".to_string());
         assert_eq!(
-            workspace.set_style(Some(style.clone())).unwrap_err(),
+            workspace.set_style(Some(style.clone()), None).unwrap_err(),
             r#"this style is format "0.2.0"; this ascot reads "0.1.0""#
         );
         style.version = None;
@@ -3021,7 +3031,7 @@ mod tests {
             unit: String::new(),
         });
         assert_eq!(
-            workspace.set_style(Some(style)).unwrap_err(),
+            workspace.set_style(Some(style), None).unwrap_err(),
             "`indent.unit` must be spaces or a tab"
         );
         // Checked only now: a check made before the refusals would be answered from the cache.
@@ -3105,7 +3115,7 @@ mod tests {
         assert_eq!(workspace.format(uri.clone()), Some(vec![]));
         let style = r#"{"openBrace": {"newlineAfter": true}, "indent": {"unit": "    "}}"#;
         let style = style::parse(style).unwrap();
-        workspace.set_style(Some(style)).unwrap();
+        workspace.set_style(Some(style), None).unwrap();
         let actions = workspace.code_actions(uri.clone(), at);
         assert_eq!(actions.len(), 1, "{actions:?}");
         assert_eq!(actions[0].diagnostics[0].code, "S4933");

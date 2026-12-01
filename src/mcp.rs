@@ -40,6 +40,9 @@ pub struct WorkspaceIdRequest {
 pub struct CreateWorkspaceRequest {
     /// An id of your choice; every other tool names the workspace by it.
     pub workspace: String,
+    /// What indents a line that `format` adds when the `style` states no `indent.unit`, such as
+    /// the editor's setting: spaces or a tab. Without either, no line is added.
+    pub indent_unit: Option<String>,
     #[serde(flatten)]
     pub settings: Settings,
 }
@@ -209,6 +212,7 @@ impl Server {
         &self,
         Parameters(CreateWorkspaceRequest {
             workspace,
+            indent_unit,
             settings,
         }): Parameters<CreateWorkspaceRequest>,
     ) -> Result<String, String> {
@@ -219,7 +223,8 @@ impl Server {
         let style = settings.style(self.shared_fs)?;
         let filter = settings.filter()?;
         let iris = settings.open_iris()?;
-        let native = Workspace::native(iris, style);
+        let native = Workspace::native(iris, None);
+        native.set_style(style, indent_unit)?;
         native.set_diagnostic_filter(filter);
         native.set_inlay_hints(settings.inlay_hints.unwrap_or_default());
         workspaces.insert(workspace.clone(), Arc::new(Mutex::new(native)));

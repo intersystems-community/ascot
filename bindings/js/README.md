@@ -95,7 +95,10 @@ const quiet = await createWorkspace(undefined, undefined, ["off:hint,information
 ```
 
 `createWorkspace` and `setStyle` reject a style whose `version` this package doesn't read or
-whose `indent.unit` isn't spaces or a tab; `setStyle` then leaves the style in force.
+whose `indent.unit` isn't spaces or a tab; `setStyle` then leaves the style in force. Its
+second argument is the host's own indentation unit, such as the editor's when the user set
+one: it indents the lines a fix adds when the style states no `indent.unit`, and switches no
+rule on.
 [STYLE.md](https://github.com/intersystems-community/ascot/blob/main/STYLE.md#version) says
 which versions an ascot reads. A key that `Style` doesn't declare is ignored, where the command
 line refuses a style file that holds one, and a value that `Style`'s types refuse, such as a
@@ -117,7 +120,7 @@ as in the Language Server Protocol.
 | `open(uri, text)`                               | uris whose analysis is now stale                                                            |
 | `close(uri)`                                    | uris whose analysis is now stale                                                            |
 | `setEnv(iris?)`                                 | every uri: new sources stale all analysis; rejects for a declaration file that doesn't read |
-| `setStyle(style)`                               | every uri: a new style, or `undefined` for none, stales every check; rejects an invalid one |
+| `setStyle(style, indentUnit?)`                  | every uri: a new style, or `undefined` for none, stales every check; rejects an invalid one |
 | `setInlayHints(options)`                        | every uri: a new spelling of the hints stales every check                                   |
 | `setDiagnostics(filter)`                        | every uri: a new filter may change every report                                             |
 | `diagnostics(uri)`                              | `Diagnostic[]`                                                                              |

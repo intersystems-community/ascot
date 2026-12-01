@@ -710,10 +710,12 @@ interface exported {
         // uri, since all analysis built on the old sources is stale; a `declarations` entry that
         // doesn't read is the error, and the old sources stay.
         set-env: func(env: list<env>) -> result<list<string>, string>;
-        // Replaces the keyword style; returns every uri, since every check applied the old one. A
-        // style of a format version this ascot doesn't read, or with an `indent.unit` that isn't
+        // Replaces the keyword style; returns every uri, since every check applied the old one.
+        // `indent-unit` is the host's indentation, spaces or a tab, such as the editor's setting:
+        // it indents a line a fix adds when the style states no `indent.unit`, and switches no
+        // rule on. A style of a format version this ascot doesn't read, or a unit that isn't
         // spaces or a tab, is the error, and the style in force stays.
-        set-style: func(style: option<style>) -> result<list<string>, string>;
+        set-style: func(style: option<style>, indent-unit: option<string>) -> result<list<string>, string>;
         // Replaces how inlay hints are spelled; returns every uri, since every check keeps its
         // hints.
         set-inlay-hints: func(options: inlay-hint-options) -> list<string>;
@@ -739,8 +741,8 @@ interface exported {
         // A quick fix for each style finding in `range` that has one (an empty range picks the
         // finding at its position), also where another finding's fix covers the same text: the
         // finding's diagnostic and its one edit, a line it adds indented by the style's `indent`
-        // unit. Empty when `uri` is not open, doesn't parse, has no style or is a routine IRIS
-        // generated.
+        // unit or else the host's. Empty when `uri` is not open, doesn't parse, has no style or
+        // is a routine IRIS generated.
         code-actions: func(uri: string, range: range) -> list<code-action>;
     }
 }

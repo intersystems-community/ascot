@@ -21,13 +21,16 @@ const UNVERSIONED: &str = "0.0.0";
 pub struct Styles {
     pub rules: Style,
     pub keywords: KeywordStyles,
+    // What indents a line a fix adds: the style's own `indent.unit`, or else the host's.
+    pub unit: Option<String>,
 }
 
 impl Styles {
-    pub fn new(style: &Style) -> Self {
+    pub fn new(style: &Style, unit: Option<String>) -> Self {
         Styles {
             rules: style.clone(),
             keywords: KeywordStyles::new(style),
+            unit: style.indent.as_ref().map(|i| i.unit.clone()).or(unit),
         }
     }
 }

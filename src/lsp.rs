@@ -396,7 +396,7 @@ fn handle_notification(connection: &Connection, server: &Server, not: Notificati
 fn reconfigure(connection: &Connection, server: &Server, changes: Settings) -> Fallible {
     let workspace = &server.workspace;
     if changes.has_style() {
-        match (changes.style(server.shared_fs)).and_then(|style| workspace.set_style(style)) {
+        match (changes.style(server.shared_fs)).and_then(|style| workspace.set_style(style, None)) {
             Ok(stale) => {
                 server.settings.borrow_mut().style = changes.style.clone();
                 publish_all(connection, workspace, stale)?;
