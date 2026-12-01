@@ -114,12 +114,13 @@ enum Command {
     /// `ElseIf` or `Catch` after it on a line of their own or not, as `openBrace` and
     /// `closeBrace` say, adding or removing a line only where no `Label+offset` can reach: in a
     /// class, in a method that is a procedure block, unless a method that is none comes after it
-    /// by name; in a routine, in a procedure that no label and no command line outside a
-    /// procedure follows. Without the `indent` rule's unit, no line is added. Applies the other
-    /// code-shape rules as STYLE.md says: `Return` for a `Quit` that leaves a method, a line for
-    /// each command past the count, a postconditional on the command, the and-operator, one
-    /// `New` per block, a block for a brace-less `For`. Fixes what `-d` and the `@ascot:` lines
-    /// leave reported. Files are rewritten in place.
+    /// by name; in a routine, in a procedure that no label, command line or comment line outside
+    /// a procedure follows (a `#;` or `##;` comment, a `///` at column 0 and an include file's
+    /// `;` or `//` comment leave no line and do not count). Without the `indent` rule's unit, no
+    /// line is added. Applies the other code-shape rules as STYLE.md says: `Return` for a `Quit`
+    /// that leaves a method, a line for each command past the count, a postconditional on the
+    /// command, the and-operator, one `New` per block, a block for a brace-less `For`. Fixes
+    /// what `-d` and the `@ascot:` lines leave reported. Files are rewritten in place.
     ///
     /// The files are loaded and checked as `analyze` does: the code is read as IRIS compiles it,
     /// with its macros expanded. What a macro generates and a macro call's arguments are left

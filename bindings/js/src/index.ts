@@ -69,6 +69,7 @@ function serialize(instance: RawWorkspace): Workspace {
 			if (typeof value !== "function") return value;
 			return async (...args: unknown[]) => {
 				if (prop === "setEnv") args = [envsOf((args[0] as Env | Env[] | undefined) ?? "latest")];
+				if (prop === "setStyle") refuseRenamed(args[0] as Style | undefined);
 				const prev = tail;
 				let release!: () => void;
 				tail = new Promise<void>((resolve) => (release = resolve));
@@ -81,6 +82,15 @@ function serialize(instance: RawWorkspace): Workspace {
 			};
 		},
 	}) as unknown as Workspace;
+}
+
+// jco reads a count that is left out as 0, which asks every method for a description: the key
+// that format "0.2.0" renamed must not pass as a style without the new one.
+function refuseRenamed(style?: Style): void {
+	if (style?.requireDescription && "minBodyLines" in style.requireDescription)
+		throw new Error(
+			'`requireDescription.minBodyLines` was renamed `requireDescription.minBodyCommands` in format "0.2.0": the count is in commands',
+		);
 }
 
 /** A workspace whose calls run one at a time, resolving what it doesn't contain through `iris`. */

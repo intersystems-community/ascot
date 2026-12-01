@@ -2477,7 +2477,7 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "The style allows {max} command(s) per line; this is one more"]
     CommandsPerLine { max: u32 },
-    /// Under `{"requireDescription":{"minBodyLines":N}}`, a method whose body has N commands or
+    /// Under `{"requireDescription":{"minBodyCommands":N}}`, a method whose body has N commands or
     /// more and no description is reported. Every command counts, those in blocks and behind an
     /// `If` or `For` on its line too, however the lines are divided; what one macro call expands
     /// to counts once. The same rule applies to a routine label with a formal argument list. A
@@ -2485,7 +2485,7 @@ type_error_kinds! {
     /// lines right above it. Private methods are exempt. Write above the method or label what it
     /// does.
     ///
-    /// ```objectscript style={"requireDescription":{"minBodyLines":2}}
+    /// ```objectscript style={"requireDescription":{"minBodyCommands":2}}
     /// Class Demo.Undescribed
     /// {
     ///

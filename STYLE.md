@@ -1,12 +1,12 @@
 # Style rules
 
-A style is a JSON file passed with `--style <file>` to `analyze`, `format` and `lsp`; the MCP `create_workspace` call and the JavaScript `createWorkspace` take the same record directly. Its schema is the `style` record in [ascot.wit](src/wit/ascot.wit). Every key is optional, and only what's set is checked; what's written otherwise is reported as a warning whose code starts with `S`, so `-d off:S2839` or a severity filter sets style apart from the checker's own diagnostics. `ascot format`, a host's formatting request and the quick fixes fix what the `command` rules, `indent` and the rules under [Code shape](#code-shape) report and the [filter](README.md#diagnostics-filter) leaves reported: a finding that `-d` or an `@ascot:` line switches off is not fixed. A fix that keeps its line is made anywhere. A fix that adds or removes a line is made only where no `Label+offset` can reach: in a class, in a method that is a procedure block, unless a method that is none comes after it by name; in a routine, in a procedure that no label and no command line outside a procedure follows. Reported alone are the `function`, `variable`, `spaceAfterComma`, `allowRequiredAfterOptional` and `requireDescription` rules and a brace-less `If` or `Else`.
+A style is a JSON file passed with `--style <file>` to `analyze`, `format` and `lsp`; the MCP `create_workspace` call and the JavaScript `createWorkspace` take the same record directly. Its schema is the `style` record in [ascot.wit](src/wit/ascot.wit). Every key is optional, and only what's set is checked; what's written otherwise is reported as a warning whose code starts with `S`, so `-d off:S2839` or a severity filter sets style apart from the checker's own diagnostics. `ascot format`, a host's formatting request and the quick fixes fix what the `command` rules, `indent` and the rules under [Code shape](#code-shape) report and the [filter](README.md#diagnostics-filter) leaves reported: a finding that `-d` or an `@ascot:` line switches off is not fixed. A fix that keeps its line is made anywhere. A fix that adds or removes a line is made only where no `Label+offset` can reach: in a class, in a method that is a procedure block, unless a method that is none comes after it by name; in a routine, in a procedure that no label, command line or comment line outside a procedure follows: IRIS keeps a `;`, `//` or `/* */` comment line as a line, which an offset can land on, and keeps none for a `#;` or `##;` comment, a `///` at column 0 or a `;` or `//` comment that an include file holds, which do not count. Reported alone are the `function`, `variable`, `spaceAfterComma`, `allowRequiredAfterOptional` and `requireDescription` rules and a brace-less `If` or `Else`.
 
 Every rule reads the code with its macros expanded, as IRIS compiles it: a line in a branch that `#if` drops is not checked, what a macro generates is neither reported nor rewritten, and neither is the body of an abstract method, which IRIS does not compile. Inside the arguments of a macro call and inside a `##lit(...)`, only the `function`, `variable` and `spaceAfterComma` rules report; `maxCommandsPerLine` and `maxNewPerBlock` count what the document writes. From the first macro call that has no definition, a wrong number of arguments or its definition in another method's body, `#include` that is not found or `#if` that cannot be decided, the commands in the rest of a method body or routine are not checked against the `command` rules or the rules under [Code shape](#code-shape), `spaceAfterComma` apart, and neither are the method bodies of a class whose `Include` is not found: ascot is not sure of what IRIS compiles there. Behind a macro that IRIS computes at compile time and that stands as a command, those rules leave the rest of the line alone, and nothing is joined to a line that holds such a macro; a line whose macro call expands to nothing is left as written. A fix that adds a line needs `indent.unit`, which indents it; where the style states none, a host may give its own unit with the style, such as the editor's, which indents the lines a fix adds and switches no rule on.
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "command": { "form": "long", "case": "pascal", "allowPostconditionOnArgument": false },
   "commandDo": { "form": "short", "allowPostconditionOnArgument": true },
   "function": { "form": "long", "case": "pascal" },
@@ -18,7 +18,7 @@ Every rule reads the code with its macros expanded, as IRIS compiles it: a line 
   "conditionAnd": "double-ampersand",
   "maxNewPerBlock": 1,
   "maxCommandsPerLine": 1,
-  "requireDescription": { "minBodyLines": 5 },
+  "requireDescription": { "minBodyCommands": 5 },
   "openBrace": { "newlineBefore": false, "newlineAfter": true },
   "closeBrace": { "newlineBefore": true, "newlineAfter": false },
   "spaceAfterComma": true,
@@ -31,26 +31,27 @@ Every rule reads the code with its macros expanded, as IRIS compiles it: a line 
 `version` says which version of the style format a style is written for:
 
 ```json
-{ "version": "0.1.0", "command": { "form": "long" } }
+{ "version": "0.2.0", "command": { "form": "long" } }
 ```
 
 Each ascot release is at one version, which the table below lists; that is the one to write. ascot refuses a style of a version it doesn't read, rather than guess what the keys mean:
 
 ```
-this style is format "0.2.0"; this ascot reads "0.1.0"
+this style is format "0.3.0"; this ascot reads "0.2.0"
 ```
 
-A style without `version` is version `"0.0.0"`: the format as it was before versions were written down. ascot reads it by the same rules as `"0.1.0"`.
+A style without `version` is version `"0.0.0"`: the format as it was before versions were written down. ascot reads it by the same rules as `"0.2.0"`, so a key that the table below says was renamed is refused in it too.
 
-ascot reads `"0.0.0"` and every version whose first two numbers are those of its own. An ascot at `0.1.0` reads `"0.1.0"`, `"0.1.4"` and `"0.1"`, and refuses `"0.2.0"`, `"0.0.1"` and `"1.0.0"`. From `1.0.0` on, only the first number has to match.
+ascot reads `"0.0.0"` and every version whose first two numbers are those of its own. An ascot at `0.2.0` reads `"0.2.0"`, `"0.2.4"` and `"0.2"`, and refuses `"0.1.0"`, `"0.3.0"`, `"0.0.1"` and `"1.0.0"`. From `1.0.0` on, only the first number has to match.
 
 The versions below `1.0.0` are drafts: the format becomes `1.0.0` when ascot does, and ascot 1.0.0 may stop reading them, `"0.0.0"` included.
 
-A style file with a key or value this ascot doesn't know is refused whatever its version. If that version is neither `"0.0.0"` nor ascot's own, as with `"0.1.4"`, the message names both versions: the key or value is probably new, and a newer ascot reads it.
+A style file with a key or value this ascot doesn't know is refused whatever its version. If that version is neither `"0.0.0"` nor ascot's own, as with `"0.2.4"`, the message names both versions: the key or value is probably new, and a newer ascot reads it.
 
 | Version | Since ascot | What it holds |
 |---|---|---|
-| `0.1.0` | 0.8.0 | The first documented version: every key on this page. |
+| `0.1.0` | no release | The first documented version, with `requireDescription.minBodyLines`. |
+| `0.2.0` | 0.8.0 | Every key on this page. `requireDescription.minBodyLines` is renamed `requireDescription.minBodyCommands`, since it counts commands; a style that still has the old key is refused, and the message names the new one. |
 
 ## Keywords
 
@@ -74,7 +75,7 @@ With `form` alone, any casing passes; with `case` alone, the form written is kep
 | `conditionAnd` | `double-ampersand`, `comma` | Conditions of `If`, `ElseIf` and `While` joined the other way: `If a, b` under `double-ampersand`, `If a && b` under `comma`. Under `comma`, an `&&` is reported where a comma means the same: when only `&&` follows it in its condition, so not in `If a && b \|\| c`. A condition that is an indirection alone keeps its comma. |
 | `maxNewPerBlock` | a count | Each `New` past the count in one block or routine body. A nested `{ }` block counts its own. The formatter gathers a `New` into the `New` right before it. |
 | `maxCommandsPerLine` | a count | Each command past the count on one line. A brace-less `If`, `Else` or `For` and the commands it governs count as one, a block among them included. A command behind a macro that IRIS computes at compile time is not counted. |
-| `requireDescription.minBodyLines` | a count | A method, or a routine label with a formal argument list, whose body has at least that many commands and no description: `///` lines right above the method, comment lines right above the label. The count is in commands, not lines, those in blocks included, so dividing the lines another way leaves it alone; what one macro call expands to counts once, and a body that is no ObjectScript counts none. `0` asks it of every one; private methods are exempt. |
+| `requireDescription.minBodyCommands` | a count | A method, or a routine label with a formal argument list, whose body has at least that many commands and no description: `///` lines right above the method, comment lines right above the label. The count is in commands, not lines, those in blocks included, so dividing the lines another way leaves it alone; what one macro call expands to counts once, and a body that is no ObjectScript counts none. `0` asks it of every one; private methods are exempt. |
 | `openBrace.newlineBefore` | `true`, `false` | A line break missing or present between a command and its block's `{`: `true` wants the `{` on its own line, `false` wants `If x {`. The four brace rules leave alone a block that a brace-less `If`, `Else` or `For` governs, as in `For i=1:1:3 If i=2 { Set x=i }`: IRIS compiles it only whole on that line. A `/* */` comment in the way of a fix stays where it is. Over a `//` or `;` comment a brace moves: `{` in front of it (`If x { // why`), `}` behind it, down to its `Else`. In a style that joins a block's body to its braces, a line comment there is left to you, and so is one at column 0. |
 | `openBrace.newlineAfter` | `true`, `false` | Likewise between a block's `{` and its first command: `true` wants the body to start on the next line. |
 | `closeBrace.newlineBefore` | `true`, `false` | Likewise between a block's last command and its `}`: `true` wants the `}` on its own line. |

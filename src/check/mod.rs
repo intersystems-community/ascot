@@ -4617,7 +4617,7 @@ fn undescribed(
     commands: usize,
     range: bindings::Range,
 ) -> Option<bindings::Diagnostic> {
-    let min = style?.rules.require_description.as_ref()?.min_body_lines as usize;
+    let min = style?.rules.require_description.as_ref()?.min_body_commands as usize;
     let kind = kind.to_string();
     (commands >= min).then(|| {
         TypeErrorKind::Undescribed { kind, commands }
