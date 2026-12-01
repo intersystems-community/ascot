@@ -3042,10 +3042,11 @@ type_error_kinds! {
     /// method raises `<UNDEFINED>` when it reads the missing one. A method generator is not counted
     /// among the declarations, since IRIS projects it only where it writes code; nor is a class
     /// method of a class that is not in the workspace, which may be abstract or a generator. Nor
-    /// is a declaration counted that the class inherits after a superclass that is neither in the
-    /// workspace nor on the IRIS instance, which may declare the name itself. In a class, the later
-    /// declaration is marked, or the class's name when both are inherited. Of two classes, each is
-    /// marked, but not a superclass of the other. Give one of the two another `SqlName`.
+    /// is a declaration counted that the class inherits after a client method of its name, or
+    /// after a superclass that is neither in the workspace nor on the IRIS instance: either may
+    /// take its place. In a class, the later declaration is marked, or the class's name when both
+    /// are inherited. Of two classes, each is marked, but not a superclass of the other. Give one
+    /// of the two another `SqlName`.
     ///
     /// ```objectscript
     /// Class Demo.Invoice

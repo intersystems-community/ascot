@@ -13,7 +13,7 @@ use crate::check::env::{Class, CodeEnv, WorkspaceEnv};
 use crate::check::errors::{ArgCount, SqlMemberKind, SqlProcedureUse, TypeError, TypeErrorKind};
 use crate::check::flow::Flow;
 use crate::check::types::{ClsOrIns, Ty};
-use crate::details::{ClassDetails, MemberKindSpecificDetails, Positions};
+use crate::details::{ClassDetails, MemberKindSpecificDetails, MemberNs, Positions};
 use crate::{DocKind, sql_schema};
 
 use super::{ColumnRef, Frame, Hosts, Name, Resolver, TableRef};
@@ -576,8 +576,8 @@ impl<'a> WorkspaceEnv<'a> {
             (classes.iter()).any(|(_, class)| matches!(class, None | Some(Class::Unknown(_))));
         let passed = Cell::new(false);
         // The names of which a later declaration may be the one `cls` has: after a method IRIS's
-        // declarations give it, which do not tell `Abstract`, and where a class nobody can see
-        // comes first.
+        // declarations give it, which do not tell `Abstract`, after a client method, whose
+        // `Abstract` the parse does not keep, and where a class nobody can see comes first.
         let open = RefCell::new(HashSet::new());
         // Of each name `cls` has the first declaration met; in place of an abstract method it
         // inherits, the implementation of the class kept here until that is met.
@@ -636,6 +636,15 @@ impl<'a> WorkspaceEnv<'a> {
                                 true,
                                 ty.as_ref(),
                             ),
+                            // IRIS 2026.2: one that is not abstract is the class's in place of a
+                            // later superclass's method, and no stored procedure.
+                            MemberKindSpecificDetails::ClientMethod => {
+                                let key = (false, m.name.it.as_str());
+                                if has(key, origin, false) {
+                                    open.borrow_mut().insert(key);
+                                }
+                                continue;
+                            }
                             _ => continue,
                         };
                         let key = (is_query, m.name.it.as_str());
@@ -666,12 +675,14 @@ impl<'a> WorkspaceEnv<'a> {
                     let start = members.len();
                     for m in &info.members {
                         let (sig, is_query) = match &m.kind {
-                            MemberKind::Method(sig) | MemberKind::ClassMethod(sig) => (sig, false),
+                            MemberKind::Method(sig)
+                            | MemberKind::ClassMethod(sig)
+                            | MemberKind::ClientMethod(sig) => (sig, false),
                             MemberKind::Query(sig) => (sig, true),
                             _ => continue,
                         };
                         let procedure = match &m.kind {
-                            MemberKind::Method(_) => Some(false),
+                            MemberKind::Method(_) | MemberKind::ClientMethod(_) => Some(false),
                             _ if declared => Some(sig.sql.as_ref().is_some_and(|s| s.procedure)),
                             _ => None,
                         };
@@ -738,12 +749,13 @@ impl<'a> WorkspaceEnv<'a> {
                     Some(MemberKindSpecificDetails::MethodOrClassMethod(m)) => {
                         Some(Some(m.is_abstract))
                     }
+                    Some(MemberKindSpecificDetails::ClientMethod) => Some(None),
                     _ => None,
                 }
             }
             // IRIS's declarations do not tell which methods are abstract.
             Some(Class::Iris(info)) => (info.members.iter())
-                .filter(|m| matches!(m.kind, MemberKind::Method(_) | MemberKind::ClassMethod(_)))
+                .filter(|m| MemberNs::of_info(&m.kind) == MemberNs::Method)
                 .any(|m| m.name == method)
                 .then_some(None),
             // A class nobody can see may declare the method.
