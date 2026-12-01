@@ -90,14 +90,14 @@ test("the diagnostics filter chooses what is reported", async () => {
 });
 
 test("a style of another format version is refused and the style in force stays", async () => {
-  const refused = /this style is format "0\.3\.0"; this ascot reads "0\.2\.0"/;
+  const refused = /this style is format "0\.3\.0"; this ascot reads "0\.1\.0"/;
   await assert.rejects(
     createWorkspace("none", { version: "0.3.0", command: { form: "long" } }),
     refused,
   );
-  const workspace = await createWorkspace("none", { version: "0.2.0", command: { form: "long" } });
+  const workspace = await createWorkspace("none", { version: "0.1.0", command: { form: "long" } });
   await assert.rejects(workspace.setStyle({ version: "0.3.0" }), refused);
-  // The key that format 0.2.0 renamed: left to jco, the count it no longer names would read as 0.
+  // The key that format 0.1.0 renamed: left to jco, the count it no longer names would read as 0.
   const renamed =
     /`requireDescription\.minBodyLines` was renamed `requireDescription\.minBodyCommands`/;
   await assert.rejects(workspace.setStyle({ requireDescription: { minBodyLines: 5 } }), renamed);
