@@ -90,13 +90,17 @@ test("the diagnostics filter chooses what is reported", async () => {
 });
 
 test("a style of another format version is refused and the style in force stays", async () => {
-  const refused = /this style is format "0\.2\.0"; this ascot reads "0\.1\.0"/;
+  const refused = /this style is format "0\.3\.0"; this ascot reads "0\.2\.0"/;
   await assert.rejects(
-    createWorkspace("none", { version: "0.2.0", command: { form: "long" } }),
+    createWorkspace("none", { version: "0.3.0", command: { form: "long" } }),
     refused,
   );
-  const workspace = await createWorkspace("none", { version: "0.1.0", command: { form: "long" } });
-  await assert.rejects(workspace.setStyle({ version: "0.2.0" }), refused);
+  const workspace = await createWorkspace("none", { version: "0.2.0", command: { form: "long" } });
+  await assert.rejects(workspace.setStyle({ version: "0.3.0" }), refused);
+  // The key that format 0.2.0 renamed: left to jco, the count it no longer names would read as 0.
+  const renamed =
+    /`requireDescription\.minBodyLines` was renamed `requireDescription\.minBodyCommands`/;
+  await assert.rejects(workspace.setStyle({ requireDescription: { minBodyLines: 5 } }), renamed);
   await workspace.open("T.mac", "ROUTINE T\nTest() {\n w 1\n}\n");
   assert.deepEqual(
     (await workspace.diagnostics("T.mac")).map((d) => d.code),
@@ -245,6 +249,10 @@ test("a request that fails leaves what it was for taken on trust, saying why", a
   await workspace.open(uri, text.replace("Set", "s"));
   const at = { line: 4, character: 1 };
   assert.equal((await workspace.codeActions(uri, { start: at, end: at })).length, 1);
+  // So does a format asked for first.
+  const fresh = await createWorkspace(new DeadAtelier(), { command: { form: "long" } });
+  await fresh.open(uri, text.replace("Set", "s"));
+  assert.equal((await fresh.format(uri)).length, 1);
 });
 
 // Sources are asked in order, the first that holds a document answering for it; a declaration file
@@ -265,21 +273,4 @@ test("a list of sources is asked in order; a bad declaration file is refused", a
   assert.deepEqual(await codes(workspace), ["A3139"]);
   await assert.rejects(workspace.setEnv(new TextEncoder().encode("{}")), /declarations/);
   assert.deepEqual(await codes(workspace), ["A3139"]);
-});
-
-// A host passes the editor's tab size on, and a user can set any number there.
-test("format takes a huge tab size as 255, and the workspace still answers", async () => {
-  const workspace = await createWorkspace("none", { openBrace: { newlineAfter: true } });
-  const source = "Class Demo.Wide\n{\nClassMethod M(x)\n{\n If x { Write x }\n}\n}\n";
-  await workspace.open("Demo.Wide.cls", source);
-  const options = { tabSize: 4294967295, insertSpaces: true };
-  const edits = await workspace.format("Demo.Wide.cls", options);
-  assert.deepEqual(
-    edits.map((edit) => edit.newText),
-    ["\n " + " ".repeat(255)],
-  );
-  assert.deepEqual(
-    (await workspace.diagnostics("Demo.Wide.cls")).map((d) => d.code),
-    ["S4933"],
-  );
 });

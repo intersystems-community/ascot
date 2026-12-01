@@ -21,7 +21,7 @@ type RawWorkspace = InstanceType<Root["exported"]["Workspace"]>;
 /** Every method of the wasm `Workspace`, as `createWorkspace` hands it out: all async, since
  * `serialize` below queues each call behind the previous one. */
 export type Workspace = {
-	[K in Exclude<keyof RawWorkspace, "setEnv">]: RawWorkspace[K] extends (
+	[K in Exclude<keyof RawWorkspace, "setEnv" | "setStyle">]: RawWorkspace[K] extends (
 		...args: infer A
 	) => infer R
 		? (...args: A) => Promise<Awaited<R>>
@@ -30,6 +30,9 @@ export type Workspace = {
 	/** Replaces the sources; every uri comes back stale. Takes what `createWorkspace` takes, and
 	 * rejects for a declaration file that doesn't read, the sources in force staying. */
 	setEnv(iris?: Env | Env[]): Promise<string[]>;
+	/** Replaces the style; every uri comes back stale. `indentUnit` is the host's indentation,
+	 * spaces or a tab: it indents a line a fix adds when the style states no `indent.unit`. */
+	setStyle(style?: Style, indentUnit?: string): Promise<string[]>;
 };
 
 /** Where ascot resolves what the workspace doesn't contain: `"latest"` (the default), the
@@ -112,6 +115,7 @@ function serialize(instance: RawWorkspace): Workspace {
 			if (typeof value !== "function") return value;
 			return async (...args: unknown[]) => {
 				if (prop === "setEnv") args = [envsOf((args[0] as Env | Env[] | undefined) ?? "latest")];
+				if (prop === "setStyle") refuseRenamed(args[0] as Style | undefined);
 				try {
 					return await queued(() => value.apply(target, args));
 				} finally {
@@ -124,6 +128,15 @@ function serialize(instance: RawWorkspace): Workspace {
 			};
 		},
 	}) as unknown as Workspace;
+}
+
+// jco reads a count that is left out as 0, which asks every method for a description: the key
+// that format "0.2.0" renamed must not pass as a style without the new one.
+function refuseRenamed(style?: Style): void {
+	if (style?.requireDescription && "minBodyLines" in style.requireDescription)
+		throw new Error(
+			'`requireDescription.minBodyLines` was renamed `requireDescription.minBodyCommands` in format "0.2.0": the count is in commands',
+		);
 }
 
 /** A workspace whose calls run one at a time, resolving what it doesn't contain through `iris`.

@@ -374,14 +374,10 @@ mod current_answers {
         server.requests();
         server.class("Lib.A", "v2", &["Bar"]);
         with(&server, "t2", 1);
-        let options = bindings::FormattingOptions {
-            tab_size: 4,
-            insert_spaces: false,
-        };
-        workspace.format("Use.mac".to_string(), options);
+        workspace.format("Use.mac".to_string());
         workspace.query_cls("Lib".to_string());
         workspace.query_mem("Lib.A".to_string(), String::new());
-        workspace.set_style(None).unwrap();
+        workspace.set_style(None, None).unwrap();
         workspace.set_inlay_hints(bindings::InlayHintOptions::default());
         workspace.set_diagnostics(vec![]).unwrap();
         workspace.open("Use.mac".to_string(), format!("{text}\n"));

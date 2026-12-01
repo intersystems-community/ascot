@@ -221,11 +221,13 @@ pub(crate) struct ClassDetails {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ClassKeywords {
     pub(crate) abstract_: bool,
-    pub(crate) class_type: Option<bindings::ClassType>,
+    // `Some(None)` is `ClassType = ""`: no class type, where an absent keyword inherits one.
+    pub(crate) class_type: Option<Option<bindings::ClassType>>,
     pub(crate) deprecated: bool,
     pub(crate) final_: bool,
     pub(crate) inheritance: Option<bindings::Inheritance>,
     pub(crate) language: Option<bindings::Language>,
+    pub(crate) no_extent: bool,
     pub(crate) procedure_block: Option<bool>,
     pub(crate) property_class: Vec<String>,
     pub(crate) sql_table_name: Option<String>,
@@ -780,18 +782,20 @@ impl TryFrom<&str> for ClassDetails {
             match keyword {
                 Abstract(flag) => keywords.abstract_ = flag.is_set(),
                 ClassType(v) => {
-                    keywords.class_type = v.value.as_ref().left().map(bindings::ClassType::from)
+                    keywords.class_type =
+                        Some(v.value.as_ref().left().map(bindings::ClassType::from))
                 }
                 Deprecated(flag) => keywords.deprecated = flag.is_set(),
                 Final(flag) => keywords.final_ = flag.is_set(),
                 Inheritance(v) => keywords.inheritance = Some((&v.value).into()),
                 Language(v) => keywords.language = Some((&v.value).into()),
+                NoExtent(flag) => keywords.no_extent = flag.is_set(),
                 ProcedureBlock(flag) => keywords.procedure_block = Some(flag.is_set()),
                 PropertyClass(v) => {
                     keywords.property_class = v.value.classes().iter().map(|c| c.print()).collect()
                 }
-                SqlTableName(v) => keywords.sql_table_name = Some(sql_name(&v.value)),
-                SqlRowIdName(v) => keywords.sql_row_id_name = Some(sql_name(&v.value)),
+                SqlTableName(v) => keywords.sql_table_name = sql_name(&v.value),
+                SqlRowIdName(v) => keywords.sql_row_id_name = sql_name(&v.value),
                 _ => {}
             }
         }
@@ -909,7 +913,7 @@ fn process_member(
                     IdKey(flag) => details.id_key = flag.is_set(),
                     PrimaryKey(flag) => details.primary_key = flag.is_set(),
                     ShardKey(flag) => details.shard_key = flag.is_set(),
-                    SqlName(v) => details.sql_name = Some(sql_name(&v.value)),
+                    SqlName(v) => details.sql_name = sql_name(&v.value),
                     Type(v) => details.type_ = index_type(&v.value),
                     Unique(flag) => details.unique = flag.is_set(),
                 }
@@ -1002,11 +1006,9 @@ fn process_member(
                     for keyword in typed(query.keywords.as_ref()) {
                         match keyword {
                             cos::QueryKeyword::SqlProc(flag) => sql.procedure = flag.is_set(),
-                            cos::QueryKeyword::SqlName(v) => sql.name = Some(sql_name(&v.value)),
+                            cos::QueryKeyword::SqlName(v) => sql.name = sql_name(&v.value),
                             cos::QueryKeyword::SqlView(flag) => sql.view = flag.is_set(),
-                            cos::QueryKeyword::SqlViewName(v) => {
-                                sql.view_name = Some(sql_name(&v.value))
-                            }
+                            cos::QueryKeyword::SqlViewName(v) => sql.view_name = sql_name(&v.value),
                             _ => {}
                         }
                     }
@@ -1090,7 +1092,7 @@ fn method_kind(
             Left(Abstract(flag)) => is_abstract = flag.is_set(),
             Left(Private(flag)) => is_private = flag.is_set(),
             Left(SqlProc(flag)) => sql.procedure = flag.is_set(),
-            Left(SqlName(v)) => sql.name = Some(sql_name(&v.value)),
+            Left(SqlName(v)) => sql.name = sql_name(&v.value),
             _ => {}
         }
     }
@@ -1117,16 +1119,17 @@ fn method_kind(
     }))
 }
 
-// A SQL name as a keyword value: bare, or in quotes.
-fn sql_name(value: &cos::KeywordSqlName) -> String {
-    crate::check::types::unquoted(&value.print())
+// A SQL name as a keyword value: bare, or in quotes. IRIS takes `""` as no name.
+fn sql_name(value: &cos::KeywordSqlName) -> Option<String> {
+    Some(crate::check::types::unquoted(&value.print())).filter(|name| !name.is_empty())
 }
 
+// IRIS takes the first `SqlFieldName` of several, an empty one too.
 fn sql_field_name(
     keywords: Option<&cos::KeywordList<cos::FailableKeyword<cos::PropertyKeyword>>>,
 ) -> Option<String> {
     typed(keywords).find_map(|keyword| match keyword {
         cos::PropertyKeyword::SqlFieldName(v) => Some(sql_name(&v.value)),
         _ => None,
-    })
+    })?
 }

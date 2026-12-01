@@ -228,6 +228,9 @@ struct CachedCheck {
     references: Vec<(bindings::Range, bindings::Location)>,
     hover_types: Vec<(bindings::Range, String)>,
     line_filters: diagnostic_filter::LineFilters,
+    // Every style finding that has a fix, with its edit, in the edits' order; two may overlap.
+    // Shared, since every lookup of the document clones its check.
+    fixes: Arc<[(Diagnostic, format::Edit)]>,
 }
 
 #[derive(Default)]
@@ -260,6 +263,9 @@ pub struct WorkspaceStruct {
     pub(crate) iris_includes: RefCell<HashMap<String, Option<macro_expand::Include>>>,
     // `CLASS_IMPLICIT_INCLUDES` expanded once, since every class gets the same result.
     pub(crate) implicit_definitions: RefCell<Option<(MacroDefinitions, HashSet<String>)>>,
+    // The SQL names the classes project, built on first use from each indexed class's own parse
+    // alone, so dropped only when a class document is opened, changed or closed.
+    pub(crate) sql_index: RefCell<Option<check::sql::resolve::Index>>,
 }
 
 /// What the checker asks about code outside the workspace. An `Err` says why a lookup couldn't be
@@ -387,6 +393,9 @@ impl WorkspaceStruct {
         if kind == DocKind::Inc {
             self.forget_include_definitions();
         }
+        if kind == DocKind::Cls {
+            self.sql_index.take();
+        }
         let name = match kind {
             DocKind::Cls => ClassDefinitionHeader::parse_prefix(&text)
                 .map(|(header, _)| with_range_name(&header.name, &OLC::new(&text))),
@@ -426,6 +435,9 @@ impl WorkspaceStruct {
     fn remove_uri(&mut self, uri: &str) -> Vec<String> {
         if DocKind::from_uri(uri) == Some(DocKind::Inc) {
             self.forget_include_definitions();
+        }
+        if DocKind::from_uri(uri) == Some(DocKind::Cls) {
+            self.sql_index.take();
         }
         let mut affected = self.invalidate(uri);
         if let Some(Ok(cell)) = self.doc_cache.remove(uri) {
@@ -860,10 +872,8 @@ impl WorkspaceStruct {
                 let mut diagnostics = check::check_cls(&doc_env, &cls);
                 diagnostics.extend(self.duplicate_class_name_diagnostic(uri, cls.name.range));
                 diagnostics.extend(env.soft_diagnostics());
-                if let Some(style) = &self.style {
-                    let findings = format::findings_cls(&cls, &text, &olc, style, None);
-                    diagnostics.extend(findings.into_iter().map(|f| f.diagnostic(&olc)));
-                }
+                let found = doc_env.findings.take();
+                let fixes = format::fixes(found, &text, &olc, &mut diagnostics).into();
                 let hints = doc_env.inlay_hints.into_inner();
                 let hover_types = doc_env.hover_types.into_inner();
                 let line_filters = doc_env.line_filters.into_inner().into_iter().collect();
@@ -875,6 +885,7 @@ impl WorkspaceStruct {
                     references,
                     hover_types,
                     line_filters,
+                    fixes,
                 }
             }
             DocDetails::Rtn(rtn, None) => {
@@ -885,24 +896,11 @@ impl WorkspaceStruct {
                 diagnostics.extend(env.soft_diagnostics());
                 let mut diagnostics = rtn.map.relocate_diagnostics(diagnostics, uri);
                 diagnostics.extend(rtn.map.unresolved.iter().cloned());
-                // The style reads the routine as written, its macros unexpanded; when those hide
-                // the syntax, the expanded routine, reported in the source's terms.
+                let mut fixes = Arc::default();
                 if let Some(style) = &self.style {
                     let text = self.doc_text(uri).unwrap_or_default();
-                    let map = &rtn.map;
-                    diagnostics.extend(match cos::Routine::parse(&text) {
-                        Ok(raw) => {
-                            let olc = OLC::new(&text);
-                            let found = format::findings_rtn(&raw, &text, style, None);
-                            found.into_iter().map(|f| f.diagnostic(&olc)).collect()
-                        }
-                        Err(_) => {
-                            let expanded = &map.expanded_text;
-                            let found = format::findings_rtn(&rtn.routine, expanded, style, None);
-                            let found = found.into_iter().map(|f| f.diagnostic(&map.expanded_olc));
-                            map.relocate_diagnostics(found.collect(), uri)
-                        }
-                    });
+                    let found = format::findings_rtn(&rtn.routine, &rtn.map, style);
+                    fixes = format::fixes(found, &text, &OLC::new(&text), &mut diagnostics).into();
                 }
                 // Hints only strictly inside source text; hovers and references at its edges too.
                 let hints = doc_env
@@ -951,6 +949,7 @@ impl WorkspaceStruct {
                     references,
                     hover_types,
                     line_filters,
+                    fixes,
                 }
             }
             // An include that parses has nothing to check on its own -- see `DocDetails::Inc`.
@@ -972,6 +971,21 @@ impl WorkspaceStruct {
         }
         // Made from answers as held: validated like a cached one, and made again if one changed.
         self.ensure_checked(uri)
+    }
+
+    // What a host is shown of `uri`'s check, the one place the filter applies: a finding it
+    // switches off has no diagnostic, no quick fix and no format edit.
+    fn reported(&self, uri: &str) -> CachedCheck {
+        let mut checked = self.ensure_checked(uri);
+        let lines = std::mem::take(&mut checked.line_filters);
+        let shown = |diagnostic| self.diagnostic_filter.apply(&lines, diagnostic);
+        let fixes = checked.fixes.iter();
+        let fix = |(found, edit): &(Diagnostic, format::Edit)| {
+            Some((shown(found.clone())?, edit.clone()))
+        };
+        checked.fixes = fixes.filter_map(fix).collect();
+        checked.diagnostics = (checked.diagnostics.into_iter().filter_map(shown)).collect();
+        checked
     }
 }
 
@@ -1114,7 +1128,7 @@ impl Workspace {
     pub fn native(iris: Option<Box<dyn IrisContext>>, style: Option<Style>) -> Self {
         Workspace(RefCell::new(WorkspaceStruct {
             iris,
-            style: style.as_ref().map(style::Styles::new),
+            style: style.as_ref().map(|style| style::Styles::new(style, None)),
             ..Default::default()
         }))
     }
@@ -1191,10 +1205,17 @@ impl bindings::GuestWorkspace for Workspace {
         Ok(self.set_iris(iris_handle(env)?))
     }
 
-    fn set_style(&self, style: Option<Style>) -> Result<Vec<String>, String> {
+    fn set_style(
+        &self,
+        style: Option<Style>,
+        indent_unit: Option<String>,
+    ) -> Result<Vec<String>, String> {
         style.as_ref().map(style::validate).transpose()?;
+        if indent_unit.as_deref().is_some_and(|u| !style::is_indent(u)) {
+            return Err("the indentation unit must be spaces or a tab".to_string());
+        }
         let mut this = self.borrow_mut();
-        this.style = style.as_ref().map(style::Styles::new);
+        this.style = style.map(|style| style::Styles::new(&style, indent_unit));
         Ok(this.forget(false))
     }
 
@@ -1232,11 +1253,7 @@ impl bindings::GuestWorkspace for Workspace {
         if this.generated(&uri) {
             return vec![];
         }
-        let filter = &this.diagnostic_filter;
-        let checked = this.ensure_checked(&uri);
-        let mut diagnostics: Vec<_> = (checked.diagnostics.into_iter())
-            .filter_map(|diagnostic| filter.apply(&checked.line_filters, diagnostic))
-            .collect();
+        let mut diagnostics = this.reported(&uri).diagnostics;
         // After the filter, which sets the severity: a total order, whatever the checks' own.
         diagnostics.sort_by(|a, b| {
             let key = |d: &bindings::Diagnostic| (d.severity, d.range.start, d.range.end);
@@ -1254,30 +1271,19 @@ impl bindings::GuestWorkspace for Workspace {
         this.ensure_checked(&uri).hints
     }
 
-    fn format(
-        &self,
-        uri: String,
-        options: bindings::FormattingOptions,
-    ) -> Option<Vec<bindings::TextEdit>> {
+    fn format(&self, uri: String) -> Option<Vec<bindings::TextEdit>> {
         let this = self.borrow();
         let text = this.doc_text(&uri)?;
-        if this.generated(&uri) {
+        if this.generated(&uri) || this.style.is_none() {
             return Some(vec![]);
         }
-        let Some(style) = &this.style else {
-            return Some(vec![]);
-        };
-        // Every line an edit adds carries the indent, and 4 GB of it ends a wasm instance: bounded
-        // as `ascot format --indent` is.
-        let spaces = " ".repeat(options.tab_size.min(255) as usize);
-        let indent = if options.insert_spaces {
-            spaces.as_str()
-        } else {
-            "\t"
-        };
-        let edits = format::edits(&text, &uri, style, indent)?;
+        this.ensure_details(&uri).ok()?;
         let olc = OLC::new(&text);
-        Some(edits.into_iter().map(|edit| edit.text_edit(&olc)).collect())
+        let fixes = this.reported(&uri).fixes;
+        let mut edits: Vec<_> = fixes.iter().map(|(_, edit)| edit).collect();
+        // Of two edits that overlap, one run makes the first.
+        edits.dedup_by(|next, kept| next.start < kept.end);
+        Some(edits.iter().map(|edit| edit.text_edit(&olc)).collect())
     }
 
     fn code_actions(&self, uri: String, range: bindings::Range) -> Vec<bindings::CodeAction> {
@@ -1286,29 +1292,17 @@ impl bindings::GuestWorkspace for Workspace {
         if this.generated(&uri) {
             return vec![];
         }
-        let Some((text, style)) = this.doc_text(&uri).zip(this.style.as_ref()) else {
-            return vec![];
-        };
-        // No formatting options come with a code action request: the document's own indentation.
-        let fixes = format::fixes(&text, &uri, style, format::indent_of(&text)).unwrap_or_default();
-        let olc = OLC::new(&text);
-        let (start, end) = (olc.offset(range.start), olc.offset(range.end));
-        let filter = &this.diagnostic_filter;
-        let lines = this.ensure_checked(&uri).line_filters;
-        fixes
-            .into_iter()
-            .filter(|fix| fix.range.start <= end && start <= fix.range.end)
-            .filter_map(|mut fix| {
-                let edit = fix.edit.take()?.text_edit(&olc);
-                let diagnostic = filter.apply(&lines, fix.diagnostic(&olc))?;
-                Some(bindings::CodeAction {
-                    title: diagnostic.message.clone(),
-                    kind: Some("quickfix".to_string()),
-                    diagnostics: vec![diagnostic],
-                    edit: Some(bindings::WorkspaceEdit {
-                        changes: vec![(uri.clone(), vec![edit])],
-                    }),
-                })
+        let olc = OLC::new(&this.doc_text(&uri).unwrap_or_default());
+        let fixes = this.reported(&uri).fixes;
+        (fixes.iter())
+            .filter(|(found, _)| found.range.start <= range.end && range.start <= found.range.end)
+            .map(|(diagnostic, edit)| bindings::CodeAction {
+                title: diagnostic.message.clone(),
+                kind: Some("quickfix".to_string()),
+                diagnostics: vec![diagnostic.clone()],
+                edit: Some(bindings::WorkspaceEdit {
+                    changes: vec![(uri.clone(), vec![edit.text_edit(&olc)])],
+                }),
             })
             .collect()
     }
@@ -1707,11 +1701,6 @@ mod tests {
         )
     }
 
-    const OPTIONS: bindings::FormattingOptions = bindings::FormattingOptions {
-        tab_size: 4,
-        insert_spaces: true,
-    };
-
     // A link's target as `references` lists it.
     fn target(link: &bindings::LocationLink) -> bindings::Location {
         bindings::Location::new(link.target_uri.clone(), link.target_selection_range)
@@ -1939,7 +1928,7 @@ mod tests {
         assert_eq!(rechecked(), (1, 3));
         workspace.set_env(vec![]).unwrap();
         assert_eq!(rechecked(), (0, 3));
-        let _ = workspace.set_style(None);
+        let _ = workspace.set_style(None, None);
         assert_eq!(rechecked(), (0, 3));
         workspace.set_inlay_hints(Default::default());
         assert_eq!(rechecked(), (0, 3));
@@ -2158,7 +2147,7 @@ mod tests {
                 .is_empty()
         );
         let set = || bindings::Range::point((3, 1).into());
-        assert_eq!(workspace.format(generated.clone(), OPTIONS), Some(vec![]));
+        assert_eq!(workspace.format(generated.clone()), Some(vec![]));
         assert!(workspace.code_actions(generated.clone(), set()).is_empty());
         let call = (6, 4).into();
         assert!(workspace.definition(generated, call).is_some());
@@ -2169,12 +2158,7 @@ mod tests {
             .replace("methodimpl", "public");
         workspace.open(edited.clone(), text);
         assert!(!workspace.diagnostics(edited.clone()).is_empty());
-        assert!(
-            !workspace
-                .format(edited.clone(), OPTIONS)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(!workspace.format(edited.clone()).unwrap().is_empty());
         assert_eq!(workspace.code_actions(edited, set()).len(), 1);
     }
 
@@ -2425,6 +2409,44 @@ mod tests {
         assert!(members.iter().all(|(uri, _)| uri == "Test.Foo.cls"));
 
         assert!(workspace.query_cls("NoSuchClass".to_string()).is_empty());
+    }
+
+    #[test]
+    fn query_cls_reads_an_empty_sql_name_as_none() {
+        let workspace = Workspace::new();
+        workspace.open(
+            "T.E.cls".to_string(),
+            r#"Class T.E Extends %Persistent [ SqlRowIdName = "", SqlTableName = "" ]
+{
+Property P As %String [ SqlFieldName = "" ];
+Relationship R As T.E [ Cardinality = one, Inverse = R, SqlFieldName = "" ];
+Index I On P [ SqlName = "" ];
+ClassMethod M() [ SqlName = "", SqlProc ]
+{
+}
+Query Q() As %SQLQuery [ SqlName = "", SqlProc, SqlView, SqlViewName = "" ]
+{
+SELECT 1
+}
+}
+"#
+            .to_string(),
+        );
+        let (_, info) = workspace.query_cls("T.E".to_string()).remove(0);
+        assert_eq!((info.sql_table_name, info.sql_row_id_name), (None, None));
+        for member in info.members {
+            let names = match member.kind {
+                bindings::MemberKind::Property(p) => vec![p.sql_field_name],
+                bindings::MemberKind::Relationship(r) => vec![r.sql_field_name],
+                bindings::MemberKind::Index(i) => vec![i.sql_name],
+                bindings::MemberKind::ClassMethod(m) | bindings::MemberKind::Query(m) => {
+                    let sql = m.sql.unwrap();
+                    vec![sql.name, sql.view_name]
+                }
+                _ => panic!("{}", member.name),
+            };
+            assert_eq!(names, vec![None; names.len()], "{}", member.name);
+        }
     }
 
     #[test]
@@ -2932,7 +2954,7 @@ mod tests {
         .unwrap();
         let k = &details.keywords;
         assert!(k.deprecated);
-        assert_eq!(k.class_type, Some(bindings::ClassType::Persistent));
+        assert_eq!(k.class_type, Some(Some(bindings::ClassType::Persistent)));
         assert_eq!(k.inheritance, Some(bindings::Inheritance::Right));
         assert_eq!(k.language, Some(bindings::Language::Tsql));
         assert_eq!(k.procedure_block, Some(false));
@@ -3371,12 +3393,15 @@ mod tests {
             "ROUTINE Style\nf(x)\n s y=x\n Quit y\n".to_string(),
         );
         assert!(style_messages(&workspace, &uri).is_empty());
-        assert_eq!(workspace.set_style(Some(style)), Ok(vec![uri.clone()]));
+        assert_eq!(
+            workspace.set_style(Some(style), None),
+            Ok(vec![uri.clone()])
+        );
         assert_eq!(
             style_messages(&workspace, &uri),
             ["2:1 Command keyword `s` should be written `Set`"]
         );
-        assert_eq!(workspace.set_style(None), Ok(vec![uri.clone()]));
+        assert_eq!(workspace.set_style(None, None), Ok(vec![uri.clone()]));
         assert!(style_messages(&workspace, &uri).is_empty());
     }
 
@@ -3387,24 +3412,24 @@ mod tests {
     #[test]
     fn set_style_refuses_a_style_it_cannot_apply_and_the_one_in_force_stays() {
         let workspace =
-            styled(r#"{"version": "0.1.0", "command": {"form": "long", "case": "pascal"}}"#);
+            styled(r#"{"version": "0.2.0", "command": {"form": "long", "case": "pascal"}}"#);
         let uri = "Style.mac".to_string();
         workspace.open(
             uri.clone(),
             "ROUTINE Style\nf(x)\n s y=x\n Quit y\n".to_string(),
         );
         let mut style = style::parse(r#"{"command": {"form": "short"}}"#).unwrap();
-        style.version = Some("0.2.0".to_string());
+        style.version = Some("0.3.0".to_string());
         assert_eq!(
-            workspace.set_style(Some(style.clone())).unwrap_err(),
-            r#"this style is format "0.2.0"; this ascot reads "0.1.0""#
+            workspace.set_style(Some(style.clone()), None).unwrap_err(),
+            r#"this style is format "0.3.0"; this ascot reads "0.2.0""#
         );
         style.version = None;
         style.indent = Some(bindings::Indentation {
             unit: String::new(),
         });
         assert_eq!(
-            workspace.set_style(Some(style)).unwrap_err(),
+            workspace.set_style(Some(style), None).unwrap_err(),
             "`indent.unit` must be spaces or a tab"
         );
         // Checked only now: a check made before the refusals would be answered from the cache.
@@ -3471,70 +3496,98 @@ mod tests {
             (&text[start..end], edits[0].new_text.as_str()),
             ("set", "Set")
         );
-        assert_eq!(workspace.format(uri.clone(), OPTIONS).as_ref(), Some(edits));
+        assert_eq!(workspace.format(uri.clone()).as_ref(), Some(edits));
         assert!(workspace.code_actions(uri, at(1, 0)).is_empty());
     }
 
     #[test]
-    fn a_quick_fix_indents_a_line_it_adds_as_the_document_does() {
+    fn a_fix_adds_a_line_only_with_the_styles_indentation() {
         let workspace = styled(r#"{"openBrace": {"newlineAfter": true}}"#);
         let uri = "Fix.cls".to_string();
         let text = "Class Test.Fix {\nClassMethod Foo(x)\n{\n    If x { Set y = 1 }\n}\n}\n";
         workspace.open(uri.clone(), text.to_string());
-        let actions = workspace.code_actions(uri.clone(), bindings::Range::point((3, 11).into()));
+        let at = bindings::Range::point((3, 11).into());
+        let found = workspace.diagnostics(uri.clone());
+        assert!(found.iter().any(|d| d.code == "S4933"), "{found:?}");
+        assert!(workspace.code_actions(uri.clone(), at).is_empty());
+        assert_eq!(workspace.format(uri.clone()), Some(vec![]));
+        let style = r#"{"openBrace": {"newlineAfter": true}, "indent": {"unit": "    "}}"#;
+        let style = style::parse(style).unwrap();
+        workspace.set_style(Some(style), None).unwrap();
+        let actions = workspace.code_actions(uri.clone(), at);
         assert_eq!(actions.len(), 1, "{actions:?}");
         assert_eq!(actions[0].diagnostics[0].code, "S4933");
         let edits = &actions[0].edit.as_ref().unwrap().changes[0].1;
         assert_eq!(edits[0].new_text, "\n        ");
-        assert_eq!(workspace.format(uri, OPTIONS).as_ref(), Some(edits));
+        assert_eq!(workspace.format(uri).as_ref(), Some(edits));
     }
 
     #[test]
-    fn format_takes_a_tab_size_over_255_as_255() {
-        let workspace = styled(r#"{"openBrace": {"newlineAfter": true}}"#);
-        let uri = "Wide.cls".to_string();
-        let text = "Class Test.Wide {\nClassMethod Foo(x)\n{\n If x { Set y = 1 }\n}\n}\n";
-        workspace.open(uri.clone(), text.to_string());
-        let options = bindings::FormattingOptions {
-            tab_size: 256,
-            insert_spaces: true,
-        };
-        let edits = workspace.format(uri, options).unwrap();
-        assert_eq!(edits[0].new_text, format!("\n {}", " ".repeat(255)));
-    }
-
-    #[test]
-    fn a_style_finding_outside_a_procedure_block_has_no_quick_fix() {
-        let workspace = styled(r#"{"command": {"case": "pascal"}}"#);
+    fn outside_a_procedure_block_a_keyword_has_a_quick_fix_and_a_brace_has_none() {
+        let workspace =
+            styled(r#"{"command": {"case": "pascal"}, "openBrace": {"newlineBefore": false}}"#);
         let uri = "Plain.mac".to_string();
         workspace.open(
             uri.clone(),
-            "ROUTINE Plain\nf\n set x = 1\n Quit\n".to_string(),
+            "ROUTINE Plain\nf\n set x = 1\n If x\n {\n }\n Quit\n".to_string(),
         );
         let diagnostics = workspace.diagnostics(uri.clone());
-        let found = diagnostics.iter().find(|d| d.code == "S2839");
-        let found = found.unwrap_or_else(|| panic!("{diagnostics:?}"));
-        assert!(workspace.code_actions(uri, found.range).is_empty());
+        let fixes = |code: &str| {
+            let found = diagnostics.iter().find(|d| d.code == code);
+            let found = found.unwrap_or_else(|| panic!("{diagnostics:?}"));
+            workspace.code_actions(uri.clone(), found.range).len()
+        };
+        assert_eq!((fixes("S2839"), fixes("S8215")), (1, 0));
     }
 
     #[test]
-    fn a_brace_never_joins_a_line_ending_in_a_macro_call() {
+    fn a_fix_is_offered_and_made_where_its_finding_is_reported() {
+        let workspace = styled(
+            r#"{"command": {"case": "pascal"}, "openBrace": {"newlineBefore": false}, "indent": {"unit": "    "}}"#,
+        );
+        let uri = "Brace.cls".to_string();
+        let text = "Class Test.Brace {\nClassMethod Foo(x)\n{\n    // @ascot: off:S2839\n    set y = x\n    If y\n      {\n    }\n}\n}\n";
+        workspace.open(uri.clone(), text.to_string());
+        let whole = bindings::Range {
+            start: (0, 0).into(),
+            end: (9, 0).into(),
+        };
+        // The `{` has two fixes over one text, and the `set` under the `@ascot:` line none.
+        let fixes = |workspace: &Workspace| -> String {
+            let actions = workspace.code_actions(uri.clone(), whole);
+            let offered = actions.iter().map(|action| &*action.diagnostics[0].code);
+            let made = workspace.format(uri.clone()).unwrap();
+            let made = made.iter().map(|edit| format!("{:?}", edit.new_text));
+            offered
+                .chain([";"])
+                .map(str::to_string)
+                .chain(made)
+                .collect()
+        };
+        assert_eq!(fixes(&workspace), "S8215S6829;\" \"");
+        let off = vec!["off:S8215".to_string()];
+        workspace.set_diagnostics(off).unwrap();
+        assert_eq!(fixes(&workspace), "S6829;\"    \"");
+    }
+
+    #[test]
+    fn a_brace_joins_a_line_ending_in_a_macro_call_unless_iris_computes_it() {
         let workspace = styled(r#"{"closeBrace": {"newlineBefore": false}}"#);
         let uri = "Macro.cls".to_string();
-        let text = "Class Test.Macro {\nClassMethod Foo(x)\n{\n If x {\n  Set y = 1\n }\n If x {\n  $$$Macro(1)\n }\n If x {\n  Set y = $$$Macro(1)\n }\n}\n}\n";
+        // `Macro` has no definition: nothing is known from its block on.
+        let text = "Class Test.Macro {\nClassMethod Foo(x)\n{\n#define Two 2\n#define Now ##expression($h)\n If x {\n  Set y = 1\n }\n If x {\n  Set y = $$$Two\n }\n If x {\n  Set y = $$$Now\n }\n If x {\n  $$$Macro(1)\n }\n If x {\n  Set y = 1\n }\n}\n}\n";
         workspace.open(uri.clone(), text.to_string());
         let diagnostics = workspace.diagnostics(uri.clone());
         let braces: Vec<_> = (diagnostics.iter())
             .filter(|d| d.code == "S3627")
             .map(|d| d.range.start.line)
             .collect();
-        assert_eq!(braces, [5, 8, 11], "{diagnostics:?}");
-        let edits = workspace.format(uri, OPTIONS).unwrap();
-        assert_eq!(edits.len(), 1, "{edits:?}");
-        assert_eq!(
-            (span(edits[0].range), edits[0].new_text.as_str()),
-            (((4, 11), (5, 1)), " ")
-        );
+        assert_eq!(braces, [7, 10], "{diagnostics:?}");
+        let edits = workspace.format(uri).unwrap();
+        let edits: Vec<_> = (edits.iter())
+            .map(|edit| (span(edit.range), edit.new_text.as_str()))
+            .collect();
+        assert_eq!(edits, [(((6, 11), (7, 1)), " "), (((9, 16), (10, 1)), " ")]);
     }
 
     #[test]
@@ -3849,6 +3902,129 @@ mod tests {
                 .map(|l| l.target_uri),
             Some("B.cls".to_string())
         );
+    }
+
+    // Whether SQL finds each name in `Demo`, a stored procedure when written `Name()` and a table
+    // otherwise: asked as a check asks, and by a statement of a routine opened anew, which must
+    // agree.
+    fn sql_finds<const N: usize>(workspace: &Workspace, names: [&str; N]) -> [bool; N] {
+        use check::sql::resolve::Lookup;
+        names.map(|name| {
+            let procedure = name.strip_suffix("()");
+            let asked = {
+                let this = workspace.borrow();
+                let env = WorkspaceEnv::new(&this);
+                match procedure {
+                    Some(name) => matches!(env.sql_procedure("Demo", name), Lookup::Found(_)),
+                    None => matches!(env.sql_table("Demo", name), Lookup::Found(_)),
+                }
+            };
+            let (statement, code) = match procedure {
+                Some(_) => (format!("CALL Demo.{name}"), "A2957"),
+                None => (format!("SELECT COUNT(*) INTO :n FROM Demo.{name}"), "A3261"),
+            };
+            let uri = "Asks.mac".to_string();
+            workspace.close(uri.clone());
+            workspace.open(
+                uri.clone(),
+                format!("ROUTINE Asks\n\t&sql({statement})\n\tQuit\n"),
+            );
+            let reported = workspace.diagnostics(uri).iter().any(|d| d.code == code);
+            assert_eq!(asked, !reported, "{statement}");
+            asked
+        })
+    }
+
+    #[test]
+    fn sql_names_follow_the_edit_of_the_class_declaring_them() {
+        let workspace = Workspace::new();
+        let edit = |table: &str, method: &str| {
+            let text = format!(
+                "Class Demo.P Extends %Persistent [ SqlTableName = {table} ] {{\nClassMethod M() [ {method} ] {{\n}}\n}}\n"
+            );
+            workspace.open("P.cls".to_string(), text);
+        };
+        let found = || sql_finds(&workspace, ["Was()", "Now()", "Old", "New"]);
+        edit("Old", "SqlName = Was");
+        assert_eq!(found(), [false, false, true, false]);
+        edit("Old", "SqlName = Was, SqlProc");
+        assert_eq!(found(), [true, false, true, false]);
+        edit("Old", "SqlName = Now, SqlProc");
+        assert_eq!(found(), [false, true, true, false]);
+        edit("New", "SqlName = Now, SqlProc");
+        assert_eq!(found(), [false, true, false, true]);
+        edit("New", "SqlName = Now");
+        assert_eq!(found(), [false, false, false, true]);
+    }
+
+    // The environment has the class too, as a table under its own name: an entry left behind
+    // would still resolve to a class, and so answer.
+    #[test]
+    fn a_sql_name_is_gone_once_the_class_declaring_it_closes() {
+        let workspace = Workspace::new();
+        let declarations = format!(
+            r#"{{"version":"{}","namespace":"USER","classes":{{"Demo.P":{{"header":"Class Demo.P Extends %Persistent","members":[]}}}},"includes":{{}},"routines":{{}}}}"#,
+            declared::DECLARATIONS_VERSION
+        );
+        workspace
+            .set_env(vec![bindings::Env::Declarations(declarations.into_bytes())])
+            .unwrap();
+        workspace.open(
+            "P.cls".to_string(),
+            "Class Demo.P Extends %Persistent [ SqlTableName = Mine ] {\nClassMethod M() [ SqlName = Proc, SqlProc ] {\n}\n}\n"
+                .to_string(),
+        );
+        assert_eq!(sql_finds(&workspace, ["Proc()", "Mine"]), [true, true]);
+        workspace.close("P.cls".to_string());
+        assert_eq!(sql_finds(&workspace, ["Proc()", "Mine"]), [false, false]);
+    }
+
+    #[test]
+    fn a_sql_name_is_found_once_a_class_declaring_it_opens() {
+        let workspace = Workspace::new();
+        assert_eq!(sql_finds(&workspace, ["Proc()", "Tab"]), [false, false]);
+        workspace.open(
+            "P.cls".to_string(),
+            "Class Demo.P Extends %Persistent [ SqlTableName = Tab ] {\nClassMethod M() [ SqlName = Proc, SqlProc ] {\n}\n}\n"
+                .to_string(),
+        );
+        assert_eq!(sql_finds(&workspace, ["Proc()", "Tab"]), [true, true]);
+    }
+
+    #[test]
+    fn of_two_same_named_classes_the_one_indexed_gives_the_sql_names() {
+        let workspace = Workspace::new();
+        let open = |uri: &str, name: &str| {
+            let text = format!(
+                "Class Demo.P {{\nClassMethod M() [ SqlName = {name}, SqlProc ] {{\n}}\n}}\n"
+            );
+            workspace.open(uri.to_string(), text);
+        };
+        let found = || sql_finds(&workspace, ["FromA()", "FromB()"]);
+        open("A.cls", "FromA");
+        assert_eq!(found(), [true, false]);
+        open("B.cls", "FromB");
+        assert_eq!(found(), [false, true]);
+        workspace.close("B.cls".to_string());
+        assert_eq!(found(), [true, false]);
+    }
+
+    #[test]
+    fn the_sql_index_is_kept_while_no_class_document_changes() {
+        let workspace = Workspace::new();
+        let class = "Class Demo.P {\nClassMethod M() [ SqlProc ] {\n}\n}\n";
+        workspace.open("P.cls".to_string(), class.to_string());
+        assert_eq!(sql_finds(&workspace, ["P_M()"]), [true]);
+        workspace.open("P.cls".to_string(), class.to_string());
+        workspace.open("R.mac".to_string(), "ROUTINE R\n\tQuit\n".to_string());
+        workspace.open("I.inc".to_string(), "ROUTINE I [Type=INC]\n".to_string());
+        workspace.close("R.mac".to_string());
+        workspace.close("I.inc".to_string());
+        workspace.set_env(vec![]).unwrap();
+        workspace.set_style(None, None).unwrap();
+        workspace.set_inlay_hints(Default::default());
+        workspace.set_diagnostics(vec![]).unwrap();
+        assert!(workspace.borrow().sql_index.borrow().is_some());
     }
 
     // `%flag` inside the pasted argument is the caller's variable, not `Has`'s second parameter.
