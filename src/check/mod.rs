@@ -2285,7 +2285,12 @@ fn check_for_specs<'a, T>(
                     infinite = true;
                     optional = false;
                 }
-                start
+                // Measured: a range counts from 0 when its start is `""`.
+                if start == Ty::EmptyStr {
+                    Ty::from("%String")
+                } else {
+                    start
+                }
             }
             cos::ForSpec::Value(value) => {
                 optional = false;
