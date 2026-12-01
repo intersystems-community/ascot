@@ -159,6 +159,8 @@ struct Pass<'a> {
     behind_call: bool,
     // Where the edits found so far start a new line.
     breaks: Vec<usize>,
+    // How many more commands the style lets the line being walked hold.
+    room: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -175,8 +177,6 @@ struct Ctx {
     dots: bool,
     // A `For` that governs this line gets its block, and every `For` on the line with it.
     braced: bool,
-    // How many more commands the style lets the line hold.
-    room: usize,
 }
 
 impl Ctx {
@@ -188,7 +188,6 @@ impl Ctx {
             depth: 1,
             dots: false,
             braced: false,
-            room: usize::MAX,
         }
     }
 }
@@ -203,6 +202,7 @@ impl<'a> Pass<'a> {
             findings: vec![],
             behind_call: false,
             breaks: vec![],
+            room: usize::MAX,
         }
     }
 
@@ -474,12 +474,12 @@ impl<'a> Pass<'a> {
     fn commands(&mut self, commands: &[&Ranged<Command>], ctx: Ctx) {
         let max = self.style.rules.max_commands_per_line.filter(|_| !ctx.line);
         let room = max.map_or(usize::MAX, |max| max as usize);
-        let room = room.saturating_sub(commands.len());
+        let room = std::mem::replace(&mut self.room, room.saturating_sub(commands.len()));
         let behind_call = self.behind_call;
         for command in commands {
-            self.command(command, Ctx { room, ..ctx });
+            self.command(command, ctx);
         }
-        self.behind_call = behind_call;
+        (self.behind_call, self.room) = (behind_call, room);
         if let Some(max) = max {
             // What the document wrote: a macro call is one command, and none counts behind one
             // left as written.
@@ -728,8 +728,11 @@ impl<'a> Pass<'a> {
                     .map_or(args.start, |i| args.seps[i].suffix.end);
                 let head = match &line {
                     _ if i == 0 => String::new(),
-                    Some(line) if i > ctx.room => format!("{line}{keyword}"),
-                    _ => format!(" {keyword}"),
+                    Some(line) if self.room == 0 => format!("{line}{keyword}"),
+                    _ => {
+                        self.room = self.room.saturating_sub(1);
+                        format!(" {keyword}")
+                    }
                 };
                 if let Some(pc) = pc {
                     let blanks = !cos::gap_units(self.slice(pc.start + 1..pc.end)).is_empty();
