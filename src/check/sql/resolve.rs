@@ -345,6 +345,7 @@ impl<'a> WorkspaceEnv<'a> {
         let Some(iris) = self.workspace.iris.as_ref() else {
             return Lookup::Missing;
         };
+        self.resolve_uri(DocKind::Cls, &crate::sql_key("table", schema, table));
         match iris.find_cls_by_sql(schema, table) {
             Ok(Some(cls)) => {
                 let is_view = match self.resolve(&cls) {
@@ -530,6 +531,7 @@ impl<'a> WorkspaceEnv<'a> {
         let Some(iris) = self.workspace.iris.as_ref() else {
             return Lookup::Missing;
         };
+        self.resolve_uri(DocKind::Cls, &crate::sql_key("proc", schema, name));
         match iris.find_sql_proc(schema, name) {
             Ok(Some(cls)) => claimed(&self.claims_in(&cls, name)),
             Ok(None) => Lookup::Missing,

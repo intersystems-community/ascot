@@ -65,21 +65,73 @@ Or extend `Atelier` with the two Atelier REST API requests, `query` (the rows of
 the lookups itself:
 
 ```ts
-import { Atelier } from "@intersystems-community/ascot";
+import { Atelier, type Doc } from "@intersystems-community/ascot";
 
 class MyAtelier extends Atelier {
-  override async getDoc(name: string): Promise<string | undefined> {
-    return undefined; // GET /doc/{name}, e.g. with your own credentials and session
+  // GET /doc/{name}, with your own credentials and session.
+  override async getDoc(name: string, version: string | undefined): Promise<Doc> {
+    const response = await fetch(`${api}/doc/${encodeURIComponent(name)}`, {
+      headers: version === undefined ? {} : { "If-None-Match": version },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.status === 304) return { tag: "unchanged" };
+    if (response.status === 404) return { tag: "absent" };
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const { content, ts } = (await response.json()).result;
+    return { tag: "content", val: { text: content.join("\n"), version: ts } };
   }
 }
 
-const connected = await createWorkspace(new MyAtelier());
+// The bundled declarations first: what they answer is never asked of the server.
+const connected = await createWorkspace(["latest", new MyAtelier()]);
 ```
 
 A list of these is asked in order, the first source that holds a document answering for it, so
 `createWorkspace([fs.readFileSync(".ascot/iris-community-2026.2.ascot.decls"), new MyAtelier()])`
 reads the system classes from the file and your own from the server. `setEnv` takes the same, and
 rejects a declaration file that doesn't read, the sources in force staying.
+
+An `Atelier` must answer each request from the server, never from a cache: ascot keeps what it
+learned. A request that fails must throw, and quickly, since the call waits for it. `getDoc` may
+always answer `content`: `unchanged` saves the transfer.
+
+In return, ascot guarantees:
+
+1. **Current answers.** `diagnostics`, `inlayHint`, `hover`, `definition`, `references`,
+   `format`, `codeActions`, `documentSymbol` and `workspaceSymbol` answer from what the server
+   holds during the call: ascot asks about what it holds from an earlier call before it answers.
+   `processDocs` and the [background checking](#api) ask the same about each document they
+   check. No other call asks the server. _Limit:_ of two open documents that declare one class
+   or routine (a `.mac` and its `.int`, a class in two files), this holds only for the one
+   checked last.
+2. **Whole classes.** A class is taken from one compile, never from parts of two. While a
+   compile keeps writing it, a call answers from what ascot held of it, or reports the class
+   as taken on trust (`A4471`) if it held nothing. _Limit:_ a class saved since its compile
+   may be taken partly as saved, until it is compiled again.
+3. **Followed changes.** A document is checked again at its next call, unedited, once what it
+   uses has changed on the server. A class changes, with the tables and procedures it
+   projects, when it is compiled; an include file when it is saved; a routine when it is
+   compiled, or saved if it has no `.mac` or was never compiled. ascot does not poll the
+   server, and no call returns the uris a change there stales, as `open` does for an edit: ask
+   again for the diagnostics of the documents you show.
+4. **Not gone while compiling.** A class ascot has found is not reported missing while the
+   server compiles it, nor is the table or procedure it projects. A routine or include file
+   it has found is reported missing only once a second request finds none either. _Limit:_
+   what ascot first meets during its compile or save may be reported missing until a later
+   call finds it.
+5. **Bounded asking.** With nothing changed, a call asks once about each name its document
+   uses from the server, and `references` about those of every document: one query for all
+   the classes (300 to a query), one `getDoc` for each include file, up to three requests for
+   each routine and up to two queries for each SQL table or procedure. A class is read in six
+   queries when first met and after each compile, eighteen at most if it changes meanwhile.
+   With no declarations ahead of it, an `Atelier` is also asked at each call on a `.cls`
+   about the system include files every class includes: 46 requests on IRIS 2026.2.
+6. **Failure.** A request that fails changes nothing ascot holds: the call answers from that,
+   and the next call asks again. After two failed requests a call asks no more about what
+   ascot holds; a name it meets for the first time is still asked once, and reported as taken
+   on trust (`A4471`) until the server answers.
+7. **Native builds.** None of this applies to the `ascot` command line or its LSP and MCP
+   servers.
 
 `createWorkspace` takes an optional second argument, a `Style` applied to every document:
 
@@ -154,6 +206,7 @@ at once.
 The checking makes lookups the host did not ask for. A lookup must therefore settle, since
 every later call waits behind it; and one that fails leaves what it was for taken on trust, as
 in any call, until `setEnv` or an edit stales that check.
+With an `Atelier`, the document's next call asks again.
 
 Dispose of a workspace that is no longer needed, `workspace[Symbol.dispose]()`: one that is
 only dropped is checked to the end first. Waiting for the 300 ms never keeps a Node process

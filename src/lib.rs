@@ -120,6 +120,11 @@ pub enum DocKind {
 // A header name qualified by kind: `#include X` and `$$^X` are different lookups.
 pub(crate) type Name = (DocKind, String);
 
+// The `Cls` name a lookup by SQL name goes under: its space keeps it from being a class's.
+pub(crate) fn sql_key(kind: &str, schema: &str, name: &str) -> String {
+    format!("{kind} {schema}.{name}").to_ascii_uppercase()
+}
+
 // The path of a uri reference, split as RFC 3986's appendix B does: the scheme and authority off
 // the front, the query and fragment off the back, nothing validated. A file path passes through
 // whole. VS Code's server folders give `isfs://host:namespace/Pkg/Cls.cls?generated=1`, whose
@@ -285,6 +290,14 @@ pub trait IrisContext: Send + Sync {
     fn find_sql_proc(&self, _schema: &str, _name: &str) -> Result<Option<String>, String> {
         Err("the context does not answer SQL names".to_string())
     }
+    /// A workspace call that reads a check or an expansion begins: a request, in which
+    /// `changed` asks about a name once.
+    fn begin_request(&self) {}
+    /// Asks again about those of `names` answered in an earlier request, and returns the ones
+    /// whose answer has changed.
+    fn changed(&self, _names: &[(DocKind, String)]) -> Vec<(DocKind, String)> {
+        Vec::new()
+    }
 }
 
 /// The SQL schema of a package: `User` is `SQLUser`, and dots are underscores.
@@ -322,6 +335,14 @@ impl<T: IrisContext + ?Sized> IrisContext for std::sync::Arc<T> {
 
     fn find_sql_proc(&self, schema: &str, name: &str) -> Result<Option<String>, String> {
         (**self).find_sql_proc(schema, name)
+    }
+
+    fn begin_request(&self) {
+        (**self).begin_request()
+    }
+
+    fn changed(&self, names: &[Name]) -> Vec<Name> {
+        (**self).changed(names)
     }
 }
 
@@ -485,6 +506,56 @@ impl WorkspaceStruct {
         self.implicit_definitions.take();
     }
 
+    fn forget_changed(&self, names: &[Name]) {
+        let Some(iris) = &self.iris else {
+            return;
+        };
+        for name in iris.changed(names) {
+            if name.0 == DocKind::Inc {
+                self.iris_includes.borrow_mut().remove(&name.1);
+                self.forget_include_definitions();
+            }
+            self.invalidate_name(&name);
+        }
+    }
+
+    // One `changed` for all of `uris`, so that one query asks about all their classes.
+    fn refresh<'a>(&self, uris: impl IntoIterator<Item = &'a str>, expansion: bool) {
+        if self.iris.is_none() {
+            return;
+        }
+        let outside = |(kind, name): &&Name| !self.index_for(*kind).borrow().contains_key(name);
+        let depends_on = self.depends_on.borrow();
+        let deps = |name: &Name| depends_on.get(name).into_iter().flatten();
+        let includes = |name: &Name| deps(name).filter(|dep| dep.0 == DocKind::Inc && outside(dep));
+        let mut names = HashSet::new();
+        for name in uris.into_iter().filter_map(|uri| self.name_of(uri)) {
+            if expansion {
+                names.extend(includes(&name));
+                continue;
+            }
+            names.extend(deps(&name).filter(outside));
+            // A workspace routine's labels come from its expansion: its server includes count too.
+            let routines = deps(&name).filter(|dep| dep.0 == DocKind::Rtn && !outside(dep));
+            names.extend(routines.flat_map(includes));
+        }
+        let names: Vec<Name> = names.into_iter().cloned().collect();
+        drop(depends_on);
+        self.forget_changed(&names);
+    }
+
+    fn unmade(&self, uri: &str) -> bool {
+        (self.doc(uri)).is_some_and(|cell| cell.borrow().details.is_none())
+    }
+
+    // `uri`'s expansion, its server includes validated. One made here took them as held: once more.
+    fn expanded(&self, uri: &str) -> Result<Arc<RtnDetails>, Vec<Diagnostic>> {
+        self.refresh([uri], true);
+        let made = self.unmade(uri);
+        let details = self.rtn_details(uri);
+        if made { self.expanded(uri) } else { details }
+    }
+
     // Everything built on the server is stale once it changes: checks, routine expansions (they
     // inline server includes) and the include caches. A style change stales only the checks.
     fn forget(&self, server: bool) -> Vec<String> {
@@ -556,7 +627,7 @@ impl WorkspaceStruct {
                     .map(|member| member.range)
             }
             DocKind::Rtn => {
-                let rtn = self.rtn_details(uri).ok()?;
+                let rtn = self.expanded(uri).ok()?;
                 let olc = &rtn.map.expanded_olc;
                 let (name, element) = (rtn.routine.subroutines.iter())
                     .flat_map(|subs| subs.items.iter())
@@ -733,7 +804,7 @@ impl WorkspaceStruct {
 
     // The routine declared in `uri` and its labels, as a `textDocument/documentSymbol` outline.
     fn routine_symbol(&self, uri: &str) -> Option<bindings::DocumentSymbol> {
-        let rtn = self.rtn_details(uri).ok()?;
+        let rtn = self.expanded(uri).ok()?;
         let text = self.doc_text(uri)?;
         let olc = &rtn.map.expanded_olc;
         let header_range = olc.span(0, text.lines().next().unwrap_or_default().len());
@@ -773,12 +844,18 @@ impl WorkspaceStruct {
         if !self.doc_cache.contains_key(uri) {
             return CachedCheck::default();
         }
+        self.refresh([uri], false);
         let details = match self.ensure_details(uri) {
             Ok(details) => details,
             // A failed tier-B parse (see `ensure_details`) has no check slot to write into -- its
             // diagnostics are cheap to recompute from `cls_details`/`rtn_details`'s own cached
             // `Err` on every call, so there's no need to also cache them as a `CachedCheck`.
             Err(diagnostics) => {
+                // An expansion that failed just now took its includes as they were held.
+                self.refresh([uri], false);
+                if self.unmade(uri) {
+                    return self.ensure_checked(uri);
+                }
                 return CachedCheck {
                     diagnostics,
                     ..Default::default()
@@ -890,9 +967,10 @@ impl WorkspaceStruct {
             && let Some(Ok(DocDetails::Cls(_, slot) | DocDetails::Rtn(_, slot))) =
                 &mut cell.borrow_mut().details
         {
-            *slot = Some(result.clone());
+            *slot = Some(result);
         }
-        result
+        // Made from answers as held: validated like a cached one, and made again if one changed.
+        self.ensure_checked(uri)
     }
 
     // What a host is shown of `uri`'s check, the one place the filter applies: a finding it
@@ -1004,6 +1082,16 @@ impl IrisContext for Chain {
     fn get_rtn(&self, name: &str) -> Result<Option<crate::bindings::RoutineInfo>, String> {
         self.first(|source| source.get_rtn(name))
     }
+
+    fn begin_request(&self) {
+        self.0.iter().for_each(|source| source.begin_request());
+    }
+
+    fn changed(&self, names: &[Name]) -> Vec<Name> {
+        (self.0.iter())
+            .flat_map(|source| source.changed(names))
+            .collect()
+    }
 }
 
 // The sources as the host lists them, asked in order; a declaration file that doesn't read is
@@ -1080,6 +1168,12 @@ impl Workspace {
         self.borrow_mut().diagnostic_filter = filter;
     }
 
+    fn begin_request(&self) {
+        if let Some(iris) = &self.borrow().iris {
+            iris.begin_request();
+        }
+    }
+
     /// Every document's uri.
     pub fn uris(&self) -> Vec<String> {
         self.borrow().doc_cache.keys().cloned().collect()
@@ -1137,6 +1231,7 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     fn process_docs(&self, n: u32) -> bindings::Progress {
+        self.begin_request();
         let this = self.borrow();
         let pending = || {
             (this.doc_cache.iter())
@@ -1153,6 +1248,7 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     fn diagnostics(&self, uri: String) -> Vec<bindings::Diagnostic> {
+        self.begin_request();
         let this = self.borrow();
         if this.generated(&uri) {
             return vec![];
@@ -1167,6 +1263,7 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     fn inlay_hint(&self, uri: String, _range: bindings::Range) -> Vec<InlayHint> {
+        self.begin_request();
         let this = self.borrow();
         if this.generated(&uri) {
             return vec![];
@@ -1175,14 +1272,16 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     fn format(&self, uri: String) -> Option<Vec<bindings::TextEdit>> {
+        self.begin_request();
         let this = self.borrow();
         let text = this.doc_text(&uri)?;
         if this.generated(&uri) || this.style.is_none() {
             return Some(vec![]);
         }
-        this.ensure_details(&uri).ok()?;
         let olc = OLC::new(&text);
         let fixes = this.reported(&uri).fixes;
+        // After the check, which validates the includes the expansion took from the server.
+        this.ensure_details(&uri).ok()?;
         let mut edits: Vec<_> = fixes.iter().map(|(_, edit)| edit).collect();
         // Of two edits that overlap, one run makes the first.
         edits.dedup_by(|next, kept| next.start < kept.end);
@@ -1190,6 +1289,7 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     fn code_actions(&self, uri: String, range: bindings::Range) -> Vec<bindings::CodeAction> {
+        self.begin_request();
         let this = self.borrow();
         if this.generated(&uri) {
             return vec![];
@@ -1222,6 +1322,7 @@ impl bindings::GuestWorkspace for Workspace {
         uri: String,
         position: bindings::Position,
     ) -> Option<bindings::LocationLink> {
+        self.begin_request();
         let this = self.borrow();
         let (range, location) = this
             .ensure_checked(&uri)
@@ -1246,7 +1347,9 @@ impl bindings::GuestWorkspace for Workspace {
         position: bindings::Position,
         include_declaration: bool,
     ) -> Vec<bindings::Location> {
+        self.begin_request();
         let this = self.borrow();
+        this.refresh(this.doc_cache.keys().map(String::as_str), false);
         let all: Vec<(String, bindings::Range, bindings::Location)> = (this.doc_cache.keys())
             .flat_map(|doc_uri| {
                 (this.ensure_checked(doc_uri).references.into_iter())
@@ -1282,6 +1385,7 @@ impl bindings::GuestWorkspace for Workspace {
     // expanded to — both shown together when both apply (e.g. a variable passed as a macro
     // argument), since they answer different questions.
     fn hover(&self, uri: String, position: bindings::Position) -> Option<String> {
+        self.begin_request();
         if let Some(member) = self.hover_member(uri.clone(), position) {
             let this = self.borrow();
             let class = (member.uri.as_deref())
@@ -1336,6 +1440,7 @@ impl bindings::GuestWorkspace for Workspace {
     // The class declared in `uri` and its members, or (in a `.mac`/`.int` routine) its labels,
     // as a `textDocument/documentSymbol` outline.
     fn document_symbol(&self, uri: String) -> Option<bindings::DocumentSymbol> {
+        self.begin_request();
         let this = self.borrow();
         this.doc_cache.get(&uri)?;
         match DocKind::from_uri(&uri)? {
@@ -1365,6 +1470,7 @@ impl bindings::GuestWorkspace for Workspace {
     // (see `uris_with_prefix`); only matches pay for the full (tier B) parse needed to list
     // their members/labels.
     fn workspace_symbol(&self, query: String) -> Vec<bindings::WorkspaceSymbol> {
+        self.begin_request();
         fn symbol_in(
             uri: &str,
             symbol: bindings::SymbolInfo,
@@ -1410,6 +1516,8 @@ impl bindings::GuestWorkspace for Workspace {
                     .collect::<Vec<_>>()
             });
 
+        let routines = this.docs().filter(|(_, kind, _)| *kind == DocKind::Rtn);
+        this.refresh(routines.map(|(uri, ..)| uri), true);
         let rtn_symbols = this
             .uris_with_prefix(DocKind::Rtn, "")
             .into_iter()
@@ -1601,7 +1709,7 @@ mod tests {
     }
 
     #[track_caller]
-    fn assert_clean(workspace: &Workspace, uri: &str) {
+    pub(crate) fn assert_clean(workspace: &Workspace, uri: &str) {
         let diagnostics = workspace.diagnostics(uri.to_string());
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }

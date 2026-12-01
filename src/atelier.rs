@@ -1,11 +1,15 @@
 //! `Atelier`, the two Atelier REST API requests, and `AtelierContext`, the cached
 //! `IrisContext` ascot makes out of them: the `%Dictionary` queries behind `get_cls`, and the
 //! parsing behind `get_rtn`. ascot's own `Atelier` is `RawAtelier` (native only).
+//!
+//! A native build (`ascot analyze`, `lsp`, `mcp`) uses an answer for `CACHE_TTL`. The wasm build
+//! has no clock: there each call that reads a check has `IrisContext::changed` ask the server
+//! again about what the check took. `server_tests` lists what that guarantees, and tests it.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -15,39 +19,53 @@ use tygr_objectscript::cos::VecSep;
 
 use crate::IrisContext;
 use crate::bindings::{
-    Cardinality, ClassInfo, CollectionKind, IndexInfo, IndexKey, IndexSubscript, MemberInfo,
-    MemberKind, NormalArg, ParameterInfo, PropertyInfo, RefMode, RelationshipInfo, RoutineInfo,
-    Signature, Source, SqlProjection, VariadicArg,
+    Cardinality, ClassInfo, CollectionKind, Doc, DocText, IndexInfo, IndexKey, IndexSubscript,
+    MemberInfo, MemberKind, NormalArg, ParameterInfo, PropertyInfo, RefMode, RelationshipInfo,
+    RoutineInfo, Signature, Source, SqlProjection, VariadicArg,
 };
 use crate::check::types::{quoted, unquoted};
 use crate::cos::{self, LocalVariableName, OSString, Space, Type};
+use crate::{DocKind, Name};
 
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 
-#[derive(Default)]
-struct Cache<V: Clone>(Mutex<HashMap<String, (Option<Instant>, V)>>);
+// `/action/query` fails with <STACK> at 381 `?` arguments: measured on IRIS 2026.2 only.
+const CLASSES_PER_QUERY: usize = 300;
 
-impl<V: Clone> Cache<V> {
-    fn get_or_try_insert(
-        &self,
-        key: &str,
-        compute: impl FnOnce() -> Result<V, String>,
-    ) -> Result<V, String> {
-        if let Some((at, value)) = self.0.lock().unwrap().get(key)
-            && at.is_none_or(|at| at.elapsed() < CACHE_TTL)
-        {
-            return Ok(value.clone());
-        }
-        let value = compute()?;
-        // wasm32-unknown-unknown has no clock, so entries there never expire.
-        let at = (!cfg!(target_arch = "wasm32")).then(Instant::now);
-        self.0
-            .lock()
-            .unwrap()
-            .insert(key.to_string(), (at, value.clone()));
-        Ok(value)
+#[derive(Clone, Copy)]
+enum Asked {
+    At(Instant),
+    In(u64),
+}
+
+#[derive(Clone)]
+struct Held<A> {
+    answer: A,
+    version: String,
+    asked: Asked,
+}
+
+type Cache<A> = Mutex<HashMap<String, Held<A>>>;
+
+#[derive(Clone)]
+struct SqlClass {
+    class: Result<Option<String>, String>,
+    queries: [&'static str; 2],
+    schema: String,
+    name: String,
+}
+
+// Only `class` is the answer: the rest is the question, kept for `changed` to ask it again.
+impl PartialEq for SqlClass {
+    fn eq(&self, other: &Self) -> bool {
+        self.class == other.class
     }
 }
+
+type DocVersion = (String, String);
+
+// The document a routine's labels were read from, and the labels.
+type ReadRoutine = (Option<DocVersion>, Option<RoutineInfo>);
 
 fn doc_basename(doc: &str) -> String {
     doc.rsplit_once('.')
@@ -56,11 +74,13 @@ fn doc_basename(doc: &str) -> String {
 }
 
 /// The two Atelier REST API requests the lookups are made of, for a host with its own connection.
+/// An implementation caches nothing: `AtelierContext` does.
 pub trait Atelier: Send + Sync {
     /// The rows of `/action/query` as a JSON array, each an object keyed by column name.
     fn query(&self, sql: &str, params: &[&str]) -> Result<String, String>;
-    /// The text of `/doc/{name}`; `None` if there's no such document.
-    fn get_doc(&self, name: &str) -> Result<Option<String>, String>;
+    /// The document `/doc/{name}`: its text, and Atelier's `ts` as its version; `Doc::Unchanged`
+    /// if `version` is still that; `Doc::Absent` if there is no such document.
+    fn get_doc(&self, name: &str, version: Option<&str>) -> Result<Doc, String>;
     /// The uri the host opens the document under, if it has one.
     fn doc_uri(&self, _name: &str) -> Option<String> {
         None
@@ -74,8 +94,8 @@ impl Atelier for crate::bindings::Atelier {
         crate::bindings::Atelier::query(self, sql, &params)
     }
 
-    fn get_doc(&self, name: &str) -> Result<Option<String>, String> {
-        crate::bindings::Atelier::get_doc(self, name)
+    fn get_doc(&self, name: &str, version: Option<&str>) -> Result<Doc, String> {
+        crate::bindings::Atelier::get_doc(self, name, version)
     }
 
     fn doc_uri(&self, name: &str) -> Option<String> {
@@ -84,17 +104,23 @@ impl Atelier for crate::bindings::Atelier {
 }
 
 /// The `IrisContext` that looks code up through an `Atelier`, caching what it finds.
+/// It serves one workspace: `changed` reports a change once.
 pub struct AtelierContext {
     atelier: Box<dyn Atelier>,
     // Set once the instance has answered that `%Dictionary.CompiledIndex` has no `_Deferred`
     // column. For IRIS 2025.1, the last release without deferred indexes: when 2025.1 retires,
     // drop this and the retry in `all_mem_rows`, and ask for `_Deferred` directly.
     no_deferred_column: AtomicBool,
-    cls_cache: Cache<Option<ClassInfo>>,
-    routine_cache: Cache<Option<Source>>,
-    rtn_cache: Cache<Option<RoutineInfo>>,
+    validates: bool,
+    request: AtomicU64,
+    failures: AtomicU64,
+    cls_cache: Cache<Result<Option<ClassInfo>, String>>,
+    routine_cache: Cache<Result<Option<Source>, String>>,
+    rtn_cache: Mutex<HashMap<String, ReadRoutine>>,
+    obj_cache: Cache<Result<bool, String>>,
     // By `schema.name` in upper case, tables and procedures apart.
-    sql_cache: Cache<Option<String>>,
+    sql_cache: Cache<SqlClass>,
+    changed: Mutex<Vec<Name>>,
 }
 
 impl<A: Atelier + 'static> From<A> for AtelierContext {
@@ -102,23 +128,26 @@ impl<A: Atelier + 'static> From<A> for AtelierContext {
         Self {
             atelier: Box::new(atelier),
             no_deferred_column: AtomicBool::new(false),
+            validates: cfg!(target_arch = "wasm32"),
+            request: AtomicU64::new(1),
+            failures: AtomicU64::new(0),
             cls_cache: Cache::default(),
             routine_cache: Cache::default(),
-            rtn_cache: Cache::default(),
+            rtn_cache: Mutex::default(),
+            obj_cache: Cache::default(),
             sql_cache: Cache::default(),
+            changed: Mutex::default(),
         }
     }
 }
 
 impl IrisContext for AtelierContext {
     fn get_cls(&self, cls: &str) -> Result<Option<ClassInfo>, String> {
-        self.cls_cache.get_or_try_insert(cls, || {
-            Ok(class_infos(self, "= ?", &[cls])?.into_values().next())
-        })
+        self.class_held(cls, None)
     }
 
     fn get_inc(&self, name: &str) -> Result<Option<Source>, String> {
-        self.fetch_routine(&[format!("{name}.inc")])
+        self.include(name, false)
     }
 
     fn sql_names_declared(&self) -> bool {
@@ -127,48 +156,274 @@ impl IrisContext for AtelierContext {
 
     // The dictionary compares its names exactly; SQL doesn't mind case, so both sides are folded.
     fn find_cls_by_sql(&self, schema: &str, table: &str) -> Result<Option<String>, String> {
-        self.sql_cache.get_or_try_insert(&format!("table {schema}.{table}").to_ascii_uppercase(), || {
-            let table_sql = "SELECT Name FROM %Dictionary.CompiledClass WHERE %SQLUPPER(SqlSchemaName) = \
+        let table_sql = "SELECT Name FROM %Dictionary.CompiledClass WHERE %SQLUPPER(SqlSchemaName) = \
                  %SQLUPPER(?) AND %SQLUPPER(SqlTableName) = %SQLUPPER(?)";
-            let view_sql = "SELECT c.Name AS Name FROM %Dictionary.CompiledQuery q JOIN \
+        let view_sql = "SELECT c.Name AS Name FROM %Dictionary.CompiledQuery q JOIN \
                  %Dictionary.CompiledClass c ON c.Name = q.Parent WHERE q.SqlView = 1 AND \
                  %SQLUPPER(c.SqlSchemaName) = %SQLUPPER(?) AND %SQLUPPER(q.SqlViewName) = %SQLUPPER(?)";
-            self.first_name(&[table_sql, view_sql], &[schema, table])
-        })
+        let key = crate::sql_key("table", schema, table);
+        self.sql_class(&key, [table_sql, view_sql], schema, table, false)
     }
 
     fn find_sql_proc(&self, schema: &str, name: &str) -> Result<Option<String>, String> {
-        self.sql_cache.get_or_try_insert(
-            &format!("proc {schema}.{name}").to_ascii_uppercase(),
-            || {
-                let method_sql = "SELECT m.Parent AS Name FROM %Dictionary.CompiledMethod m JOIN \
+        let method_sql = "SELECT m.Parent AS Name FROM %Dictionary.CompiledMethod m JOIN \
                  %Dictionary.CompiledClass c ON c.Name = m.Parent WHERE m.SqlProc = 1 AND \
                  %SQLUPPER(c.SqlSchemaName) = %SQLUPPER(?) AND %SQLUPPER(m.SqlName) = %SQLUPPER(?)";
-                let query_sql = "SELECT q.Parent AS Name FROM %Dictionary.CompiledQuery q JOIN \
+        let query_sql = "SELECT q.Parent AS Name FROM %Dictionary.CompiledQuery q JOIN \
                  %Dictionary.CompiledClass c ON c.Name = q.Parent WHERE q.SqlProc = 1 AND \
                  %SQLUPPER(c.SqlSchemaName) = %SQLUPPER(?) AND %SQLUPPER(q.SqlName) = %SQLUPPER(?)";
-                self.first_name(&[method_sql, query_sql], &[schema, name])
-            },
-        )
+        let key = crate::sql_key("proc", schema, name);
+        self.sql_class(&key, [method_sql, query_sql], schema, name, false)
     }
 
-    // The `.int` first: it is the instance's own macro expansion of the `.mac`, so no expansion
-    // (or include resolution) is needed on our side.
     fn get_rtn(&self, name: &str) -> Result<Option<RoutineInfo>, String> {
-        self.rtn_cache.get_or_try_insert(name, || {
-            let source = self.fetch_routine(&[format!("{name}.int"), format!("{name}.mac")])?;
-            Ok(match source {
-                Some(source) => Some(crate::routine_info(&source.text, source.uri)),
-                // Without source, its OBJ says whether it exists.
-                None => routine_names(self, &format!("{name}.obj"))?
-                    .contains(name)
-                    .then_some(RoutineInfo::default()),
-            })
-        })
+        self.routine(name, false)
+    }
+
+    fn begin_request(&self) {
+        self.request.fetch_add(1, Ordering::Relaxed);
+        self.failures.store(0, Ordering::Relaxed);
+    }
+
+    fn changed(&self, names: &[Name]) -> Vec<Name> {
+        let classes: Vec<&str> = (names.iter())
+            .filter(|(kind, name)| *kind == DocKind::Cls && self.unvalidated(&self.cls_cache, name))
+            .map(|(_, name)| name.as_str())
+            .collect();
+        let versions = self.class_versions(&classes);
+        for cls in classes {
+            let _ = self.class_held(cls, Some(&versions));
+        }
+        for (kind, name) in names {
+            let _ = match kind {
+                DocKind::Cls if self.unvalidated(&self.sql_cache, name) => {
+                    let sql = self.sql_cache.lock().unwrap()[name].answer.clone();
+                    self.sql_class(name, sql.queries, &sql.schema, &sql.name, true)
+                        .map(drop)
+                }
+                DocKind::Inc if self.unvalidated(&self.routine_cache, &format!("{name}.inc")) => {
+                    self.include(name, true).map(drop)
+                }
+                // Every lookup of a routine asks for its `.int` first.
+                DocKind::Rtn if self.unvalidated(&self.routine_cache, &format!("{name}.int")) => {
+                    self.routine(name, true).map(drop)
+                }
+                _ => Ok(()),
+            };
+        }
+        std::mem::take(&mut self.changed.lock().unwrap())
     }
 }
 
 impl AtelierContext {
+    /// The context the wasm build makes, for tests on a native target.
+    #[doc(hidden)]
+    pub fn validating(atelier: impl Atelier + 'static) -> Self {
+        Self {
+            validates: true,
+            ..Self::from(atelier)
+        }
+    }
+
+    // A lookup asks nothing about what is held: `changed` does, for the names of a check
+    // together. It stops at a request's second failure: one may be a single document's, two
+    // are a server that is down.
+    fn stands(&self, asked: Asked, validate: bool) -> bool {
+        match asked {
+            Asked::At(at) => at.elapsed() < CACHE_TTL,
+            Asked::In(asked) => {
+                !validate
+                    || asked == self.request.load(Ordering::Relaxed)
+                    || self.failures.load(Ordering::Relaxed) > 1
+            }
+        }
+    }
+
+    fn unvalidated<A>(&self, cache: &Cache<A>, key: &str) -> bool {
+        let asked = cache.lock().unwrap().get(key).map(|held| held.asked);
+        asked.is_some_and(|asked| matches!(asked, Asked::In(_)) && !self.stands(asked, true))
+    }
+
+    fn fail(&self) {
+        self.failures.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // Natively no change is reported, though an answer read again after its hour may differ.
+    fn note(&self, kind: DocKind, name: &str, changed: bool) {
+        if changed && self.validates {
+            let mut names = self.changed.lock().unwrap();
+            names.push((kind, name.to_string()));
+        }
+    }
+
+    fn held<A: Clone + PartialEq>(
+        &self,
+        cache: &Cache<A>,
+        key: &str,
+        validate: bool,
+        failed: impl FnOnce(String) -> A,
+        ask: impl FnOnce(Option<&Held<A>>) -> Result<(A, String), String>,
+    ) -> Result<(Held<A>, bool), String> {
+        let held = match cache.lock().unwrap().get(key).cloned() {
+            Some(held) if self.stands(held.asked, validate) => return Ok((held, false)),
+            held => held,
+        };
+        // Natively an answer past its hour is asked for as if none were held.
+        let known = (held.as_ref()).filter(|held| matches!(held.asked, Asked::In(_)));
+        let (answer, version) = match (ask(known), known) {
+            (Ok(asked), _) => asked,
+            (Err(_), Some(held)) => (held.answer.clone(), held.version.clone()),
+            // The failure is the answer held: what the server answers once it is back is a change.
+            (Err(err), None) if self.validates => (failed(err), String::new()),
+            (Err(err), None) => return Err(err),
+        };
+        let changed = held.is_some_and(|held| held.answer != answer);
+        let asked = if self.validates {
+            Asked::In(self.request.load(Ordering::Relaxed))
+        } else {
+            Asked::At(Instant::now())
+        };
+        let held = Held {
+            answer,
+            version,
+            asked,
+        };
+        let mut cache = cache.lock().unwrap();
+        cache.insert(key.to_string(), held.clone());
+        Ok((held, changed))
+    }
+
+    fn class_held(
+        &self,
+        cls: &str,
+        versions: Option<&Result<HashMap<String, String>, String>>,
+    ) -> Result<Option<ClassInfo>, String> {
+        let read = || self.class(cls).map(|(info, version)| (Ok(info), version));
+        let ask = |held: Option<&Held<Result<Option<ClassInfo>, String>>>| {
+            let (Some(held), Some(versions)) = (held, versions) else {
+                return read();
+            };
+            let version = versions.as_ref().map_err(String::clone)?.get(cls);
+            let found = matches!(held.answer, Ok(Some(_)));
+            let kept = || (held.answer.clone(), held.version.clone());
+            let answer = match version {
+                None => (Ok(None), String::new()),
+                Some(version) if found && *version == held.version => kept(),
+                Some(_) => read()?,
+            };
+            // A compile takes a class's compiled row away for a time and leaves its definition
+            // (IRIS 2026.2): a class found before is gone only if its definition is.
+            let compiling = found && matches!(answer.0, Ok(None)) && self.defined(cls)?;
+            Ok(if compiling { kept() } else { answer })
+        };
+        let (held, changed) = self.held(&self.cls_cache, cls, versions.is_some(), Err, ask)?;
+        self.note(DocKind::Cls, cls, changed);
+        held.answer
+    }
+
+    fn defined(&self, cls: &str) -> Result<bool, String> {
+        let sql = "SELECT Name FROM %Dictionary.ClassDefinition WHERE Name = ?";
+        Ok(!self.rows(sql, &[cls])?.is_empty())
+    }
+
+    // A class's version: IRIS gives it another `TimeChanged` at every compile.
+    fn class_versions(&self, classes: &[&str]) -> Result<HashMap<String, String>, String> {
+        let mut versions = HashMap::new();
+        for classes in classes.chunks(CLASSES_PER_QUERY) {
+            // The first name pads the list to a power of two: IRIS compiles a statement per length.
+            let asked = (classes.len().next_power_of_two()).min(CLASSES_PER_QUERY);
+            let mut names = classes.to_vec();
+            names.resize(asked, classes[0]);
+            let sql = format!(
+                "SELECT Name, TimeChanged FROM %Dictionary.CompiledClass WHERE Name IN ({})",
+                vec!["?"; asked].join(",")
+            );
+            for row in self.rows(&sql, &names)? {
+                let field = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or_default();
+                versions.insert(field("Name").to_string(), field("TimeChanged").to_string());
+            }
+        }
+        Ok(versions)
+    }
+
+    fn class(&self, cls: &str) -> Result<(Option<ClassInfo>, String), String> {
+        if !self.validates {
+            let info = class_infos(self, "= ?", &[cls])?.into_values().next();
+            return Ok((info, String::new()));
+        }
+        for _ in 0..3 {
+            if let Some(class) = self.class_once(cls)? {
+                return Ok(class);
+            }
+        }
+        Err("it kept changing while it was read".to_string())
+    }
+
+    fn class_once(&self, cls: &str) -> Result<Option<(Option<ClassInfo>, String)>, String> {
+        let Some(state) = self.class_state(cls)? else {
+            return Ok(Some((None, String::new())));
+        };
+        let field = |key| state.get(key).and_then(Value::as_str).unwrap_or_default();
+        // IRIS 2026.2: a class has its definition's `TimeChanged` only while a compile writes it,
+        // and after a compile that failed, with its error.
+        if field("TimeChanged") == field("Defined") && field("ClassCompileError").is_empty() {
+            return Ok(None);
+        }
+        let info = class_infos(self, "= ?", &[cls])?.into_values().next();
+        let version = field("TimeChanged").to_string();
+        Ok((self.class_state(cls)?.as_ref() == Some(&state)).then_some((info, version)))
+    }
+
+    // What moves when a compile or a save falls between the queries of `class_infos` (IRIS
+    // 2026.2): a compile removes the member rows under the `TimeChanged` the class had and gives
+    // it two of its own; a save changes the definition's, and what some columns answer.
+    fn class_state(&self, cls: &str) -> Result<Option<Value>, String> {
+        let rows = |table| {
+            format!("(SELECT COUNT(*) FROM %Dictionary.Compiled{table} WHERE parent = c.Name)")
+        };
+        let members = ["Method", "Property", "Parameter", "Index", "Query"].map(rows);
+        let sql = format!(
+            "SELECT TimeChanged, ClassCompileError, (SELECT TimeChanged FROM \
+             %Dictionary.ClassDefinition WHERE Name = c.Name) AS Defined, {} AS Members FROM \
+             %Dictionary.CompiledClass c WHERE c.Name = ?",
+            members.join(" + ")
+        );
+        Ok(self.rows(&sql, &[cls])?.into_iter().next())
+    }
+
+    fn sql_class(
+        &self,
+        key: &str,
+        queries: [&'static str; 2],
+        schema: &str,
+        name: &str,
+        validate: bool,
+    ) -> Result<Option<String>, String> {
+        let sql = |class| SqlClass {
+            class,
+            queries,
+            schema: schema.to_string(),
+            name: name.to_string(),
+        };
+        let ask = |held: Option<&Held<SqlClass>>| {
+            let mut class = self.first_name(&queries, &[schema, name])?;
+            let old = held.and_then(|held| held.answer.class.clone().ok()?);
+            // While a class's row is away (see `class_held`), its SQL names answer no class. A row
+            // that is there may have come back since the name was asked, so it is asked once more.
+            if let (None, Some(old)) = (&class, old) {
+                class = match self.class_versions(&[&old])?.is_empty() {
+                    true => self.defined(&old)?.then_some(old),
+                    false => self.first_name(&queries, &[schema, name])?,
+                };
+            }
+            Ok((sql(Ok(class)), String::new()))
+        };
+        let failed = |err| sql(Err(err));
+        let (held, changed) = self.held(&self.sql_cache, key, validate, failed, ask)?;
+        self.note(DocKind::Cls, key, changed);
+        held.answer.class
+    }
+
     // The `Name` the first of the queries answers with.
     fn first_name(&self, queries: &[&str], params: &[&str]) -> Result<Option<String>, String> {
         for sql in queries {
@@ -185,24 +440,110 @@ impl AtelierContext {
     }
 
     pub(crate) fn rows(&self, sql: &str, params: &[&str]) -> Result<Vec<Value>, String> {
-        let rows = self.atelier.query(sql, params)?;
+        let rows = self.atelier.query(sql, params);
+        let rows = rows.inspect_err(|_| self.fail())?;
         serde_json::from_str(&rows)
             .map_err(|err| format!("query answered with other than rows: {err}"))
     }
 
-    // The first of `docs` that exists, cached under the whole candidate list.
-    fn fetch_routine(&self, docs: &[String]) -> Result<Option<Source>, String> {
-        self.routine_cache
-            .get_or_try_insert(&docs.join("|"), || self.first_doc(docs))
+    // An existing document with no content is as good as none.
+    fn doc(&self, name: &str, version: Option<&str>) -> Result<Doc, String> {
+        let doc = self.atelier.get_doc(name, version);
+        Ok(match doc.inspect_err(|_| self.fail())? {
+            Doc::Content(DocText { text, .. }) if text.is_empty() => Doc::Absent,
+            doc => doc,
+        })
+    }
+
+    fn include(&self, name: &str, validate: bool) -> Result<Option<Source>, String> {
+        let (source, changed) = self.fetch_routine(&[format!("{name}.inc")], validate)?;
+        self.note(DocKind::Inc, name, changed);
+        Ok(source.map(|(_, source)| source))
+    }
+
+    // The `.int` first: it is the instance's own macro expansion of the `.mac`, so no expansion
+    // (or include resolution) is needed on our side.
+    fn routine(&self, name: &str, validate: bool) -> Result<Option<RoutineInfo>, String> {
+        let held = self.rtn_cache.lock().unwrap().get(name).cloned();
+        // Not natively: the labels have no hour of their own, their document does.
+        if let (Some((_, info)), true, false) = (&held, self.validates, validate) {
+            return Ok(info.clone());
+        }
+        let docs = [format!("{name}.int"), format!("{name}.mac")];
+        let (source, mut changed) = self.fetch_routine(&docs, validate)?;
+        let (read, source) = source.unzip();
+        let info = match (source, &held) {
+            (Some(_), Some((from, info))) if *from == read && !changed => info.clone(),
+            (Some(source), _) => Some(crate::routine_info(&source.text, source.uri)),
+            // Without source, its OBJ says whether it exists.
+            (None, _) => {
+                let obj = |_: Option<&Held<Result<bool, String>>>| {
+                    let names = routine_names(self, &format!("{name}.obj"))?;
+                    Ok((Ok(names.contains(name)), String::new()))
+                };
+                let (exists, replaced) = self.held(&self.obj_cache, name, validate, Err, obj)?;
+                changed |= replaced;
+                exists.answer?.then(RoutineInfo::default)
+            }
+        };
+        // By the labels: a caller sees no other change. None held means the lookup had failed.
+        let relabeled = held.map_or(changed, |(_, old)| old != info);
+        self.note(DocKind::Rtn, name, relabeled);
+        let read = (read, info.clone());
+        self.rtn_cache
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), read);
+        Ok(info)
+    }
+
+    fn fetch_routine(
+        &self,
+        docs: &[String],
+        validate: bool,
+    ) -> Result<(Option<(DocVersion, Source)>, bool), String> {
+        let mut changed = false;
+        for doc in docs {
+            let ask = |held: Option<&Held<Result<Option<Source>, String>>>| {
+                let held = held.filter(|held| matches!(held.answer, Ok(Some(_))));
+                // An empty version is none.
+                let known = held
+                    .map(|held| held.version.as_str())
+                    .filter(|version| !version.is_empty());
+                let mut answer = self.doc(doc, known)?;
+                // IRIS answers 404 for a document during part of every save: asked once more.
+                if held.is_some() && matches!(answer, Doc::Absent) {
+                    answer = self.doc(doc, known)?;
+                }
+                Ok(match (answer, held) {
+                    (Doc::Content(DocText { text, version }), _) => {
+                        let uri = self.atelier.doc_uri(doc);
+                        (Ok(Some(Source { text, uri })), version)
+                    }
+                    (Doc::Unchanged, Some(held)) if known.is_some() => {
+                        (held.answer.clone(), held.version.clone())
+                    }
+                    // Unchanged from no version is none.
+                    (Doc::Absent | Doc::Unchanged, _) => (Ok(None), String::new()),
+                })
+            };
+            let (held, replaced) = self.held(&self.routine_cache, doc, validate, Err, ask)?;
+            changed |= replaced;
+            if let Some(source) = held.answer? {
+                return Ok((Some(((doc.clone(), held.version), source)), changed));
+            }
+        }
+        Ok((None, changed))
     }
 
     // The first of `docs` that exists.
+    #[cfg(feature = "declare")]
     pub(crate) fn first_doc(
         &self,
         docs: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<Option<Source>, String> {
         for doc in docs {
-            if let Some(text) = self.atelier.get_doc(doc.as_ref())? {
+            if let Doc::Content(DocText { text, .. }) = self.doc(doc.as_ref(), None)? {
                 return Ok(Some(Source {
                     text,
                     uri: self.atelier.doc_uri(doc.as_ref()),
@@ -791,6 +1132,9 @@ fn parse_formal_spec(spec: &str) -> (Vec<NormalArg>, Option<VariadicArg>) {
     (normal, variadic)
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod server_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -889,8 +1233,15 @@ mod tests {
             fn query(&self, _: &str, _: &[&str]) -> Result<String, String> {
                 Ok("[]".into())
             }
-            fn get_doc(&self, name: &str) -> Result<Option<String>, String> {
-                Ok((name == "Util.mac").then(|| "ROUTINE Util\nFoo(a)\n Quit".into()))
+            fn get_doc(&self, name: &str, _: Option<&str>) -> Result<Doc, String> {
+                Ok(if name == "Util.mac" {
+                    Doc::Content(DocText {
+                        text: "ROUTINE Util\nFoo(a)\n Quit".into(),
+                        version: String::new(),
+                    })
+                } else {
+                    Doc::Absent
+                })
             }
             fn doc_uri(&self, name: &str) -> Option<String> {
                 Some(format!("isfs://srv/{name}"))
@@ -922,8 +1273,8 @@ mod tests {
                 }
                 .into())
             }
-            fn get_doc(&self, _: &str) -> Result<Option<String>, String> {
-                Ok(None)
+            fn get_doc(&self, _: &str, _: Option<&str>) -> Result<Doc, String> {
+                Ok(Doc::Absent)
             }
             fn doc_uri(&self, name: &str) -> Option<String> {
                 Some(format!("isfs://srv/{name}"))
