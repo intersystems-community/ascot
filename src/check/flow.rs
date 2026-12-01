@@ -273,10 +273,16 @@ impl<'a> Flow<'a> {
         range: bindings::Range,
         args: Vec<WithRange<NormalArg>>,
         output: OutputCell,
-        join: Option<Join>,
+        mut join: Option<Join>,
         body: &impl CheckCommand,
         next: Option<&OnceCell<OutputCell>>,
     ) -> Result<Effects, TypeError> {
+        // Another label of the block runs under the trap too, and its state is not in `join`.
+        if let Some(join) = &mut join
+            && !env.only_label()
+        {
+            join.bindings.widen(env);
+        }
         let handler = |flow: &mut Self| {
             let checked = body.check(env, flow);
             env.deposit_traps(flow.take_traps());
@@ -402,7 +408,7 @@ impl<'a> Flow<'a> {
             if let (Some(default), Some(ty)) = (&default, &ty)
                 && let Some(constant) = Const::from_literal(default)
             {
-                env.check_pattern(&PowerTy::Const(constant), ty, range, Some(&name));
+                env.check_pattern(&PowerTy::union(vec![constant]), ty, range, Some(&name));
             }
             let ty = ty.unwrap_or_default();
             let binding = {
@@ -682,7 +688,9 @@ impl<'a> Flow<'a> {
             // Never during priming: deadness here reflects pre-loop bindings a real iteration
             // can still widen (e.g. `Const("")` reassigned in the body), so killing a branch
             // now would wrongly cut the priming walk short.
-            PowerTy::Const(c) if !self.shared.env.soft_diagnostics_suppressed() => {
+            ty if let Some(c) = ty.as_const()
+                && !self.shared.env.soft_diagnostics_suppressed() =>
+            {
                 self.settle(c.truthy(), report)
             }
             PowerTy::Union(fst, snd, rst) if !self.shared.env.soft_diagnostics_suppressed() => {
@@ -1351,8 +1359,7 @@ impl Binding {
             .as_ref()
             .map_or(&Ty::Any, |declared| &declared.it);
         env.check_value(&ty, declared, range, Some(name.to_string()));
-        let null = matches!(&ty, PowerTy::Const(Const::String(s)) if s.is_empty());
-        if !null && matches!(ty.to_ty(env), Ok(value) if !env.can_assign_to(&value, declared)) {
+        if matches!(ty.to_ty(env), Ok(value) if !env.can_assign_to(&value, declared)) {
             ty = declared.clone().into();
         } else if let PowerTy::Plain(MaybeTy::Plain(value) | MaybeTy::Maybe(value)) = &mut ty
             && (*value == Ty::Any || !env.can_assign_to(value, declared))
@@ -1439,6 +1446,17 @@ impl Bindings {
             .filter(|(name, binding)| keep(name, binding))
             .map(|(name, _)| name.clone())
             .collect()
+    }
+
+    // What each name holds becomes unknown; only a sure value is still known to exist.
+    fn widen(&mut self, env: &WorkspaceEnv<'_>) {
+        for binding in self.bindings.values_mut() {
+            let any = match binding.assigned.to_maybe_ty(env) {
+                MaybeTy::Plain(_) => MaybeTy::Plain(Ty::Any),
+                _ => MaybeTy::Maybe(Ty::Any),
+            };
+            binding.assigned = any.into();
+        }
     }
 
     // Merges another path's state in: a name bound on one side only is undeclared on the other.
