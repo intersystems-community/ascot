@@ -98,8 +98,8 @@ always answer `content`: `unchanged` saves the transfer.
 In return, ascot guarantees:
 
 1. **Current answers.** `diagnostics`, `inlayHint`, `hover`, `definition`, `references`,
-   `codeActions`, `documentSymbol` and `workspaceSymbol` answer from what the server holds
-   during the call: ascot asks about what it holds from an earlier call before it answers.
+   `format`, `codeActions`, `documentSymbol` and `workspaceSymbol` answer from what the server
+   holds during the call: ascot asks about what it holds from an earlier call before it answers.
    `processDocs` and the [background checking](#api) ask the same about each document they
    check. No other call asks the server. _Limit:_ of two open documents that declare one class
    or routine (a `.mac` and its `.int`, a class in two files), this holds only for the one
