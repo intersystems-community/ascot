@@ -256,13 +256,17 @@ impl<'a> Pass<'a> {
     fn lines(&self, from: usize, units: &[Ranged<GapUnit>], depth: usize) -> String {
         let indent = self.unit().map(|unit| unit.repeat(depth));
         let text = |(i, unit): (usize, &Ranged<GapUnit>)| {
-            let own = i > 0 && is_break(&units[i - 1]) && comment_line(units, i + 1);
+            let starts = i > 0 && is_break(&units[i - 1]);
+            let text = self.slice(from + unit.start..from + unit.end);
             match &indent {
-                Some(indent) if own && is_blank(unit) => indent.as_str(),
-                _ => self.slice(from + unit.start..from + unit.end),
+                Some(indent) if starts && is_blank(unit) && comment_line(units, i + 1) => {
+                    [indent.as_str(), ""]
+                }
+                Some(indent) if starts && comment_line(units, i) => [indent.as_str(), text],
+                _ => ["", text],
             }
         };
-        units.iter().enumerate().map(text).collect()
+        units.iter().enumerate().flat_map(text).collect()
     }
 
     // The line of `at` in the expanded text, from its start to its end before the line break.
@@ -734,6 +738,12 @@ impl<'a> Pass<'a> {
             use cos::LineCommentStart::HELineComment;
             matches!(&**unit, GapUnit::Line(comment) if matches!(comment.start, HELineComment(_)))
         });
+        // A `;` comment at column 0 stands in the gap before a `{` or an `Else` and is a label to
+        // IRIS inside a block (measured: ERROR #1002).
+        let label = |units: &[Ranged<GapUnit>]| {
+            let starts = |i: usize| is_break(&units[i - 1]) && comment_line(units, i);
+            unit.is_none() && (1..units.len()).any(starts)
+        };
         let (mut spot, mut fix) = (span.clone(), None);
         if wanted {
             let blanks = units.last().filter(|unit| is_blank(unit));
@@ -747,7 +757,7 @@ impl<'a> Pass<'a> {
                 false => text(run, 0),
             };
             fix = Some(runs.map(join).collect());
-        } else if let (Some(Step::Up(to)), true, false) = (&step, blank, refused) {
+        } else if let (Some(Step::Up(to)), true, false) = (&step, blank, refused || label(above)) {
             // A command at column 0 is a label to IRIS (measured: ERROR #1026).
             let indent = self.level(ctx.depth + 1);
             let indent = indent.unwrap_or_else(|| text(below, 0));
@@ -768,6 +778,7 @@ impl<'a> Pass<'a> {
                 .iter()
                 .position(|unit| !is_gap(unit))
                 .unwrap_or_default();
+            let label = label(&above[first..]);
             let below = match unit {
                 Some(unit) if blank => unit.repeat(ctx.depth),
                 _ => text(below, 0),
@@ -777,6 +788,7 @@ impl<'a> Pass<'a> {
             fix = Some(format!("{}{above}{below}}} ", lead.unwrap_or_default()));
             // A comment at column 0 is a label to IRIS (measured: ERROR #1002).
             fix = fix.filter(|_| unit.is_some() || own.is_none_or(|lead| !lead.is_empty()));
+            fix = fix.filter(|_| !label);
         }
         let fix = fix.filter(|_| ctx.block);
         let (breaks, found) = (wanted && fix.is_some(), self.findings.len());
