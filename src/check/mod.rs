@@ -1064,6 +1064,8 @@ fn check_override(
     };
     // A value of `from` serves as one of `to`.
     let serves = |from: &Ty, to: &Ty| env.base.assert_compatible(from.clone(), to).is_ok();
+    // IRIS holds an override to its own declaration, which the mask's may narrow or widen.
+    let masked = crate::mask::declared(origin, name, MemberNs::Method).is_some();
     // `args` ends with the `args...` entry, which has a default: a caller holding the superclass
     // fills what it declares, so the override may drop nothing and require nothing past it.
     let (normal, variadic) = (method.normal_args.len(), method.variadic_arg.is_some());
@@ -1106,6 +1108,7 @@ fn check_override(
                     }
                     Some(true)
                         if arg.it.mode == Some(RefMode::Output) && serves(&has, &declares) => {}
+                    Some(true) if masked => {}
                     Some(true) if !(serves(&declares, &has) && serves(&has, &declares)) => {
                         let difference = OverrideDifference::Narrower {
                             arg: arg_name,
@@ -1127,10 +1130,12 @@ fn check_override(
             None => false,
         };
         if !kept {
-            refuse(
-                OverrideDifference::Return { has, declares },
-                method.out.range,
-            );
+            let difference = OverrideDifference::Return {
+                has,
+                declares,
+                masked,
+            };
+            refuse(difference, method.out.range);
         }
     }
 }
