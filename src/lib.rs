@@ -91,7 +91,7 @@ pub use tygr_objectscript::{cos, sql};
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     hash::Hash,
     sync::Arc,
 };
@@ -216,7 +216,7 @@ struct CachedCheck {
     line_filters: diagnostic_filter::LineFilters,
     // Every style finding that has a fix, with its edit, in the edits' order; two may overlap.
     // Shared, since every lookup of the document clones its check.
-    fixes: Arc<[(Diagnostic, format::Edit)]>,
+    fixes: Arc<[(Diagnostic, Vec<format::Edit>)]>,
 }
 
 #[derive(Default)]
@@ -879,8 +879,8 @@ impl WorkspaceStruct {
         let lines = std::mem::take(&mut checked.line_filters);
         let shown = |diagnostic| self.diagnostic_filter.apply(&lines, diagnostic);
         let fixes = checked.fixes.iter();
-        let fix = |(found, edit): &(Diagnostic, format::Edit)| {
-            Some((shown(found.clone())?, edit.clone()))
+        let fix = |(found, edits): &(Diagnostic, Vec<format::Edit>)| {
+            Some((shown(found.clone())?, edits.clone()))
         };
         checked.fixes = fixes.filter_map(fix).collect();
         checked.diagnostics = (checked.diagnostics.into_iter().filter_map(shown)).collect();
@@ -1138,9 +1138,22 @@ impl bindings::GuestWorkspace for Workspace {
         this.ensure_details(&uri).ok()?;
         let olc = OLC::new(&text);
         let fixes = this.reported(&uri).fixes;
-        let mut edits: Vec<_> = fixes.iter().map(|(_, edit)| edit).collect();
-        // Of two edits that overlap, one run makes the first.
-        edits.dedup_by(|next, kept| next.start < kept.end);
+        // Of two fixes whose edits overlap, one run makes the first. Where two put text at one
+        // place, the later fix's comes first: it is the inner one's (`For i=1:1:3 Do Step:x`:
+        // the argument, then the `}`).
+        let (mut taken, mut made) = (BTreeSet::new(), vec![]);
+        for (_, fix) in fixes.iter() {
+            let clear = |edit: &format::Edit| {
+                let before = taken.range(..(edit.end, 0)).next_back();
+                before.is_none_or(|&(_, end)| end <= edit.start)
+            };
+            if fix.iter().all(clear) {
+                taken.extend(fix.iter().map(|edit| (edit.start, edit.end)));
+                made.push(fix);
+            }
+        }
+        let mut edits: Vec<_> = made.into_iter().rev().flatten().collect();
+        edits.sort_by_key(|edit| (edit.start, edit.end));
         Some(edits.iter().map(|edit| edit.text_edit(&olc)).collect())
     }
 
@@ -1153,12 +1166,15 @@ impl bindings::GuestWorkspace for Workspace {
         let fixes = this.reported(&uri).fixes;
         (fixes.iter())
             .filter(|(found, _)| found.range.start <= range.end && range.start <= found.range.end)
-            .map(|(diagnostic, edit)| bindings::CodeAction {
+            .map(|(diagnostic, edits)| bindings::CodeAction {
                 title: diagnostic.message.clone(),
                 kind: Some("quickfix".to_string()),
                 diagnostics: vec![diagnostic.clone()],
                 edit: Some(bindings::WorkspaceEdit {
-                    changes: vec![(uri.clone(), vec![edit.text_edit(&olc)])],
+                    changes: vec![(
+                        uri.clone(),
+                        edits.iter().map(|edit| edit.text_edit(&olc)).collect(),
+                    )],
                 }),
             })
             .collect()

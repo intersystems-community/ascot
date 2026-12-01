@@ -2341,8 +2341,8 @@ fn split_on_conjunction<'a, X: Grammar, Y: Grammar>(
     Ok(if_false)
 }
 
-fn check_pc<'a>(
-    pc: &Option<cos::PostCondition>,
+fn check_pc<'a, X: Grammar, Y: Grammar>(
+    pc: &Option<cos::PostCondition<impl Deref<Target = GenericExpr<X, Y>>>>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
     and_then: impl FnOnce(&mut Flow<'a>) -> Result<(), QuasiTypeError>,
