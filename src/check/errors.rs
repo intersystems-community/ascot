@@ -426,7 +426,9 @@ type_error_kinds! {
     /// class or a dropped return type (`ERROR #5478`). An object class's subclass is reported too:
     /// a caller that knows only the superclass may pass the declared class, and the override then
     /// fails when it runs. An `Output` formal argument may name a subclass, since the method only
-    /// produces its value. Use the classes the superclass declares.
+    /// produces its value. Where ascot corrects a system method's declaration, any formal argument
+    /// may name a subclass, and IRIS may compile a return type that is reported. Use the classes
+    /// the superclass declares.
     ///
     /// ```objectscript rejected
     /// Class Demo.OverrideRefused Extends %Persistent
@@ -1642,10 +1644,12 @@ type_error_kinds! {
     #[message = "{source} is incompatible with {target}"]
     TypeIncompatible { source: Ty, target: Ty },
     /// A `#Dim`'d variable, property or formal argument declared as an object class is given a
-    /// value of neither that class nor a subclass of it. The null oref, `""`, fits any class. IRIS
-    /// compiles the assignment all the same. The code that trusts the declaration fails when it
-    /// uses the value as that class, here with `<METHOD DOES NOT EXIST>`. Pass or assign an
-    /// instance of the declared class, or change the declared class to the value's.
+    /// value of neither that class nor a subclass of it. The null oref, `""`, fits any class. A
+    /// variable passed with a `.` gives its value to the formal argument, unless that is `Output`,
+    /// and is given a value of the formal argument's class when the call returns. IRIS compiles the
+    /// assignment all the same. The code that trusts the declaration fails when it uses the value
+    /// as that class, here with `<METHOD DOES NOT EXIST>`. Pass or assign an instance of the
+    /// declared class, or change the declared class to the value's.
     ///
     /// ```objectscript raises=<METHOD DOES NOT EXIST> do ##class(Demo.AssignIncompatible).Call()
     /// Class Demo.AssignIncompatible
@@ -1708,7 +1712,8 @@ type_error_kinds! {
     /// so the value is an instance of some subclass, which may be the declared one. IRIS compiles
     /// and runs the code, which fails only when the value is another subclass's instance, here on
     /// reading `Radius` with `<PROPERTY DOES NOT EXIST>`. After the assignment, the variable is
-    /// taken for its declared class. Check the value with `%IsA` first.
+    /// taken for its declared class. Check the value with `%IsA` first. A variable passed with a
+    /// `.` is checked both ways, as A9180 describes.
     ///
     /// ```objectscript
     /// Class Demo.DowncastFromAbstract Extends %RegisteredObject [ Abstract ]
@@ -2783,9 +2788,11 @@ type_error_kinds! {
     ByValueToByRef { name: String },
     /// The variable has a value on some branches that reach this use and none on others. This
     /// happens when it is assigned under a condition or killed on one branch. A `$Data`, `$Order`
-    /// or `$ListNext` call that found nothing to fetch also leaves its value argument undefined.
+    /// or `$ListNext` call that found nothing to fetch also leaves its value argument as it was,
+    /// and a `FETCH` that found no row leaves the variables of its own `INTO` list as they were.
     /// IRIS compiles the code and raises `<UNDEFINED>` when a branch without the value runs. Assign
-    /// the variable on every branch, or read it through `$Get`. The value of a call to a method
+    /// the variable on every branch, or read it through `$Get`. `Set $ListBuild(a, b) = list`
+    /// assigns a variable only when the list has a value for it. The value of a call to a method
     /// that declares no return type is reported too: the call gets what the method returns, and
     /// IRIS raises `<COMMAND>` when it returns nothing. Declare the return type with `As`.
     ///
@@ -3470,6 +3477,7 @@ pub enum OverrideDifference {
     Return {
         has: Option<Ty>,
         declares: Ty,
+        masked: bool,
     },
 }
 
@@ -3513,19 +3521,20 @@ impl std::fmt::Display for OverrideDifference {
                 "takes formal argument '{arg}' As {has}, neither the {declares} it declares nor a subclass, which IRIS refuses (ERROR #5478)"
             ),
             Self::Return {
-                has: Some(has),
+                has,
                 declares,
-            } => write!(
-                f,
-                "returns {has}, neither the {declares} it declares nor a subclass, which IRIS refuses (ERROR #5478)"
-            ),
-            Self::Return {
-                has: None,
-                declares,
-            } => write!(
-                f,
-                "returns nothing where it declares {declares}, which IRIS refuses (ERROR #5478)"
-            ),
+                masked,
+            } => {
+                match has {
+                    Some(has) => write!(
+                        f,
+                        "returns {has}, neither the {declares} it declares nor a subclass"
+                    )?,
+                    None => write!(f, "returns nothing where it declares {declares}")?,
+                }
+                let refused = ", which IRIS refuses (ERROR #5478)";
+                f.write_str(if *masked { "" } else { refused })
+            }
         }
     }
 }
