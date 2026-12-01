@@ -6,8 +6,8 @@
 //! `Label+offset` reaches (IRIS raises `<NOLINE>`), so a line may be re-divided there, and leaves
 //! the rest of a routine as written. An offset counted from a label before a block to a line after
 //! it passes through the block, though: a routine that reaches a line by offset anywhere keeps its
-//! line count, and only same-line edits apply in it. Function keywords and the commas inside
-//! parentheses stay the type check's to report: they sit in expressions, which only it walks.
+//! line count, and only same-line edits apply in it. Function keywords and the commas of a list
+//! are the type check's to find, since only it walks expressions: it files them with the pass's.
 
 use std::ops::Deref;
 
@@ -25,7 +25,7 @@ use crate::{
     style::Styles,
 };
 
-type Span = std::ops::Range<usize>;
+pub(crate) type Span = std::ops::Range<usize>;
 
 /// A style rule broken at `range`, with the one edit that satisfies it, when one does.
 pub(crate) struct Finding {
@@ -42,6 +42,26 @@ pub(crate) struct Edit {
 }
 
 impl Finding {
+    // The finding shown at `at`, where `spot`, the text a fix would replace, is the document's
+    // own; `fix` is the text to put there, when one edit satisfies the rule. Both are ranges of
+    // the text `map` expanded, behind which nothing is known from `map.uncertain` on.
+    pub(crate) fn of(
+        map: Option<&SourceMap>,
+        kind: TypeErrorKind,
+        at: Span,
+        spot: Span,
+        fix: Option<String>,
+    ) -> Option<Finding> {
+        let (range, spot) = match map {
+            Some(map) if map.uncertain.is_some_and(|from| from <= at.start) => return None,
+            Some(map) => (map.map_range(at)?.0, map.editable(spot)?),
+            None => (at, spot),
+        };
+        let (start, end) = (spot.start, spot.end);
+        let edit = fix.map(|text| Edit { start, end, text });
+        Some(Finding { kind, range, edit })
+    }
+
     pub(crate) fn diagnostic(self, olc: &OLC) -> Diagnostic {
         let range = olc.span(self.range.start, self.range.end);
         self.kind.at(range).into()
@@ -205,20 +225,11 @@ impl<'a> Pass<'a> {
         self.map.editable(self.expanded(span)).is_some()
     }
 
-    // The finding shown at `at`, where `spot`, the text a fix would replace, is the document's
-    // own; `fix` is the text to put there, when one edit satisfies the rule.
     fn report(&mut self, kind: TypeErrorKind, at: Span, spot: Span, fix: Option<String>) {
         let (at, spot) = (self.expanded(at), self.expanded(spot));
-        if self.behind_call || self.map.uncertain.is_some_and(|from| from <= at.start) {
-            return;
+        if !self.behind_call {
+            (self.findings).extend(Finding::of(Some(self.map), kind, at, spot, fix));
         }
-        let (Some(spot), Some((range, _))) = (self.map.editable(spot), self.map.map_range(at))
-        else {
-            return;
-        };
-        let (start, end) = (spot.start, spot.end);
-        let edit = fix.map(|text| Edit { start, end, text });
-        self.findings.push(Finding { kind, range, edit });
     }
 
     fn slice(&self, span: Span) -> &'a str {

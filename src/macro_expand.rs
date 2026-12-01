@@ -531,7 +531,7 @@ impl SourceMap {
     }
 
     // An `Inexact` range goes to the invocation holding it; an `S` finding there is the macro's
-    // spelling, not the document's, and is dropped.
+    // spelling, not the document's, and one in an include file's code is that file's: dropped.
     pub(crate) fn relocate_diagnostics(
         &self,
         diagnostics: Vec<bindings::Diagnostic>,
@@ -541,7 +541,10 @@ impl SourceMap {
             .into_iter()
             .filter_map(|mut diagnostic| {
                 let mut related_information = match self.relocate_range(&diagnostic.range, uri) {
-                    Some((_, Fidelity::Inexact, _)) if diagnostic.code.starts_with('S') => {
+                    Some((_, fidelity, hops))
+                        if diagnostic.code.starts_with('S')
+                            && (fidelity == Fidelity::Inexact || !hops.is_empty()) =>
+                    {
                         return None;
                     }
                     Some((range, _, hops)) => {

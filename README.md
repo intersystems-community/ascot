@@ -27,7 +27,7 @@ Use it as a [**CLI** tool](#ascot-as-a-cli-tool), from **AI agents** via
 - **Inlay Hints**: inferred types, argument names, and parameter default
   values shown inline.
 - **Formatting**: procedure blocks and method bodies brought to the configured
-  style, keyword spelling and brace placement, from every host: `ascot format`
+  style, spelling, commas and brace placement, from every host: `ascot format`
   on the CLI, `Workspace::format` in the library, the WIT `format` and
   `code-actions` exports, LSP formatting and code actions (a quick fix per
   diagnostic the formatter would rewrite), and the MCP `format` tool.
@@ -155,13 +155,15 @@ ascot format --style <FILE> [--iris ...] [--root DIR] [--check] <PATH>...
 ```
 
 Rewrites every `.cls`/`.mac`/`.int` file under each `PATH` to the [style](#style):
-command keywords take the form and case the `command` rules give them, and a
-block's braces, its first command and an `Else`, `ElseIf` or `Catch` after it go
+command keywords, function names and system variables take the form and case
+the `command`, `function` and `variable` rules give them, a list's commas take
+the spacing of `spaceAfterComma`, and a block's braces, its first command and
+an `Else`, `ElseIf` or `Catch` after it go
 on a line of their own or not as `openBrace` and `closeBrace` say, and each
 line sits at the depth `indent` gives it. Lines are added or joined only in
 procedure blocks and method bodies, since no `Label+offset` reaches a line
 inside them; a routine with such an offset keeps every line count, and the rest
-stays as written but for its indentation, a line's leading whitespace alone. A
+stays as written but for names, commas and indentation, which move no line. A
 line is added only under a style with an `indent` unit, which indents it.
 `--check` writes nothing and exits non-zero listing the files that would change.
 

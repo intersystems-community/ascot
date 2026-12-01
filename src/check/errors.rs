@@ -2361,7 +2361,9 @@ type_error_kinds! {
     /// Under `{"allowRequiredAfterOptional":false}`, this formal argument has no default and
     /// follows one that has, as `b` does in `M(a As %String = "", b As %String)`. A call that
     /// passes only `a` leaves `b` undefined, so reading `b` raises `<UNDEFINED>`. Put the arguments
-    /// without a default first.
+    /// without a default first. ascot offers no fix: moving an argument changes every call that
+    /// passes it by position, and IRIS refuses an override whose arguments come in another order
+    /// (ERROR #5478).
     ///
     /// ```objectscript style={"allowRequiredAfterOptional":false}
     /// Class Demo.RequiredAfterOptional
@@ -2469,7 +2471,8 @@ type_error_kinds! {
     /// and has no description is reported. The same rule applies to a routine label with a formal
     /// argument list. A method's description is the `///` lines right above it, and a label's is
     /// the comment lines right above it. Private methods are exempt. Write above the method or
-    /// label what it does.
+    /// label what it does. ascot offers no fix: what a method or label does is for its author to
+    /// say.
     ///
     /// ```objectscript style={"requireDescription":{"minBodyLines":2}}
     /// Class Demo.Undescribed
@@ -2613,8 +2616,10 @@ type_error_kinds! {
     Indentation { wanted: String, found: String },
     /// This comma in a list is not spaced as the `spaceAfterComma` option requires. Under
     /// `{"spaceAfterComma":true}`, a comma has one space after it and none before. Under `false`,
-    /// it has no space on either side. A comma next to a line break, one beside an omitted item,
-    /// and one that a macro expands to are not checked. Respace the comma as the message says.
+    /// it has no space on either side. Only the blanks that touch the comma count: a comment
+    /// beside it stays where it is. A comma next to a line break, one beside an omitted item, and
+    /// one inside a macro call or written by a macro are not checked. Respace the comma as the
+    /// message says.
     ///
     /// ```objectscript style={"spaceAfterComma":true}
     /// Class Demo.CommaSpacing

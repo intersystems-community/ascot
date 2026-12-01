@@ -799,7 +799,8 @@ impl WorkspaceStruct {
                 let mut fixes = Arc::default();
                 if let Some(style) = &self.style {
                     let text = self.doc_text(uri).unwrap_or_default();
-                    let found = format::findings_rtn(&rtn.routine, &rtn.map, &text, style);
+                    let mut found = format::findings_rtn(&rtn.routine, &rtn.map, &text, style);
+                    found.extend(doc_env.findings.take());
                     fixes = format::fixes(found, &text, &OLC::new(&text), &mut diagnostics).into();
                 }
                 // Hints only strictly inside source text; hovers and references at its edges too.

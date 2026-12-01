@@ -113,8 +113,9 @@ enum Command {
     /// first command and an `Else`, `ElseIf` or `Catch` after it on a line of their own or not,
     /// as `openBrace` and `closeBrace` say, inside procedure blocks and method bodies only,
     /// where no `Label+offset` reaches a line; a routine with such an offset keeps every line
-    /// count. Indents lines anywhere as the `indent` rule says; without its unit, no line is
-    /// added. Files are rewritten in place.
+    /// count. Anywhere, spells function names and system variables as the `function` and
+    /// `variable` rules say, spaces a list's commas as `spaceAfterComma` says and indents lines
+    /// as the `indent` rule says; without its unit, no line is added. Files are rewritten in place.
     ///
     /// The files are loaded and checked as `analyze` does: the code is read as IRIS compiles it,
     /// with its macros expanded. What a macro generates and a macro call's arguments are left

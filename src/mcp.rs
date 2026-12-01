@@ -381,7 +381,8 @@ impl Server {
     /// Format a previously-inserted document to the workspace's style (the `style` given to
     /// `create_workspace`), as `ascot format` does: command keywords take the style's spelling, and
     /// a block's braces, its first command and an `Else`, `ElseIf` or `Catch` after it go on a line
-    /// of their own or not, inside procedure blocks and method bodies only, and every line is
+    /// of their own or not, inside procedure blocks and method bodies only; function names, system
+    /// variables and a list's commas take the style's spelling and spacing, and every line is
     /// indented to its depth. The code is read with its macros expanded, as check() reads it, so
     /// insert the include files first: what a macro generates and a macro call's arguments are
     /// left alone, and so is a body from the first macro that has no definition. Returns the
