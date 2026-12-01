@@ -3322,8 +3322,13 @@ fn narrow_is_a<'a, T: Print>(
     {
         let old_ty = flow.handle_get(local.clone())?.to_maybe_ty(env);
         let target = Ty::from(class);
-        let narrowed = match old_ty.maybe_defined() {
-            Some(old) if env.is_class_or_subclass(&target, old) == Some(false) => old.clone(),
+        let old = old_ty.maybe_defined();
+        let classes = matches!((old, &target), (Some(Ty::OREF(_)), Ty::OREF(_)));
+        let narrowed = match old {
+            // `None` too: as `C`, `x` would lose its own class where the outcome is not known.
+            Some(old) if classes && env.is_class_or_subclass(&target, old) != Some(true) => {
+                old.clone()
+            }
             _ => target,
         };
         let var = flow.fresh();
