@@ -612,7 +612,8 @@ mod tests {
         let (server, client) = Connection::memory();
         let served = std::thread::spawn(move || serve(&server, Settings::default(), false));
         let send = |message: Message| client.sender.send(message).unwrap();
-        send(Request::new(1.into(), "initialize".into(), json!({"capabilities": {}})).into());
+        let initialize = json!({"capabilities": {}, "initializationOptions": {"iris": "none"}});
+        send(Request::new(1.into(), "initialize".into(), initialize).into());
         let Message::Response(answer) = client.receiver.recv().unwrap() else {
             panic!("no answer to initialize");
         };
