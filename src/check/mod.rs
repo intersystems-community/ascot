@@ -2218,11 +2218,12 @@ fn check_for<'a>(
                     flow.read(&name)?;
                 }
             }
+            let local = local.filter(|local| local.subs.is_empty());
             flow.with_loop(range, optional, infinite, env, |flow| {
                 block.map_or(Ok(()), |block| block.check(env, flow))?;
                 flow.merge_continues(range)?;
-                // From the second iteration on it holds any value of the ranges or the list. A
-                // range increments it, so it stays as undefined as the body left it.
+                // Later it holds any value of the ranges or the list; a range increments it, so it
+                // stays as undefined as the body left it. Not a node: a read counts all as set.
                 if let Some(local) = local.clone().filter(|_| flow.is_live()) {
                     let left = ranged.then(|| flow.handle_get(local.clone()).with_range(|| range));
                     if left.transpose()?.is_none_or(|left| left.to_ty(env).is_ok()) {
