@@ -193,6 +193,10 @@ test("a request that fails leaves what it was for taken on trust, saying why", a
   await workspace.open(uri, text.replace("Set", "s"));
   const at = { line: 4, character: 1 };
   assert.equal((await workspace.codeActions(uri, { start: at, end: at })).length, 1);
+  // So does a format asked for first.
+  const fresh = await createWorkspace(new DeadAtelier(), { command: { form: "long" } });
+  await fresh.open(uri, text.replace("Set", "s"));
+  assert.equal((await fresh.format(uri)).length, 1);
 });
 
 // Sources are asked in order, the first that holds a document answering for it; a declaration file
@@ -213,21 +217,4 @@ test("a list of sources is asked in order; a bad declaration file is refused", a
   assert.deepEqual(await codes(workspace), ["A3139"]);
   await assert.rejects(workspace.setEnv(new TextEncoder().encode("{}")), /declarations/);
   assert.deepEqual(await codes(workspace), ["A3139"]);
-});
-
-// A host passes the editor's tab size on, and a user can set any number there.
-test("format takes a huge tab size as 255, and the workspace still answers", async () => {
-  const workspace = await createWorkspace("none", { openBrace: { newlineAfter: true } });
-  const source = "Class Demo.Wide\n{\nClassMethod M(x)\n{\n If x { Write x }\n}\n}\n";
-  await workspace.open("Demo.Wide.cls", source);
-  const options = { tabSize: 4294967295, insertSpaces: true };
-  const edits = await workspace.format("Demo.Wide.cls", options);
-  assert.deepEqual(
-    edits.map((edit) => edit.newText),
-    ["\n " + " ".repeat(255)],
-  );
-  assert.deepEqual(
-    (await workspace.diagnostics("Demo.Wide.cls")).map((d) => d.code),
-    ["S4933"],
-  );
 });

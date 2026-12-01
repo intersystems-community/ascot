@@ -22,7 +22,6 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
-use tygr::OLC;
 
 use crate::{
     Workspace,
@@ -98,16 +97,6 @@ pub struct PositionRequest {
     pub uri: String,
     /// A zero-based line/character position in the document.
     pub position: Position,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct FormatRequest {
-    /// The id given to `create_workspace`.
-    pub workspace: String,
-    /// A document's uri, as given to `insert`.
-    pub uri: String,
-    /// Indent a line the formatter adds by this many spaces instead of a tab.
-    pub indent: Option<u8>,
 }
 
 // MCP requires `outputSchema` to describe an object at the top level, so results that are
@@ -393,22 +382,21 @@ impl Server {
     /// `create_workspace`), as `ascot format` does: command keywords take the style's spelling, and
     /// a block's braces, its first command and an `Else`, `ElseIf` or `Catch` after it go on a line
     /// of their own or not, inside procedure blocks and method bodies only, and every line is
-    /// indented to its depth. Returns the formatted
-    /// text, to write to the file and `insert` again, and the edits that produce it. Fails for a
-    /// workspace without a style, for a document that doesn't parse — call check() to see why —
-    /// and for a routine IRIS generated, which is compiler output.
+    /// indented to its depth. The code is read with its macros expanded, as check() reads it, so
+    /// insert the include files first: what a macro generates and a macro call's arguments are
+    /// left alone, and so is a body from the first macro that has no definition. Returns the
+    /// formatted text, to write to the file and `insert` again, and the edits that produce it.
+    /// Fails for a workspace without a style, for a document that doesn't parse — call check() to
+    /// see why — and for a routine IRIS generated, which is compiler output.
     #[tool]
     pub async fn format(
         &self,
-        Parameters(FormatRequest {
-            workspace,
-            uri,
-            indent,
-        }): Parameters<FormatRequest>,
+        Parameters(UriRequest { workspace, uri }): Parameters<UriRequest>,
     ) -> Result<Json<FormatResult>, String> {
         let workspace = self.get_workspace(&workspace).await?;
+        let edits = workspace.format(uri.clone());
         let workspace = workspace.borrow();
-        let unparsed = || format!("{uri}: does not parse as written, so nothing is formatted");
+        let unparsed = || format!("{uri}: does not parse, so nothing is formatted");
         let text = workspace.doc_text(&uri).ok_or_else(|| {
             if workspace.doc_cache.contains_key(&uri) {
                 unparsed()
@@ -419,18 +407,11 @@ impl Server {
         if workspace.generated(&uri) {
             return Err(format!("{uri}: a routine IRIS generated is not formatted"));
         }
-        let style = workspace
-            .style
-            .as_ref()
+        (workspace.style.as_ref())
             .ok_or("the workspace has no style: give create_workspace one to format to")?;
-        let indent = indent.map_or("\t".to_string(), |n| " ".repeat(n as usize));
-        let edits = format::edits(&text, &uri, style, &indent).ok_or_else(unparsed)?;
-        let formatted = format::apply(&text, &edits);
-        let olc = OLC::new(&text);
-        Ok(Json(FormatResult {
-            text: formatted,
-            edits: edits.into_iter().map(|edit| edit.text_edit(&olc)).collect(),
-        }))
+        let edits = edits.ok_or_else(unparsed)?;
+        let text = format::apply(&text, &edits);
+        Ok(Json(FormatResult { text, edits }))
     }
 }
 
@@ -459,5 +440,33 @@ impl ServerHandler for Server {
         }
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(instructions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, from_value, json};
+
+    fn request<T: serde::de::DeserializeOwned>(json: Value) -> Parameters<T> {
+        Parameters(from_value(json).unwrap())
+    }
+
+    #[tokio::test]
+    async fn format_adds_no_line_without_the_styles_indentation() {
+        let server = Server::new(false);
+        let style = json!({"command": {"case": "pascal"}, "openBrace": {"newlineAfter": true}});
+        let create = json!({"workspace": "w", "iris": "none", "style": style});
+        server.create_workspace(request(create)).await.unwrap();
+        let file = json!({"uri": "T.mac", "src": "ROUTINE T\nTest() {\n if 1 { Write 1 }\n}\n"});
+        let insert = json!({"workspace": "w", "files": [file]});
+        server.insert(request(insert)).await.unwrap();
+        let format = json!({"workspace": "w", "uri": "T.mac"});
+        let Json(formatted) = server.format(request(format)).await.unwrap();
+        assert_eq!(
+            formatted.text,
+            "ROUTINE T\nTest() {\n If 1 { Write 1 }\n}\n"
+        );
+        assert_eq!(formatted.edits.len(), 1);
     }
 }

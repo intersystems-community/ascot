@@ -510,6 +510,9 @@ impl MethodDetails {
             Some((shifter.range(source_map.map_lsp_range(range)?.0), filter))
         });
         env.line_filters.borrow_mut().extend(relocated);
+        let found = method_env.findings.into_inner().into_iter();
+        let shifted = found.map(|finding| finding.shifted(self.header_start));
+        env.findings.borrow_mut().extend(shifted);
         let (diagnostics, references) = in_doc_coordinates;
         for diagnostic in diagnostics {
             env.base.add_soft_diagnostic(diagnostic);
@@ -561,6 +564,7 @@ impl<'b> CheckCommand for MethodBody<'b> {
             ) => {
                 let body = <cos::ProcedureBody>::parse(body)
                     .map_err(|err| syntax_error(env, err, body))?;
+                env.shape(&body);
                 if flow.is_procedure_block() {
                     flow.make_public(sql_publics(&body))
                         .map_err(|err| err.into_error(|| self.body.range))?;
@@ -4847,6 +4851,10 @@ pub(crate) fn check_cls(
         {
             diagnostics.push(err.into());
         }
+    }
+    // Without one of its include files, no body is known to be what IRIS compiles.
+    if has_unresolved_include {
+        env.findings.borrow_mut().clear();
     }
     diagnostics
 }

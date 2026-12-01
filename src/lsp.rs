@@ -242,11 +242,7 @@ fn handle_request(server: &Server, req: Request) -> Response {
         "textDocument/formatting" => {
             respond(req.id, req.params, |params: DocumentFormattingParams| {
                 let uri = workspace_key(&params.text_document.uri);
-                let options = crate::bindings::FormattingOptions {
-                    tab_size: params.options.tab_size,
-                    insert_spaces: params.options.insert_spaces,
-                };
-                let edits = workspace.format(uri, options)?;
+                let edits = workspace.format(uri)?;
                 Some(edits.into_iter().map(to_lsp_text_edit).collect::<Vec<_>>())
             })
         }
@@ -770,6 +766,35 @@ mod tests {
         );
         let published = sent_as(&sent, "textDocument/publishDiagnostics");
         assert_eq!(published[0]["diagnostics"][0]["code"], "S2839");
+    }
+
+    // The style alone indents a line a fix adds: the request's tab size is not read.
+    #[test]
+    fn formatting_adds_no_line_without_the_styles_indentation() {
+        let uri = "file:///t/T.mac";
+        let text = "ROUTINE T\nTest() {\n if 1 { Write 1 }\n}\n";
+        let document =
+            json!({"uri": uri, "languageId": "objectscript", "version": 1, "text": text});
+        let options = json!({"tabSize": 8, "insertSpaces": true});
+        let request = json!({"textDocument": {"uri": uri}, "options": options});
+        let style = json!({"command": {"case": "pascal"}, "openBrace": {"newlineAfter": true}});
+        let sent = session(
+            json!({}),
+            json!({"iris": "none", "style": style}),
+            vec![
+                notification("textDocument/didOpen", json!({"textDocument": document})),
+                Request::new(3.into(), "textDocument/formatting".into(), request).into(),
+            ],
+        );
+        let edits = sent.iter().find_map(|message| match message {
+            Message::Response(response) if response.id == 3.into() => {
+                response.response_result.clone().ok()
+            }
+            _ => None,
+        });
+        let keyword =
+            json!({"start": {"line": 2, "character": 1}, "end": {"line": 2, "character": 3}});
+        assert_eq!(edits, Some(json!([{"range": keyword, "newText": "If"}])));
     }
 
     #[test]
