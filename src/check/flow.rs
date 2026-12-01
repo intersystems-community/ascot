@@ -273,10 +273,16 @@ impl<'a> Flow<'a> {
         range: bindings::Range,
         args: Vec<WithRange<NormalArg>>,
         output: OutputCell,
-        join: Option<Join>,
+        mut join: Option<Join>,
         body: &impl CheckCommand,
         next: Option<&OnceCell<OutputCell>>,
     ) -> Result<Effects, TypeError> {
+        // Another label of the block runs under the trap too, and its state is not in `join`.
+        if let Some(join) = &mut join
+            && !env.only_label()
+        {
+            join.bindings.widen(env);
+        }
         let handler = |flow: &mut Self| {
             let checked = body.check(env, flow);
             env.deposit_traps(flow.take_traps());
@@ -1425,6 +1431,17 @@ impl Bindings {
             .filter(|(name, binding)| keep(name, binding))
             .map(|(name, _)| name.clone())
             .collect()
+    }
+
+    // What each name holds becomes unknown; only a sure value is still known to exist.
+    fn widen(&mut self, env: &WorkspaceEnv<'_>) {
+        for binding in self.bindings.values_mut() {
+            let any = match binding.assigned.to_maybe_ty(env) {
+                MaybeTy::Plain(_) => MaybeTy::Plain(Ty::Any),
+                _ => MaybeTy::Maybe(Ty::Any),
+            };
+            binding.assigned = any.into();
+        }
     }
 
     // Merges another path's state in: a name bound on one side only is undeclared on the other.
