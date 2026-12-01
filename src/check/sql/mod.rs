@@ -75,6 +75,9 @@ pub(crate) struct ColumnRef {
     pub range: Range<usize>,
 }
 
+// A subquery's place and its label, if it has one.
+pub(crate) type Subquery = (Range<usize>, Option<String>);
+
 // What the walker asks of the checker, when there is one (see `resolve`).
 pub(crate) trait Resolver {
     // The schemas an unqualified name at the offset is searched in, in order.
@@ -89,7 +92,7 @@ pub(crate) trait Resolver {
     }
     fn report(&self, kind: TypeErrorKind, range: &Range<usize>);
     // The same, pointing at the subqueries the message names.
-    fn report_at(&self, kind: TypeErrorKind, range: &Range<usize>, _subqueries: &[Range<usize>]) {
+    fn report_at(&self, kind: TypeErrorKind, range: &Range<usize>, _subqueries: &[Subquery]) {
         self.report(kind, range)
     }
 }

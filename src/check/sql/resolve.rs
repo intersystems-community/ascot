@@ -19,7 +19,7 @@ use crate::check::types::{ClsOrIns, Ty};
 use crate::details::{ClassDetails, MemberKindSpecificDetails, MemberNs, Positions};
 use crate::{DocKind, sql_schema};
 
-use super::{ColumnRef, Frame, Hosts, Name, Resolver, Source, TableRef};
+use super::{ColumnRef, Frame, Hosts, Name, Resolver, Source, Subquery, TableRef};
 use tygr_objectscript::cos::CodeMode;
 use tygr_objectscript::sql::SQL;
 use tygr_objectscript::sql::desugar::Desugar;
@@ -986,13 +986,16 @@ impl Resolver for Checker<'_, '_> {
         &self,
         kind: TypeErrorKind,
         range: &std::ops::Range<usize>,
-        subqueries: &[std::ops::Range<usize>],
+        subqueries: &[Subquery],
     ) {
         let span = |at: &std::ops::Range<usize>| self.code.span(at.start, at.end);
         let mut error = kind.at(span(range));
-        let related = |at| bindings::DiagnosticRelatedInformation {
+        let related = |(at, label): &Subquery| bindings::DiagnosticRelatedInformation {
             location: Location::new(self.code.uri().to_string(), span(at)),
-            message: "The subquery".to_string(),
+            message: match label {
+                Some(label) => format!("The subquery `{label}`"),
+                None => "The subquery".to_string(),
+            },
         };
         error.related_information = subqueries.iter().map(related).collect();
         self.flow.add_soft_diagnostic(error.into())
@@ -1096,13 +1099,13 @@ pub(super) fn call(check: &dyn Resolver, name: &Name, args: usize, used: SqlProc
 }
 
 // The subqueries a column may be of: the one its label names, else the innermost query's.
-pub(super) fn subqueries(frames: &[Frame], column: &ColumnRef) -> Vec<std::ops::Range<usize>> {
+pub(super) fn subqueries(frames: &[Frame], column: &ColumnRef) -> Vec<Subquery> {
     let named = |table: &TableRef| column.qualifier.is_empty() || labeled(table, &column.qualifier);
     let tables = |frame: &&Frame| frame.tables.iter().any(|(table, _)| named(table));
     let frame = frames.iter().rev().find(tables);
     (frame.into_iter().flat_map(|frame| &frame.tables))
         .filter_map(|(table, _)| match &table.source {
-            Source::Subquery(at) if named(table) => Some(at.clone()),
+            Source::Subquery(at) if named(table) => Some((at.clone(), table.alias.clone())),
             _ => None,
         })
         .collect()
