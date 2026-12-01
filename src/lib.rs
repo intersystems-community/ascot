@@ -1665,6 +1665,10 @@ pub(crate) fn tygr_error_to_diagnostics(
 
 impl bindings::Guest for bindings::Component {
     type Workspace = Workspace;
+
+    fn parse_style(json: String) -> Result<Style, String> {
+        style::parse(&json)
+    }
 }
 
 impl From<(usize, usize)> for Position {

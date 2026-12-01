@@ -589,6 +589,26 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Label '{label}' is inside braces, where ascot does not follow labels, so the checks after it may be incomplete"]
     LabelInBlock { label: String },
+    /// The label `Next` stands inside the braces of the `For` loop. IRIS compiles and runs such
+    /// code. ascot does not check a loop that holds a label: nothing inside the loop is reported,
+    /// and after it every variable may hold any value. Move the label out of the loop, or
+    /// replace the `Goto` with a `Continue`, to have the loop checked.
+    ///
+    /// ```objectscript compiles
+    /// ROUTINE Demo.LabelInLoop
+    /// Main(count)
+    ///     For i = 1:1:count { //! A9472
+    /// Next
+    ///         Set i = i + 1
+    ///         If i # 3 = 0 Goto Next
+    ///         Write i, !
+    ///     }
+    ///     Quit
+    /// ```
+    #[code = "A9472"]
+    #[severity = Information]
+    #[message = "This loop holds a label inside its braces; ascot does not check such a loop"]
+    LabelInLoop,
     /// `Label^Routine` or `^Routine` names a routine that is not in the workspace. With
     /// `--iris none` there is no IRIS instance to look it up in, so ascot cannot check the call's
     /// label or arguments. IRIS compiles the call, and raises `<NOROUTINE>` when it runs if the
@@ -1830,7 +1850,8 @@ type_error_kinds! {
     Unreachable,
     /// Every value the condition can hold is true, or every one is false, so one branch of the
     /// `If`, `ElseIf` or postconditional never runs. IRIS compiles and runs the code as written.
-    /// Remove the test, or let the value vary.
+    /// Remove the test, or let the value vary. Inside a loop, a condition that the first
+    /// iterations do not reach is not reported.
     ///
     /// ```objectscript compiles
     /// Class Demo.ConditionAlways
