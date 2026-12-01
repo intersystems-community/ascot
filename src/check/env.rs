@@ -1392,7 +1392,7 @@ impl<'a> WorkspaceEnv<'a> {
         self.ancestry_up_to(cls, |_| false)
     }
 
-    // The same, but above a class that is `top` only what another class leads to.
+    // The same, but not going up from a class that is `top`.
     pub(super) fn ancestry_up_to<'s>(
         &'s self,
         cls: &str,

@@ -582,8 +582,8 @@ impl<'a> WorkspaceEnv<'a> {
                                 method.normal_args.len(),
                                 method.variadic_arg.is_some(),
                                 &method.sql,
-                                // Nor for a method whose generator writes no code, and what
-                                // a generator writes is not known here.
+                                // IRIS projects nothing where a generator writes no code, and
+                                // what a generator writes is not known here.
                                 !matches!(
                                     method.mode,
                                     Some(CodeMode::ObjectGenerator(_) | CodeMode::Generator(_))
