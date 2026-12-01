@@ -804,6 +804,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn of_two_documents_declaring_a_class_the_one_its_name_resolves_to_is_checked() {
+        use crate::bindings::GuestWorkspace;
+        let workspace = crate::Workspace::native(None, None);
+        let class = |members: &str| format!("Class Test.Bill {{\n{members}}}\n");
+        let net = "ClassMethod Net() [ SqlName = Total, SqlProc ] {}\n";
+        let tax = "ClassMethod Tax() [ SqlName = Total, SqlProc ] {}\n";
+        workspace.open("a.cls".to_string(), class(""));
+        workspace.open("b.cls".to_string(), class(&format!("{net}{tax}")));
+        for (uri, expected) in [("a.cls", vec!["A3717"]), ("b.cls", vec!["A8823", "A3717"])] {
+            let codes: Vec<String> = (workspace.diagnostics(uri.to_string()).into_iter())
+                .map(|diagnostic| diagnostic.code)
+                .collect();
+            assert_eq!(codes, expected, "{uri}");
+        }
+    }
+
     fn names(occurrences: &[(String, bool)]) -> Vec<&str> {
         occurrences.iter().map(|(name, _)| name.as_str()).collect()
     }

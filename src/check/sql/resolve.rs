@@ -654,6 +654,10 @@ impl<'a> WorkspaceEnv<'a> {
     // else at the class's.
     pub(crate) fn duplicated_procedures(&self, cls: &ClassDetails, uri: &str) -> Vec<TypeError> {
         let name = &cls.name.it;
+        // Of two documents declaring the class, the name resolves to one: that one is checked.
+        if self.resolve_uri(DocKind::Cls, name).as_deref() != Some(uri) {
+            return vec![];
+        }
         let definite = |mut claims: Vec<SqlMember>| {
             claims.retain(|claim| claim.procedure == Some(true));
             claims
