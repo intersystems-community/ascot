@@ -89,6 +89,51 @@ test("the diagnostics filter chooses what is reported", async () => {
   await assert.rejects(workspace.setDiagnostics(["off:Z1"]));
 });
 
+test("diagnostics, code actions and symbols come in LSP's shapes", async () => {
+  const workspace = await createWorkspace("none", { command: { form: "long" } });
+  const text = "Class Demo.Shapes\n{\nClassMethod Run() [ Deprecated ]\n{\n w 1\n}\n}\n";
+  await workspace.open("file:///Shapes.cls", text);
+  const [diagnostic, ...rest] = await workspace.diagnostics("file:///Shapes.cls");
+  assert.deepEqual(rest, []);
+  const range = { start: { line: 4, character: 1 }, end: { line: 4, character: 2 } };
+  assert.deepEqual(diagnostic, {
+    message: diagnostic.message,
+    range,
+    relatedInformation: [],
+    severity: 2,
+    code: "S2839",
+    codeDescription: { href: diagnostic.codeDescription.href },
+    source: "ascot",
+  });
+  assert.match(diagnostic.codeDescription.href, /^https:.*\/S2839$/);
+  assert.deepEqual(await workspace.codeActions("file:///Shapes.cls", range), [
+    {
+      title: diagnostic.message,
+      kind: "quickfix",
+      diagnostics: [diagnostic],
+      edit: { changes: { "file:///Shapes.cls": [{ range, newText: "Write" }] } },
+    },
+  ]);
+  const [root, ...others] = await workspace.documentSymbol("file:///Shapes.cls");
+  assert.deepEqual(others, []);
+  assert.deepEqual([root.name, root.kind, root.tags], ["Demo.Shapes", 5, []]);
+  assert.deepEqual(
+    root.children.map(({ name, kind, tags }) => [name, kind, tags]),
+    [["Run", 6, [1]]],
+  );
+  assert.equal(await workspace.documentSymbol("file:///None.cls"), undefined);
+  const found = await workspace.workspaceSymbol("run");
+  assert.deepEqual(found, [
+    {
+      name: "Run",
+      kind: 6,
+      tags: [1],
+      location: { uri: "file:///Shapes.cls", range: root.children[0].selectionRange },
+      containerName: "ClassMethod • Demo.Shapes",
+    },
+  ]);
+});
+
 test("setting the style or the filter in force stales nothing", async () => {
   const style = () => ({ command: { form: "long" } });
   const workspace = await createWorkspace("none", style(), ["off:hint"]);
@@ -138,7 +183,7 @@ describe(
 
     test("1. current answers: system classes and routines are asked about again at a second call", async () => {
       assert.deepEqual(await check(new FetchAtelier(url)), [
-        ["error", "A6851", "Cannot find label 'NoSuchLabel' in routine '%SYS.API'"],
+        [1, "A6851", "Cannot find label 'NoSuchLabel' in routine '%SYS.API'"],
       ]);
     });
 
@@ -199,8 +244,8 @@ test("the bundled declarations are the default; none is the strictest check", as
   assert.deepEqual(await run("latest"), []);
   // Without an environment, the return type `%Status` is a class outside the workspace too.
   assert.deepEqual(await run("none"), [
-    ["error", "A8061"],
-    ["error", "A2797"],
+    [1, "A8061"],
+    [1, "A2797"],
   ]);
 });
 
@@ -237,14 +282,14 @@ test("a declaration file's bytes are the environment; none is the strictest chec
   assert.deepEqual(await run(new Uint8Array(gzipSync(declarations))), []);
   assert.deepEqual(await run(new TextEncoder().encode(declarations)), []);
   assert.deepEqual(await run("none"), [
-    ["error", "A8061"],
-    ["error", "A8061"],
+    [1, "A8061"],
+    [1, "A8061"],
   ]);
 });
 
 test("a request that fails leaves what it was for taken on trust, saying why", async () => {
   const information = (what) => [
-    "information",
+    3,
     "A4471",
     `Cannot look up ${what} on the IRIS instance (IRIS is down), so it is taken on trust`,
   ];

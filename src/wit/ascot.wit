@@ -18,7 +18,9 @@ interface common {
     }
 
     // LSP's `LocationLink`: the whole declaration a definition points at (`target-range`) and the
-    // name in it (`target-selection-range`), with the reference it was looked up from.
+    // name in it (`target-selection-range`), with the reference it was looked up from. A target
+    // range that ends at 0:0 has no place in the workspace: the document `target-uri` names is
+    // the server's, and the host asks the server where in it the declaration is.
     record location-link {
         origin-selection-range: option<range>,
         target-uri: string,
@@ -32,7 +34,7 @@ interface common {
         new-text: string,
     }
 
-    // LSP's WorkspaceEdit, its `changes` map as (uri, edits) pairs.
+    // LSP's WorkspaceEdit, its `changes` map as (uri, edits) pairs; the JS binding hands out the map.
     record workspace-edit {
         changes: list<tuple<string, list<text-edit>>>,
     }
@@ -594,6 +596,7 @@ interface common {
         variable-zb: option<variable-style>,
     }
 
+    // The JS binding hands out LSP's number: 1 for `error` to 4 for `hint`.
     enum diagnostic-severity {
         error,
         warning,
@@ -609,6 +612,7 @@ interface common {
         // A fixed id for the kind of finding, e.g. `A1234`.
         code: string,
         // The kind's documentation: the url of its page in the reference of the running version.
+        // The JS binding hands it out as LSP's `{ href }`, and adds the `source`, `ascot`.
         code-description: string,
     }
 
@@ -619,6 +623,7 @@ interface common {
         padding-right: bool,
     }
 
+    // LSP's SymbolKind by name; the JS binding hands out its number, and LSP's `tags` for `deprecated`.
     enum symbol-kind {
         class,
         // A routine, which has no enclosing class.
@@ -644,7 +649,8 @@ interface common {
     }
 
     // A `textDocument/documentSymbol` outline: the document's class or routine, and its members or
-    // labels. Flat, since a WIT record can't contain itself.
+    // labels. Flat, since a WIT record can't contain itself; the JS binding hands out LSP's
+    // `DocumentSymbol[]`, the root with the members as its `children`.
     record document-symbol {
         root: symbol-info,
         members: list<symbol-info>,
