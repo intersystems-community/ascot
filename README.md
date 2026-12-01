@@ -98,7 +98,7 @@ The CLI can be built from the same list: `cargo install ascot --no-default-featu
 analyze` is an `ascot` with the `analyze` subcommand alone and no network code.
 
 With no flag, the checker reads a workspace, a declaration file, a release whose file is already
-in `~/.ascot`, and a live instance the host connects to itself by implementing the `Atelier` trait
+in `~/.ascot/<ascot version>`, and a live instance the host connects to itself by implementing the `Atelier` trait
 over its own transport, as the VS Code extension's server does. Such a host can also carry a
 release's declaration asset itself, `BUNDLED_DECLARATIONS` with its feature or one it fetched, read
 it once with `Declarations::from_bytes` and ask it before its instance with `Chain`, so the system
@@ -284,9 +284,9 @@ Classes, routines and include files outside the workspace are resolved against
 IRIS; `iris` says which:
 
 - `--iris latest` (default): the newest declaration-only snapshot of IRIS this
-  ascot knows, downloaded once (4 MB) from this ascot's own
+  ascot knows, downloaded once (4 MB, 22 MB on disk) from this ascot's own
   [release](https://github.com/intersystems-community/ascot/releases) into
-  `~/.ascot`.
+  `~/.ascot/<ascot version>`.
 - `--iris <release>`: the snapshot of that IRIS release, the tag of its
   `iris-community` image; `--iris irishealth-community:<release>:HSLIB` that of
   IRIS for Health's `HS` and `Ens` classes (6 MB), the namespace after the tag
