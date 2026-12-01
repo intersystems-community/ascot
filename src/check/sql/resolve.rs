@@ -576,8 +576,7 @@ impl<'a> WorkspaceEnv<'a> {
         let declared = self.sql_names_declared();
         let sql_name = |origin: &str, name: &str, sql: &Option<bindings::SqlProjection>| {
             (sql.as_ref().and_then(|sql| sql.name.as_deref()))
-                // `SqlName = ""` leaves the default name (IRIS 2026.2).
-                .filter(|own| origin == cls && !own.is_empty())
+                .filter(|_| origin == cls)
                 .map_or_else(|| default_procedure_name(cls, name), str::to_string)
         };
         let classes: Vec<_> = self.ancestry(cls).collect();
