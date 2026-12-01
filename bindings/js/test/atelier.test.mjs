@@ -90,7 +90,7 @@ describe("1. current answers", () => {
 });
 
 describe("2. whole classes", () => {
-  // On IRIS a compile sets `TimeChanged` before it writes the members: `written` of them so far.
+  // On IRIS member rows change under one `TimeChanged` during a compile: `written` of them so far.
   test("a class whose members are being written is read again", async () => {
     const server = new FakeAtelier();
     server.classes.set("Lib.A", { version: "v1", methods: ["Bar", "Foo"], written: 1 });

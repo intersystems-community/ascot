@@ -364,7 +364,7 @@ impl AtelierContext {
             return Ok(Some((None, String::new())));
         };
         let field = |key| state.get(key).and_then(Value::as_str).unwrap_or_default();
-        // IRIS 2026.2: a class has its definition's `TimeChanged` while a compile writes its own
+        // IRIS 2026.2: a class has its definition's `TimeChanged` only while a compile writes its
         // members, and after a compile that failed, with its error.
         if field("TimeChanged") == field("Defined") && field("ClassCompileError").is_empty() {
             return Ok(None);
@@ -375,8 +375,8 @@ impl AtelierContext {
     }
 
     // What moves when a compile or a save falls between the queries of `class_infos` (IRIS
-    // 2026.2): a compile gives the class two `TimeChanged` of its own, inherited members still
-    // written under the first; a save changes the definition's, and what some columns answer.
+    // 2026.2): a compile removes the member rows under the `TimeChanged` the class had and gives
+    // it two of its own; a save changes the definition's, and what some columns answer.
     fn class_state(&self, cls: &str) -> Result<Option<Value>, String> {
         let rows = |table| {
             format!("(SELECT COUNT(*) FROM %Dictionary.Compiled{table} WHERE parent = c.Name)")
@@ -408,7 +408,8 @@ impl AtelierContext {
         let ask = |held: Option<&Held<SqlClass>>| {
             let mut class = self.first_name(&queries, &[schema, name])?;
             let old = held.and_then(|held| held.answer.class.clone().ok()?);
-            // While a class's row is away (see `class_held`), its SQL names answer no class.
+            // While a class's row is away (see `class_held`), its SQL names answer no class. A row
+            // that is there may have come back since the name was asked, so it is asked once more.
             if let (None, Some(old)) = (&class, old) {
                 class = match self.class_versions(&[&old])?.is_empty() {
                     true => self.defined(&old)?.then_some(old),

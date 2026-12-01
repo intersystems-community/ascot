@@ -461,7 +461,7 @@ mod relies_on {
         assert_ne!(time_changed(), second);
     }
 
-    // That the compiled row is away for a time during a compile is too brief to show here.
+    // The compiled row is away too briefly during a compile to be shown here.
     #[test]
     fn a_class_keeps_its_definition_while_it_compiles_and_without_a_compiled_row() {
         let Some(probe) = Probe::new() else { return };

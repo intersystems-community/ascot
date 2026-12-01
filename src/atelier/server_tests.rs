@@ -97,7 +97,7 @@ impl FakeServer {
         self.saves.store(readings, Ordering::Relaxed);
     }
 
-    // On IRIS a compile sets `TimeChanged` before it writes the members: `methods` of them are
+    // On IRIS member rows change under one `TimeChanged` during a compile: `methods` of them are
     // written so far, and one more after each reading.
     fn writing(&self, name: &str, methods: usize) {
         let mut written = self.written.lock().unwrap();
