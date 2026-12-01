@@ -379,7 +379,6 @@ impl MethodDetails {
             None => vec![],
         };
         let local_out = WithRange::new(Some(out), shifter.unrange(self.out.range));
-        let mut in_doc_coordinates = (Vec::new(), Vec::new());
         // `?` is deferred until after relocation below, so an early return doesn't skip
         // relocating diagnostics/references/hints already recorded before the error.
         let code_env = method_env.for_member(
@@ -405,10 +404,8 @@ impl MethodDetails {
                     mode,
                     body: WithRange::new(&expanded[header_len..], self.body.range),
                 };
-                // Checked against the class document itself, in argument order, before the body;
-                // their diagnostics need no relocation, so they're set aside until that's done.
-                let marks = (env.base.soft_diagnostics_mark(), env.base.references_mark());
-                let default_env = env.for_member(
+                // In argument order, before the body.
+                let header_env = method_env.for_member(
                     0,
                     cls,
                     !self.is_class_method,
@@ -417,31 +414,32 @@ impl MethodDetails {
                     self.procedure_block.is_some(),
                 );
                 for default in &self.brace_defaults {
-                    let range = match &default.value {
-                        DefaultValue::Expr(expr) => default_env.range(expr),
-                        DefaultValue::Braces(text) | DefaultValue::Unbraced(text) => text.range,
-                    };
+                    let (DefaultValue::Braces(text) | DefaultValue::Unbraced(text)) =
+                        &default.value;
+                    let range = shifter.unrange(text.range);
                     flow.with_range(range, |flow| {
                         let ty = match &default.value {
-                            DefaultValue::Expr(expr) => {
-                                expr.to_power_ty(&default_env, flow).unwrap_or_else(|err| {
-                                    default_env.soft_diagnostic(err);
-                                    Ty::Any.into()
-                                })
-                            }
-                            DefaultValue::Braces(text) => {
-                                if let Err(err) = Expr::parse(&text.it) {
-                                    default_env.soft_diagnostic(TypeError::syntax_error(
+                            DefaultValue::Braces(text) => match <Ranged<Expr>>::parse(&text.it) {
+                                Ok(expr) => {
+                                    let at = shifter.body_olc.offset(range.start);
+                                    let env = header_env.shifted(at);
+                                    expr.to_power_ty(&env, flow).unwrap_or_else(|err| {
+                                        env.soft_diagnostic(err);
+                                        Ty::Any.into()
+                                    })
+                                }
+                                Err(err) => {
+                                    header_env.soft_diagnostic(TypeError::syntax_error(
                                         range,
                                         &err,
                                         &text.it,
                                         SyntaxScope::ArgumentDefault,
                                     ));
+                                    Ty::Any.into()
                                 }
-                                Ty::Any.into()
-                            }
+                            },
                             DefaultValue::Unbraced(text) => {
-                                default_env.soft_diagnostic(
+                                header_env.soft_diagnostic(
                                     TypeErrorKind::UnbracedDefaultExpression {
                                         default: text.it.clone(),
                                     }
@@ -463,9 +461,6 @@ impl MethodDetails {
                         }
                     });
                 }
-                let aside = &mut in_doc_coordinates;
-                aside.0.extend(env.base.soft_diagnostics_since(marks.0));
-                aside.1.extend(env.base.references_since(marks.1));
                 body.check(&code_env, flow)
             },
             true,
@@ -511,13 +506,6 @@ impl MethodDetails {
         let found = method_env.findings.into_inner().into_iter();
         let shifted = found.map(|finding| finding.shifted(self.header_start));
         env.findings.borrow_mut().extend(shifted);
-        let (diagnostics, references) = in_doc_coordinates;
-        for diagnostic in diagnostics {
-            env.base.add_soft_diagnostic(diagnostic);
-        }
-        for (source, target) in references {
-            env.base.reference(source, target);
-        }
         let creates = result.map_err(|mut err| {
             relocate(&mut err.range, &mut err.related_information);
             err
