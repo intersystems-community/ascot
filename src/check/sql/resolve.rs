@@ -526,6 +526,7 @@ impl<'a> WorkspaceEnv<'a> {
     // The tables, or the stored procedures, the workspace's classes project, each with its schema:
     // what a name that is not found may have been meant to be.
     pub(crate) fn sql_names(&self, procedures: bool) -> Vec<(String, String)> {
+        self.resolve_uri(DocKind::Cls, crate::SQL_NAMES);
         let names = self.with_index(|index| match procedures {
             true => index.procedure_names.clone(),
             false => index.table_names.clone(),
