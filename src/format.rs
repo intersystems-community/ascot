@@ -5,13 +5,13 @@
 //! formatter applies the edits. One that adds or removes a line is made only where no
 //! `Label+offset` reaches or crosses the line: in a method that is a procedure block, unless a
 //! method that is none follows it in the class, and in a routine's procedure block that no label
-//! of the old kind and no command line outside a procedure follows. Function keywords and the
-//! commas inside parentheses stay the type check's to report: they sit in expressions, which only
-//! it walks.
+//! of the old kind, no command line and no comment line outside a procedure follows. Function
+//! keywords and the commas inside parentheses stay the type check's to report: they sit in
+//! expressions, which only it walks.
 
 use std::ops::Deref;
 
-use tygr::{Grammar, OLC, Ranged};
+use tygr::{Grammar, OLC, Parse, Ranged};
 use tygr_objectscript::cos::{
     self, Block, Command, CommandLike, Conjunct, CurryBlock, GapUnit, GenericExpr, InfixOperation,
     KeywordUse, Operator, PostCondition, ProcedureBody, RoutineMain, Spelled,
@@ -79,9 +79,11 @@ pub(crate) fn findings_rtn(rtn: &cos::Routine, map: &SourceMap, style: &Styles) 
     // between (measured: behind `Plain` and `Proc() public { }`, `Do Plain+7` and `Do Proc+4` run
     // a line after the block, and an offset into the block is `<NOLINE>`).
     let pinned = |element: &&cos::RoutineElement| match element {
-        cos::RoutineElement::Procedure(procedure) if map.uncertain.is_none() => (procedure.trailer)
-            .iter()
-            .any(|trailer| lines_of(&trailer.lines).any(|line| line.commands.is_some())),
+        cos::RoutineElement::Procedure(procedure) if map.uncertain.is_none() => {
+            let mut trailers = procedure.trailer.iter();
+            trailers.any(|trailer| lines_of(&trailer.lines).any(|line| line.commands.is_some()))
+                || pass.comment_follows(procedure.body.end)
+        }
         _ => true,
     };
     let free = elements.iter().rposition(pinned).map_or(0, |last| last + 1);
@@ -299,6 +301,24 @@ impl<'a> Pass<'a> {
         for i in (0..units.len()).filter(|&i| comment_line(&units, i)) {
             self.indentation(from + units[i].start..from + units[i].end, depth);
         }
+    }
+
+    // Whether a comment line follows the procedure's `}` before `from`: a line to IRIS, which an
+    // offset lands on (measured: behind a procedure of three lines, `Do P+3` returns from a
+    // ` ; c`, ` // c`, ` ;; c` or ` /* c */` line, and is `<NOLINE>` where a `#;` or `##;` line, a
+    // blank one, a `///` at column 0 or a `#sqlcompile`, `#execute` or `#import` line stands).
+    fn comment_follows(&self, from: usize) -> bool {
+        let rest = self.slice(from..self.text.len() - self.base);
+        let units = cos::gap_units(rest);
+        let end = units.last().map_or(0, |unit| unit.end);
+        let dropped =
+            |i: usize| is_break(&units[i - 1]) && rest[units[i].start..].starts_with("///");
+        let lines = units.iter().position(is_break).unwrap_or(units.len());
+        (lines..units.len()).any(|i| match *units[i] {
+            GapUnit::Range(_) => true,
+            _ => comment_line(&units, i) && !dropped(i),
+        }) || cos::HMacro::parse_prefix(&rest[end..])
+            .is_ok_and(|(_, line)| self.comment_follows(from + end + line))
     }
 
     fn routine_main(&mut self, main: &RoutineMain, ctx: Ctx) {

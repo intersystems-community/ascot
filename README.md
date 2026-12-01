@@ -161,9 +161,10 @@ on a line of their own or not as `openBrace` and `closeBrace` say, and each
 line sits at the depth `indent` gives it. Keywords and indentation are fixed
 anywhere. A line is added or removed only where no `Label+offset` can reach: in
 a class, in a method that is a procedure block, unless a method that is none
-comes after it by name; in a routine, in a procedure that no label and no
-command line outside a procedure follows. A line is added only under a style
-with an `indent` unit, which indents it. What `-d` or an `@ascot:` line
+comes after it by name; in a routine, in a procedure that no label, command
+line or comment line outside a procedure follows (a `#;` or `##;` comment and a
+`///` at column 0 leave no line and do not count). A line is added only under a
+style with an `indent` unit, which indents it. What `-d` or an `@ascot:` line
 [switches off](#diagnostics-filter) is not reported and so not fixed.
 `--check` writes nothing and exits non-zero listing the files that would change.
 
