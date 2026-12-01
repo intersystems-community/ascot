@@ -90,7 +90,7 @@ test("the diagnostics filter chooses what is reported", async () => {
 });
 
 test("a style of another format version is refused and the style in force stays", async () => {
-  const refused = /this style is format "0\.3\.0"; this ascot reads "0\.2\.0"/;
+  const refused = /this style is format "0\.3\.0"; this ascot reads "0\.1\.0"/;
   await assert.rejects(
     createWorkspace("none", { version: "0.3.0", command: { form: "long" } }),
     refused,
