@@ -170,7 +170,7 @@ pub(crate) fn fixes(
             run.push(next);
         }
         let made: usize = run.iter().map(|(_, edit)| grown(edit)).sum();
-        let fits = units(&text[from..to]) + made <= limit;
+        let fits = units(text[from..to].trim_end_matches('\r')) + made <= limit;
         within
             .extend((run.into_iter()).filter(|(_, edit)| fits || grown(edit) == 0 && !joins(edit)));
     }
