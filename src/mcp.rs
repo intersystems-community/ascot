@@ -40,6 +40,9 @@ pub struct WorkspaceIdRequest {
 pub struct CreateWorkspaceRequest {
     /// An id of your choice; every other tool names the workspace by it.
     pub workspace: String,
+    /// What indents a line that `format` adds when the `style` states no `indent.unit`, such as
+    /// the editor's setting: spaces or a tab. Without either, no line is added.
+    pub indent_unit: Option<String>,
     #[serde(flatten)]
     pub settings: Settings,
 }
@@ -209,6 +212,7 @@ impl Server {
         &self,
         Parameters(CreateWorkspaceRequest {
             workspace,
+            indent_unit,
             settings,
         }): Parameters<CreateWorkspaceRequest>,
     ) -> Result<String, String> {
@@ -219,7 +223,8 @@ impl Server {
         let style = settings.style(self.shared_fs)?;
         let filter = settings.filter()?;
         let iris = settings.open_iris()?;
-        let native = Workspace::native(iris, style);
+        let native = Workspace::native(iris, None);
+        native.set_style(style, indent_unit)?;
         native.set_diagnostic_filter(filter);
         native.set_inlay_hints(settings.inlay_hints.unwrap_or_default());
         workspaces.insert(workspace.clone(), Arc::new(Mutex::new(native)));
@@ -252,7 +257,7 @@ impl Server {
         Parameters(InsertRequest { workspace, files }): Parameters<InsertRequest>,
     ) -> Result<Json<InsertResult>, String> {
         let workspace = self.get_workspace(&workspace).await?;
-        let mut affected = std::collections::HashSet::new();
+        let mut affected = std::collections::BTreeSet::new();
         for FileToInsert { uri, src } in files {
             affected.extend(match src {
                 Some(src) => workspace.open(uri, src),
@@ -381,9 +386,10 @@ impl Server {
     /// Format a previously-inserted document to the workspace's style (the `style` given to
     /// `create_workspace`), as `ascot format` does: command keywords take the style's spelling, and
     /// a block's braces, its first command and an `Else`, `ElseIf` or `Catch` after it go on a line
-    /// of their own or not, inside procedure blocks and method bodies only; function names, system
-    /// variables and a list's commas take the style's spelling and spacing, and every line is
-    /// indented to its depth. The code is read with its macros expanded, as check() reads it, so
+    /// of their own or not, where no `Label+offset` can reach; function names, system variables
+    /// and a list's commas take the style's spelling and spacing, and every line is indented to
+    /// its depth. Findings the workspace's `diagnostics` switch off are left as written. The code
+    /// is read with its macros expanded, as check() reads it, so
     /// insert the include files first: what a macro generates and a macro call's arguments are
     /// left alone, and so is a body from the first macro that has no definition. Returns the
     /// formatted text, to write to the file and `insert` again, and the edits that produce it.

@@ -214,8 +214,9 @@ impl Shifter<'_> {
 }
 
 // A method's own text goes by this uri while it is checked. A location under it is relocated as
-// `relocate_diagnostics` does; one under the document's, a member's declaration, is not.
-const METHOD_LOCAL: &str = "";
+// `relocate_diagnostics` does; one under the document's, a member's declaration, is not. No host
+// answers this uri, as one may an empty one, for an include file say.
+const METHOD_LOCAL: &str = "\0";
 
 fn relocate_local(
     range: &mut bindings::Range,
@@ -242,7 +243,11 @@ fn relocate_local(
     for mut info in std::mem::take(related_information) {
         let hop = if info.location.uri == METHOD_LOCAL {
             info.location.uri = uri.to_string();
-            expand(&mut info.location.range).and_then(|(_, hop)| hop)
+            // Not in the document: text an `#include` in the body supplied.
+            let Some((_, hop)) = expand(&mut info.location.range) else {
+                continue;
+            };
+            hop
         } else {
             None
         };
@@ -328,6 +333,7 @@ impl MethodDetails {
         let expanded_olc = OLC::new(&expanded);
         let method_env =
             DocumentEnv::new(env.base, &expanded_olc, METHOD_LOCAL).with_source_map(&source_map);
+        method_env.pinned.set(env.pinned.get());
         let header_len = self.header_text.len();
         let shifter = Shifter {
             body_olc: OLC::new(&format!("{}{}", self.header_text, self.body.it)),
@@ -501,6 +507,7 @@ impl MethodDetails {
             Some((shifter.range(source_map.map_lsp_range(range)?.0), filter))
         });
         env.line_filters.borrow_mut().extend(relocated);
+        env.commands.set(method_env.commands.get());
         let found = method_env.findings.into_inner().into_iter();
         let shifted = found.map(|finding| finding.shifted(self.header_start));
         env.findings.borrow_mut().extend(shifted);
@@ -747,7 +754,9 @@ fn labels_in_blocks<'b>(body: &'b ProcedureBody, out: &mut Vec<&'b cos::RoutineE
 fn sql_publics(body: &ProcedureBody) -> HashSet<String> {
     let mut names = HashSet::new();
     walk_blocks(body, &mut |it| {
-        if let Left(Command::ESQL(_, statement, _)) = it {
+        if let Left(command) = it
+            && let Command::ESQL(_, statement, _) = &**command
+        {
             let hosts = sql::analyze(&(**statement).clone().desugar(), None);
             names.insert("SQLCODE".to_string());
             names.extend(
@@ -760,10 +769,26 @@ fn sql_publics(body: &ProcedureBody) -> HashSet<String> {
     names
 }
 
+// The commands the document writes in `body`, or under a label of the old kind: what one macro
+// call expands to counts once, and an include file's code not at all.
+fn written_commands(env: &CodeEnv, body: Either<&ProcedureBody, &RoutineMain>) -> usize {
+    let mut starts = HashSet::new();
+    let mut visit = |it: Either<&Ranged<Command>, &ProcedureBody>| {
+        let command = it.left();
+        starts.extend(command.and_then(|command| env.source_start(command.start)));
+    };
+    match body {
+        Left(body) => walk_blocks(body, &mut visit),
+        Right(lines) => (lines.as_command_lines().flat_map(commands_of))
+            .for_each(|command| walk_command(command, &mut visit)),
+    }
+    starts.len()
+}
+
 // Every command of `body`, its labels' and its blocks' included, and every body a block nests.
 fn walk_blocks<'b>(
     body: &'b ProcedureBody,
-    visit: &mut dyn FnMut(Either<&'b Command, &'b ProcedureBody>),
+    visit: &mut dyn FnMut(Either<&'b Ranged<Command>, &'b ProcedureBody>),
 ) {
     let labels = body.subroutines.iter().flat_map(|subs| subs.items.iter());
     let in_labels = labels.filter_map(|elem| match elem {
@@ -778,13 +803,13 @@ fn walk_blocks<'b>(
 }
 
 fn walk_command<'b>(
-    command: &'b Command,
-    visit: &mut dyn FnMut(Either<&'b Command, &'b ProcedureBody>),
+    command: &'b Ranged<Command>,
+    visit: &mut dyn FnMut(Either<&'b Ranged<Command>, &'b ProcedureBody>),
 ) {
     visit(Left(command));
     let mut blocks: Vec<&'b cos::Block> = vec![];
     let mut bodies: Vec<&'b ProcedureBody> = vec![];
-    match command {
+    match &**command {
         Command::If(cos::IfCommand {
             branches: Some(branches),
             ..
@@ -1059,6 +1084,8 @@ fn check_override(
     };
     // A value of `from` serves as one of `to`.
     let serves = |from: &Ty, to: &Ty| env.base.assert_compatible(from.clone(), to).is_ok();
+    // IRIS holds an override to its own declaration, which the mask's may narrow or widen.
+    let masked = crate::mask::declared(origin, name, MemberNs::Method).is_some();
     // `args` ends with the `args...` entry, which has a default: a caller holding the superclass
     // fills what it declares, so the override may drop nothing and require nothing past it.
     let (normal, variadic) = (method.normal_args.len(), method.variadic_arg.is_some());
@@ -1101,6 +1128,7 @@ fn check_override(
                     }
                     Some(true)
                         if arg.it.mode == Some(RefMode::Output) && serves(&has, &declares) => {}
+                    Some(true) if masked => {}
                     Some(true) if !(serves(&declares, &has) && serves(&has, &declares)) => {
                         let difference = OverrideDifference::Narrower {
                             arg: arg_name,
@@ -1122,10 +1150,12 @@ fn check_override(
             None => false,
         };
         if !kept {
-            refuse(
-                OverrideDifference::Return { has, declares },
-                method.out.range,
-            );
+            let difference = OverrideDifference::Return {
+                has,
+                declares,
+                masked,
+            };
+            refuse(difference, method.out.range);
         }
     }
 }
@@ -1595,7 +1625,7 @@ impl CheckCommandInner for cos::Command {
                 catch_target,
                 b2,
                 ..
-            }) => check_try(env, flow, b1, dims.as_ref(), catch_target.as_ref(), b2),
+            }) => check_try(env, flow, b1, dims.as_ref(), catch_target.as_deref(), b2),
             cos::Command::Throw(cos::ThrowCommand { pc, e: exp, .. })
             | cos::Command::ZTrap(cos::ZTrapCommand { pc, exp, .. }) => {
                 check_pc(pc, env, flow, |flow| {
@@ -2026,7 +2056,11 @@ fn check_if<'a>(
             check_branch(env, flow, thn);
             let mut flow = if_false;
             for eif in eifs {
-                if_false = check_and(&eif.cnds.first, &eif.cnds.remaining, env, &mut flow, true)?;
+                if_false = if flow.is_live() || flow.looped() {
+                    check_and(&eif.cnds.first, &eif.cnds.remaining, env, &mut flow, true)?
+                } else {
+                    flow.split()
+                };
                 check_branch(env, &mut flow, &eif.thn);
                 others.push(flow);
                 flow = if_false;
@@ -2076,8 +2110,7 @@ fn check_try<'a>(
     if let Some(target) = catch_target
         && let Left(local) = target.deref().as_local(env, flow)?
     {
-        // `CatchTarget` carries no range of its own; anchor on the catch block instead.
-        let range = env.range(catch_block);
+        let range = env.range(target.deref());
         // What is caught is an exception whatever was thrown: IRIS raises <ILLEGAL VALUE> for a
         // value and <METHOD DOES NOT EXIST> for an object of another class, both
         // %Exception.SystemException (measured on 2026.3). A `#dim` naming a subclass stands.
@@ -2170,11 +2203,10 @@ fn check_for<'a>(
                 optional,
                 ranged,
             } = check_for_specs(env, flow, specs)?;
-            // `var` carries no range of its own; anchor on the loop body instead.
             let range = block.map(|b| env.range(b)).unwrap_or_default();
             if let Left(local) = var.as_local(env, flow)? {
                 let name = local.name.clone();
-                flow.handle_set(local, declared.into(), range)?;
+                flow.handle_set(local, declared.into(), env.range(var))?;
                 if ranged {
                     flow.read(&name)?;
                 }
@@ -2220,10 +2252,16 @@ fn check_for_specs<'a, T>(
                 end,
             } => {
                 ranged = true;
+                let literal = |expr: &Ranged<Expr>| expr.print().trim().parse::<i64>().ok();
+                let (from, by) = (literal(start), literal(increment));
                 let start = start.to_ty(env, flow)?;
                 increment.to_ty(env, flow)?;
                 if let Some(end) = end.as_deref() {
                     end.to_ty(env, flow)?;
+                    // Measured: an increment of 0 is tested like a positive one.
+                    if let (Some(from), Some(by), Some(to)) = (from, by, literal(end)) {
+                        optional &= if by < 0 { from < to } else { from > to };
+                    }
                 } else {
                     infinite = true;
                     optional = false;
@@ -2484,7 +2522,8 @@ fn check_embedded_expressions(flow: &mut Flow<'_>, text: &str) -> Result<(), Qua
 // branch's is an error), so what a statement assigns is its own `INTO` list, a `CALL`'s `:x =`
 // output and, at a `FETCH`, the list its cursor was declared with. Every other `:name` is read,
 // inputs before outputs; every statement sets `SQLCODE`. A `DECLARE` runs nothing: its cursor's
-// `OPEN` reads its inputs and each `FETCH` what its `INTO` list reads (measured on 2026.2).
+// `OPEN` reads its inputs and each `FETCH` what its `INTO` list reads. A `FETCH` assigns its own
+// `INTO` list only when it sets `SQLCODE` to 0 (measured on 2026.2).
 fn check_embedded_sql<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
@@ -2503,6 +2542,7 @@ fn check_embedded_sql<'a>(
     // A `%` name is public and untracked.
     let tracked = |(name, _): &(String, bool)| !flow::is_percent_variable(name);
     let opened = flow.cursor(hosts.opens).reads;
+    let var = (hosts.fetches.is_some() && !hosts.writes.is_empty()).then(|| flow.fresh());
     let fetched = flow.cursor(hosts.fetches);
     let reads = [hosts.reads, opened, hosts.into_reads, fetched.into_reads].concat();
     for (name, subscripted) in reads.into_iter().filter(tracked) {
@@ -2514,14 +2554,19 @@ fn check_embedded_sql<'a>(
             flow.value(&ty, || name)?;
         }
     }
-    let writes = [hosts.writes, fetched.writes].concat();
-    for write in writes.into_iter().filter(tracked) {
+    for write in fetched.writes.into_iter().filter(tracked) {
         flow.handle_set(local(write), Ty::Any.into(), flow.range())?;
     }
-    flow.invalidate(
-        Local::bare("SQLCODE".to_string()),
-        Ty::from("%Integer").into(),
-    )
+    for write in hosts.writes.into_iter().filter(tracked) {
+        let (target, mut ty) = (local(write), PowerTy::plain(Ty::Any));
+        if let Some(var) = var {
+            let old_ty = flow.handle_get(target.clone())?.to_maybe_ty(env);
+            ty = PowerTy::case(var, vec![("0", MaybeTy::Plain(Ty::Any))], Some(old_ty));
+        }
+        flow.handle_set(target, ty, flow.range())?;
+    }
+    let sqlcode = var.map_or(Ty::from("%Integer").into(), PowerTy::bind);
+    flow.invalidate(Local::bare("SQLCODE".to_string()), sqlcode)
 }
 
 impl CheckCommandInner for cos::MergeArgument {
@@ -2712,10 +2757,11 @@ fn check_set_target<'a>(
     flow: &mut Flow<'a>,
 ) -> Result<(), QuasiTypeError> {
     match check_target(target, env, flow)? {
-        Some(Left(local)) => flow.handle_set(local, source, range),
+        Some(Left(local)) => flow.handle_set(local, source, range)?,
         Some(Right((name, declared))) => env.check_value(&source, &declared, range, Some(name)),
-        None => Ok(()),
+        None => {}
     }
+    Ok(())
 }
 
 // What a `Set` target names: a tracked local, or a property with its declared type.
@@ -3145,6 +3191,13 @@ fn check_infix<'a, X>(
         }
         cos::InfixOperation::Other { op, rhs: rhs_node } => {
             let op = op.deref();
+            // `&&` and `||` leave their right operand unevaluated when the left one decides.
+            if let (PowerTy::Const(c), cos::Operator::LA(_) | cos::Operator::LO(_)) = (&*lhs, op)
+                && c.truthy() == matches!(op, cos::Operator::LO(_))
+                && !flow.looped()
+            {
+                return Ok(PowerTy::Const(c.truthy().into()));
+            }
             let rhs = rhs_node.to_ranged_power_ty(env, flow)?;
             if let Ok(o) = TermOp::try_from(op)
                 && let Some(related) = related(&lhs, o, &rhs)
@@ -3232,12 +3285,6 @@ fn check_prefix(op: &PrefixOperator, ty: PowerTy, env: &CodeEnv) -> Result<Power
                 term: term.negate(),
             })
         }
-        PowerTy::Case { target, .. } if matches!(op, cos::PrefixOperator::Not(_)) => {
-            Ok(PowerTy::Term {
-                target,
-                term: Term::Target.negate(),
-            })
-        }
         ty => match op {
             // The operand is read, so an undefined one stays undefined for whoever values it.
             cos::PrefixOperator::Not(_) => Ok(match ty.to_maybe_ty(env) {
@@ -3304,14 +3351,19 @@ fn narrow_is_a<'a, T: Print>(
         && let Left(local) = variable.as_local(env, flow)?
         && local.subs.is_empty()
     {
-        let old_ty = flow.handle_get(local.clone())?.to_ty(env).ok();
+        let old_ty = flow.handle_get(local.clone())?.to_maybe_ty(env);
         let target = Ty::from(class);
-        let narrowed = match &old_ty {
-            Some(old) if env.is_class_or_subclass(&target, old) == Some(false) => old.clone(),
+        let old = old_ty.maybe_defined();
+        let classes = matches!((old, &target), (Some(Ty::OREF(_)), Ty::OREF(_)));
+        let narrowed = match old {
+            // `None` too: as `C`, `x` would lose its own class where the outcome is not known.
+            Some(old) if classes && env.is_class_or_subclass(&target, old) != Some(true) => {
+                old.clone()
+            }
             _ => target,
         };
         let var = flow.fresh();
-        let cases = vec![("0", old_ty), ("1", Some(narrowed))];
+        let cases = vec![("0", old_ty), ("1", MaybeTy::Plain(narrowed))];
         flow.handle_refine(local, PowerTy::case(var, cases, None))?;
         return Ok(Some(PowerTy::bind(var)));
     }
@@ -3730,22 +3782,28 @@ fn check_param_arg<'a>(
                 return Ok(());
             }
             flow.with_range(env.range(arg), |flow| flow.value(&source, || expr.print()))?;
-            env.check_value(&source, &target, env.range(arg), Some(par.name))?;
+            env.check_value(&source, &target, env.range(arg), Some(par.name));
         }
         Some(cos::MthArg::ByRef { target, .. }) => {
             check_dottable(env, target, env.range(arg));
             if par.mode.is_none() {
                 mode_mismatch(flow, Some(RefMode::ByRef));
             }
-            let source = PowerTy::from(par.ty.clone().unwrap_or_default());
+            let formal = par.ty.clone().unwrap_or_default();
+            let source = PowerTy::from(formal.clone());
             // The callee may read the prior value before writing, so `invalidate` — not a
             // fresh, obligated write — models it: satisfies whatever was pending instead of
             // demanding another read.
             if let Some(Left(local)) = check_target(target, env, flow)? {
                 if par.mode == Some(RefMode::Output) {
-                    flow.invalidate_output(local, source)?;
+                    flow.with_range(env.range(arg), |flow| flow.invalidate_output(local, source))?;
                 } else {
-                    flow.invalidate(local, source)?;
+                    let given = flow.handle_get(local.clone())?;
+                    // `""` on some paths and no value on the others joins to this; IRIS runs it.
+                    if given != MaybeTy::Maybe(Ty::from("%String")).into() {
+                        env.check_value(&given, &formal, env.range(arg), Some(par.name));
+                    }
+                    flow.with_range(env.range(arg), |flow| flow.invalidate(local, source))?;
                 }
             }
         }
@@ -4030,9 +4088,6 @@ impl CheckExprInner for AtomicExpr {
             // is then accessed on it; only an IRIS connection can say so for sure.
             AtomicExpr::Class { cls, oref, .. } => {
                 let name = env.qualify_class_name(&cls.deref().print());
-                if !env.class_exists(&name) {
-                    return Err(TypeErrorKind::CannotFindClass { cls: name }.into());
-                }
                 let cls = ClassTy::from(name);
                 // `##class(C)oref.M()` runs `C`'s `M` on `oref`: an instance of `C` for the call.
                 let obj = match oref {
@@ -4042,6 +4097,11 @@ impl CheckExprInner for AtomicExpr {
                         ClsOrIns::Ins(cls)
                     }
                 };
+                if !env.class_exists(obj.name()) {
+                    let cls = obj.name().to_string();
+                    flow.add_soft_diagnostic(TypeErrorKind::CannotFindClass { cls }.into());
+                    return Ok(Ty::Any.into());
+                }
                 Ok(PowerTy::plain(Ty::OREF(obj)))
             }
             AtomicExpr::Member { member, args } => {
@@ -4554,11 +4614,17 @@ pub(crate) fn check_rtn(
     for (i, (elem, details)) in elements.iter().enumerate() {
         let Some(details) = details else { continue };
         if details.formal_list && details.doc.is_empty() {
-            let lines = match elem {
-                cos::RoutineElement::Procedure(p) => body_lines(env.range(&p.body), true),
-                cos::RoutineElement::Subroutine(s) => body_lines(env.range(&s.body), false),
+            let body = match elem {
+                cos::RoutineElement::Procedure(p) => Left(&p.body.wrapped),
+                cos::RoutineElement::Subroutine(s) => Right(&*s.body),
             };
-            diagnostics.extend(undescribed(env.style(), "label", lines, details.name.range));
+            let commands = written_commands(&env, body);
+            diagnostics.extend(undescribed(
+                env.style(),
+                "label",
+                commands,
+                details.name.range,
+            ));
         }
         check_argument_order(env.style(), &details.normal_args, &mut diagnostics);
         let result = match elem {
@@ -4583,22 +4649,20 @@ pub(crate) fn check_rtn(
     diagnostics
 }
 
-// A `kind` wanting a description: its body is `lines` lines, the style's minimum or more.
+// A `kind` wanting a description: its body is `commands` commands, the style's minimum or more.
 fn undescribed(
     style: Option<&crate::style::Styles>,
     kind: &str,
-    lines: usize,
+    commands: usize,
     range: bindings::Range,
 ) -> Option<bindings::Diagnostic> {
-    let min = style?.rules.require_description.as_ref()?.min_body_lines as usize;
+    let min = style?.rules.require_description.as_ref()?.min_body_commands as usize;
     let kind = kind.to_string();
-    (lines >= min).then(|| TypeErrorKind::Undescribed { kind, lines }.at(range).into())
-}
-
-// The lines a body spans, blank ones included; between the braces, for a body in them.
-fn body_lines(range: bindings::Range, braced: bool) -> usize {
-    let spanned = (range.end.line - range.start.line) as usize;
-    spanned.saturating_sub(usize::from(braced))
+    (commands >= min).then(|| {
+        TypeErrorKind::Undescribed { kind, commands }
+            .at(range)
+            .into()
+    })
 }
 
 // What IRIS does with a class keyword it can't place: refuse the class for a bad `ClassType`,
@@ -4732,14 +4796,14 @@ pub(crate) fn check_cls(
         )));
     }
     let style = env.base.style();
-    for member in members {
-        if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
-            && !method.is_private
-            && member.doc.is_empty()
-        {
-            let lines = body_lines(method.body.range, true);
-            diagnostics.extend(undescribed(style, "method", lines, member.name.range));
-        }
+    // IRIS lays the methods out in name order, and an offset in one that is no procedure block
+    // counts through the blocks behind it (measured: `Do Inner+8` ran a line two methods on).
+    let last_plain = members.iter().rposition(|member| {
+        matches!(&member.kind, MemberKindSpecificDetails::MethodOrClassMethod(method)
+            if method.procedure_block.is_none())
+    });
+    for (i, member) in members.into_iter().enumerate() {
+        env.pinned.set(last_plain.is_some_and(|last| i < last));
         if let MemberKindSpecificDetails::Index(index) = &member.kind {
             let this = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.name.it.clone())));
             let plain_keys = index
@@ -4818,6 +4882,13 @@ pub(crate) fn check_cls(
             && !(has_unresolved_include && matches!(err.kind, TypeErrorKind::InvalidSyntax { .. }))
         {
             diagnostics.push(err.into());
+        }
+        let commands = env.commands.take();
+        if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
+            && !method.is_private
+            && member.doc.is_empty()
+        {
+            diagnostics.extend(undescribed(style, "method", commands, member.name.range));
         }
     }
     // Without one of its include files, no body is known to be what IRIS compiles.
@@ -5054,7 +5125,11 @@ fn declares_param<'c>(
     let was_suppressed = env.base.suppress_soft_diagnostics();
     let (mut found, mut absent) = (false, vec![]);
     for cls in candidates {
-        let ty = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.clone())));
+        let cty = ClassTy::from(cls.clone());
+        if !env.base.class_exists(&cty.name) {
+            continue;
+        }
+        let ty = Ty::OREF(ClsOrIns::Ins(cty));
         match env.base.lookup_mem::<Parameters>(&ty, name, range) {
             Ok(Some(_)) => found = true,
             Ok(None) => absent.push(cls.as_str()),

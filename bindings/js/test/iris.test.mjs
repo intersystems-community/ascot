@@ -78,13 +78,17 @@ test("the diagnostics filter chooses what is reported", async () => {
 });
 
 test("a style of another format version is refused and the style in force stays", async () => {
-  const refused = /this style is format "0\.2\.0"; this ascot reads "0\.1\.0"/;
+  const refused = /this style is format "0\.3\.0"; this ascot reads "0\.2\.0"/;
   await assert.rejects(
-    createWorkspace("none", { version: "0.2.0", command: { form: "long" } }),
+    createWorkspace("none", { version: "0.3.0", command: { form: "long" } }),
     refused,
   );
-  const workspace = await createWorkspace("none", { version: "0.1.0", command: { form: "long" } });
-  await assert.rejects(workspace.setStyle({ version: "0.2.0" }), refused);
+  const workspace = await createWorkspace("none", { version: "0.2.0", command: { form: "long" } });
+  await assert.rejects(workspace.setStyle({ version: "0.3.0" }), refused);
+  // The key that format 0.2.0 renamed: left to jco, the count it no longer names would read as 0.
+  const renamed =
+    /`requireDescription\.minBodyLines` was renamed `requireDescription\.minBodyCommands`/;
+  await assert.rejects(workspace.setStyle({ requireDescription: { minBodyLines: 5 } }), renamed);
   await workspace.open("T.mac", "ROUTINE T\nTest() {\n w 1\n}\n");
   assert.deepEqual(
     (await workspace.diagnostics("T.mac")).map((d) => d.code),
@@ -133,8 +137,8 @@ test("the bundled declarations are the default; none is the strictest check", as
   assert.deepEqual(await run("latest"), []);
   // Without an environment, the return type `%Status` is a class outside the workspace too.
   assert.deepEqual(await run("none"), [
-    ["error", "A2797"],
     ["error", "A8061"],
+    ["error", "A2797"],
   ]);
 });
 
@@ -144,6 +148,7 @@ test("a declaration file's bytes are the environment; none is the strictest chec
     version: "1.0.0",
     namespace: "%SYS",
     classes: {
+      "%Library.String": { header: "Class %String [ ClassType = datatype ]", members: [] },
       "Demo.Lib": {
         header: "Class Demo.Lib",
         members: [{ header: "ClassMethod Hello() As %String" }],
@@ -203,7 +208,7 @@ test("a request that fails leaves what it was for taken on trust, saying why", a
 test("a list of sources is asked in order; a bad declaration file is refused", async () => {
   const file = (method) =>
     new TextEncoder().encode(
-      `{"version":"1.0.0","namespace":"%SYS","classes":{"Demo.Base":{"header":"Class Demo.Base","members":[{"header":"ClassMethod ${method}() As %String"}]}},"includes":{},"routines":{}}`,
+      `{"version":"1.0.0","namespace":"%SYS","classes":{"%Library.String":{"header":"Class %String [ ClassType = datatype ]","members":[]},"Demo.Base":{"header":"Class Demo.Base","members":[{"header":"ClassMethod ${method}() As %String"}]}},"includes":{},"routines":{}}`,
     );
   const source =
     "Class Demo.Use\n{\nClassMethod M() As %String\n{\n Quit ##class(Demo.Base).Hello()\n}\n}\n";

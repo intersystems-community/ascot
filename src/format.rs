@@ -2,23 +2,23 @@
 //! expanded, shared by the style checker and the formatter, apart from the type check. Each
 //! finding is a style rule a spot of the document's own text breaks and, when one edit satisfies
 //! the rule, that edit. The checker reports every finding (the `S` codes); the
-//! formatter applies the edits inside procedure blocks and method bodies, whose lines no
-//! `Label+offset` reaches (IRIS raises `<NOLINE>`), so a line may be re-divided there, and leaves
-//! the rest of a routine as written. An offset counted from a label before a block to a line after
-//! it passes through the block, though: a routine that reaches a line by offset anywhere keeps its
-//! line count, and only same-line edits apply in it. Function keywords and the commas of a list
-//! are the type check's to find, since only it walks expressions: it files them with the pass's.
+//! formatter applies the edits. One that adds or removes a line is made only where no
+//! `Label+offset` reaches or crosses the line: in a method that is a procedure block, unless a
+//! method that is none follows it in the class, and in a routine's procedure block that no label
+//! of the old kind, no command line and no comment line outside a procedure follows. Function
+//! keywords and the commas of a list are the type check's to find, since only it walks
+//! expressions: it files them with the pass's.
 
 use std::ops::Deref;
 
-use tygr::{Grammar, OLC, Ranged};
+use tygr::{Grammar, OLC, Parse, Ranged};
 use tygr_objectscript::cos::{
-    self, Block, Command, CommandLike, Conjunct, CurryBlock, GenericExpr, InfixOperation,
+    self, Block, Command, CommandLike, Conjunct, CurryBlock, GapUnit, GenericExpr, InfixOperation,
     KeywordUse, Operator, PostCondition, ProcedureBody, RoutineMain, Spelled,
 };
 
 use crate::{
-    bindings::{AndOperator, Diagnostic, TextEdit},
+    bindings::{AndOperator, Diagnostic, Position, TextEdit},
     check::{Break, TypeErrorKind, keyword_style},
     details::Positions,
     macro_expand::SourceMap,
@@ -35,6 +35,7 @@ pub(crate) struct Finding {
 }
 
 /// `text` in place of the source from `start` to `end`, byte offsets.
+#[derive(Clone)]
 pub(crate) struct Edit {
     pub start: usize,
     pub end: usize,
@@ -86,31 +87,35 @@ impl Edit {
     }
 }
 
-/// The findings of a routine as `map` expanded it from `text`, where they are placed.
-pub(crate) fn findings_rtn(
-    rtn: &cos::Routine,
-    map: &SourceMap,
-    text: &str,
-    style: &Styles,
-) -> Vec<Finding> {
+/// The findings of a routine as `map` expanded it, where they are placed.
+pub(crate) fn findings_rtn(rtn: &cos::Routine, map: &SourceMap, style: &Styles) -> Vec<Finding> {
     let mut pass = Pass::new(map, 0, style);
+    pass.comments(pass.line(0).end, 1);
     pass.routine_main(&rtn.main, Ctx::new(false));
-    pass.elements(
-        rtn.subroutines.iter().flat_map(|subs| subs.items.iter()),
-        Ctx::new(false),
-    );
-    if pass.offsets {
-        // The edits that add or remove a line: a gap's, never a keyword's.
-        for finding in &mut pass.findings {
-            let reshapes = |e: &Edit| e.text.contains('\n') || text[e.start..e.end].contains('\n');
-            finding.edit = finding.edit.take().filter(|e| !reshapes(e));
+    let elements: Vec<_> = (rtn.subroutines.iter())
+        .flat_map(|subs| subs.items.iter())
+        .collect();
+    // `Label+n` counts from a label outside a procedure to a line outside one, through the blocks
+    // between (measured: behind `Plain` and `Proc() public { }`, `Do Plain+7` and `Do Proc+4` run
+    // a line after the block, and an offset into the block is `<NOLINE>`).
+    let pinned = |element: &&cos::RoutineElement| match element {
+        cos::RoutineElement::Procedure(procedure) if map.uncertain.is_none() => {
+            let mut trailers = procedure.trailer.iter();
+            // A line of dots without a command is a line as well (measured).
+            let kept = |l: &cos::CommandLine<_>| l.commands.is_some() || !l.periods.is_empty();
+            trailers.any(|trailer| lines_of(&trailer.lines).any(kept))
+                || pass.comment_follows(procedure.body.end)
         }
-    }
+        _ => true,
+    };
+    let free = elements.iter().rposition(pinned).map_or(0, |last| last + 1);
+    pass.elements(elements[..free].iter().copied(), Ctx::new(false));
+    pass.elements(elements[free..].iter().copied(), Ctx::new(true));
     pass.findings
 }
 
-/// The findings of a method body as `map` expanded it, `base` into the expanded text. A method that
-/// is no procedure block is plain code to IRIS, which an offset reaches: reported, never edited.
+/// The findings of a method body as `map` expanded it, `base` into the expanded text; `block` is
+/// whether a line may be added to it or removed.
 pub(crate) fn findings_body(
     body: &ProcedureBody,
     block: bool,
@@ -119,6 +124,7 @@ pub(crate) fn findings_body(
     style: &Styles,
 ) -> Vec<Finding> {
     let mut pass = Pass::new(map, base, style);
+    pass.comments(0, 1);
     pass.procedure_body(body, Ctx::new(block));
     pass.findings
 }
@@ -130,9 +136,10 @@ pub(crate) const CLASS_LINE: usize = 32_767;
 pub(crate) const ROUTINE_LINE: usize = 65_535;
 
 /// The diagnostic of every finding in `text`, which `olc` indexes, added to `diagnostics`, and
-/// the fixes the formatter makes: those with an edit, each with its diagnostic, in order and
-/// disjoint. A line an edit adds ends as the lines of `text` do. A finding whose edit could take
-/// a line past `limit` keeps no fix.
+/// every fix: the findings with an edit, each with its diagnostic, in the order of the edits, of
+/// which two may overlap. The pass reads no line end behind a method's last line or the text's:
+/// a line added there ends as that line does in `text`, or as the lines of `text` do. A finding
+/// whose edit could take a line past `limit` keeps no fix.
 pub(crate) fn fixes(
     findings: Vec<Finding>,
     text: &str,
@@ -140,19 +147,23 @@ pub(crate) fn fixes(
     limit: usize,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<(Diagnostic, Edit)> {
-    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let crlf = |at: usize| match text[at..].split_once('\n') {
+        Some((line, _)) => line.ends_with('\r'),
+        None => text.contains("\r\n"),
+    };
     let mut fixes = vec![];
     for mut finding in findings {
         let edit = finding.edit.take();
         let diagnostic = finding.diagnostic(olc);
         if let Some(mut edit) = edit {
-            edit.text = edit.text.replace('\n', newline);
+            if edit.text.starts_with('\n') && crlf(edit.start) {
+                edit.text.insert(0, '\r');
+            }
             fixes.push((diagnostic.clone(), edit));
         }
         diagnostics.push(diagnostic);
     }
     fixes.sort_by_key(|(_, edit)| (edit.start, edit.end));
-    fixes.dedup_by(|(_, next), (_, kept)| next.start < kept.end);
     // Edits on one line, or on lines one of them joins, are judged together, by those lines as
     // written and what each edit adds: whichever of them a host makes, no line passes `limit`.
     let units = |text: &str| text.encode_utf16().count();
@@ -199,8 +210,6 @@ struct Pass<'a> {
     base: usize,
     style: &'a Styles,
     findings: Vec<Finding>,
-    // Whether the text reaches a line by `Label+offset`, which keeps every line where it is.
-    offsets: bool,
     // Where the first macro call IRIS computes that stands as a command on its source line starts:
     // it may govern the rest of that line (measured: `##expression("if 0 ")` before a `For`
     // block) or quote it, past the `}` of a block on the line (`##expression("write ""say ")`).
@@ -211,7 +220,7 @@ struct Pass<'a> {
 
 #[derive(Clone, Copy)]
 struct Ctx {
-    // A procedure block or method body, which the formatter may edit.
+    // No `Label+offset` reaches or crosses these lines: one may be added or removed.
     block: bool,
     // A loop or a `Try`/`Catch` block, which `Quit` leaves instead of the body.
     in_loop: bool,
@@ -240,7 +249,6 @@ impl<'a> Pass<'a> {
             base,
             style,
             findings: vec![],
-            offsets: false,
             call: usize::MAX,
             breaks: vec![],
         }
@@ -276,26 +284,67 @@ impl<'a> Pass<'a> {
         crate::style::is_indent(unit).then_some(unit)
     }
 
-    // `depth` levels of indentation for a line a fix adds: none without the style's unit.
+    // `depth` levels of indentation for a line a fix adds: none without the style's unit and the
+    // host's.
     fn level(&self, depth: usize) -> Option<String> {
-        Some(self.unit()?.repeat(depth))
+        Some(self.style.unit.as_ref()?.repeat(depth))
+    }
+
+    // `span` as the blanks, line breaks and comments of a gap; `None` when it holds anything else.
+    fn units(&self, span: Span) -> Option<Vec<Ranged<GapUnit>>> {
+        let units = cos::gap_units(self.slice(span.clone()));
+        (units.last().map_or(0, |unit| unit.end) == span.len()).then_some(units)
+    }
+
+    // The text of `units`, a part of the gap at `from`, each comment line of its own put at
+    // `depth` when the style indents.
+    fn lines(&self, from: usize, units: &[Ranged<GapUnit>], depth: usize) -> String {
+        let indent = self.unit().map(|unit| unit.repeat(depth));
+        let text = |(i, unit): (usize, &Ranged<GapUnit>)| {
+            let starts = i > 0 && is_break(&units[i - 1]);
+            let text = self.slice(from + unit.start..from + unit.end);
+            match &indent {
+                Some(indent) if starts && is_blank(unit) && comment_line(units, i + 1) => {
+                    [indent.as_str(), ""]
+                }
+                Some(indent) if starts && comment_line(units, i) => [indent.as_str(), text],
+                _ => ["", text],
+            }
+        };
+        units.iter().enumerate().flat_map(text).collect()
+    }
+
+    // The line of `at` in the expanded text, from its start to its end before the line break.
+    fn line(&self, at: usize) -> Span {
+        let olc = &self.map.expanded_olc;
+        let line = olc.position(self.base + at).line;
+        let edge = |character| olc.offset(Position { line, character });
+        edge(0)..edge(u32::MAX)
+    }
+
+    // How the line of `at` ends, as a line a fix adds behind it does.
+    fn line_break(&self, at: usize) -> &'static str {
+        match self.text[self.line(at).end..].starts_with('\r') {
+            true => "\r\n",
+            false => "\n",
+        }
+    }
+
+    // The blanks from the start of its line to `at`, when nothing else stands there.
+    fn lead(&self, at: usize) -> Option<Span> {
+        let lead = self.line(at).start.checked_sub(self.base)?..at;
+        (self.units(lead.clone())?.iter().all(is_blank)).then_some(lead)
     }
 
     // The `indent` rule at `at` when it starts its line: the finding, and the edit that fixes it.
     fn indentation(&mut self, at: Span, depth: usize) {
-        let Some(unit) = self.unit() else {
+        let (Some(unit), Some(spot)) = (self.unit(), self.lead(at.start)) else {
             return;
         };
-        let start = self.base + at.start;
-        let line = self.text[..start].rfind('\n').map_or(0, |nl| nl + 1);
-        let found = &self.text[line..start];
-        if line < self.base || !found.chars().all(|ch| ch == ' ' || ch == '\t') {
-            return;
-        }
         // The space the expansion puts before a `#dim` at column 0 is none of the document's.
-        let found = match self.map.map_range(line..start) {
+        let found = match self.map.map_range(self.expanded(spot.clone())) {
             Some((source, _)) if source.is_empty() => "",
-            _ => found,
+            _ => self.slice(spot.clone()),
         };
         let wanted = unit.repeat(depth);
         if found == wanted {
@@ -303,18 +352,45 @@ impl<'a> Pass<'a> {
         }
         let kind = TypeErrorKind::Indentation {
             wanted: described(&wanted, unit, false),
-            found: described(found, unit, true),
+            found: described(found, unit, depth > 0),
         };
-        let spot = line - self.base..at.start;
         self.report(kind, at, spot, Some(wanted));
     }
 
+    // The `indent` rule for the comment lines of their own in the gap that starts at `from`.
+    fn comments(&mut self, from: usize, depth: usize) {
+        let units = cos::gap_units(self.slice(from..self.text.len() - self.base));
+        for i in (0..units.len()).filter(|&i| comment_line(&units, i)) {
+            self.indentation(from + units[i].start..from + units[i].end, depth);
+        }
+    }
+
+    // Whether a comment line follows the procedure's `}` before `from`: a line to IRIS, which an
+    // offset lands on (measured: behind a procedure of three lines, `Do P+3` returns from a
+    // ` ; c`, ` // c`, ` ;; c` or ` /* c */` line, and is `<NOLINE>` where a `#;` or `##;` line, a
+    // blank one, a `///` at column 0 or a `#sqlcompile`, `#execute` or `#import` line stands, or
+    // a `;` or `//` line that an include file wrote, whose `/* */` lines IRIS keeps).
+    fn comment_follows(&self, from: usize) -> bool {
+        let rest = self.slice(from..self.text.len() - self.base);
+        let units = cos::gap_units(rest);
+        let end = units.last().map_or(0, |unit| unit.end);
+        let dropped = |i: usize| {
+            let unit = from + units[i].start..from + units[i].end;
+            self.map.in_include(self.expanded(unit))
+        };
+        let lines = units.iter().position(is_break).unwrap_or(units.len());
+        (lines..units.len()).any(|i| match *units[i] {
+            GapUnit::Range(_) => true,
+            _ => comment_line(&units, i) && !dropped(i),
+        }) || cos::HMacro::parse_prefix(&rest[end..])
+            .is_ok_and(|(_, line)| self.comment_follows(from + end + line))
+    }
+
     fn routine_main(&mut self, main: &RoutineMain, ctx: Ctx) {
-        let lines = || (main.line_1.iter()).chain(main.line_n.iter().flat_map(|l| l.items.iter()));
-        for line in lines() {
+        for line in lines_of(main) {
             self.command_line(line, ctx);
         }
-        self.new_per_block(lines().flat_map(before_call));
+        self.new_per_block(lines_of(main).flat_map(before_call));
     }
 
     fn procedure_body(&mut self, body: &ProcedureBody, ctx: Ctx) {
@@ -346,12 +422,17 @@ impl<'a> Pass<'a> {
                     let (open, close) = (procedure.body.start, procedure.body.end - 1);
                     self.indentation(open..open + 1, 0);
                     self.indentation(close..close + 1, 0);
-                    self.procedure_body(&procedure.body.wrapped, Ctx { block: true, ..ctx });
+                    self.comments(open + 1, ctx.depth);
+                    self.procedure_body(&procedure.body.wrapped, ctx);
+                    self.comments(close + 1, ctx.depth);
                     if let Some(trailer) = &procedure.trailer {
                         self.routine_main(&trailer.lines, ctx);
                     }
                 }
-                cos::RoutineElement::Subroutine(label) => self.routine_main(&label.body, ctx),
+                cos::RoutineElement::Subroutine(label) => {
+                    self.comments(label.body.start, ctx.depth);
+                    self.routine_main(&label.body, ctx);
+                }
             }
         }
     }
@@ -376,6 +457,7 @@ impl<'a> Pass<'a> {
         if let Some(first) = commands_of(line).next() {
             let kw = first.keywords(first.start).into_iter().next();
             let end = kw.map_or(first.end, |kw| kw.start + kw.text.len());
+            let end = end.min(self.line(first.start).end - self.base);
             self.indentation(first.start..end, ctx.depth);
         }
         for command in commands_of(line) {
@@ -396,6 +478,9 @@ impl<'a> Pass<'a> {
                 self.report(TypeErrorKind::CommandsPerLine { max }, at, gap(pair), None);
             }
         }
+        if let Some(last) = commands_of(line).last() {
+            self.comments(last.end, ctx.depth);
+        }
     }
 
     fn command(&mut self, command: &Ranged<Command>, ctx: Ctx) {
@@ -406,7 +491,7 @@ impl<'a> Pass<'a> {
             };
             let at = kw.start..kw.start + kw.text.len();
             let kind = keyword_style(&kw, &expected);
-            self.report(kind, at.clone(), at, ctx.block.then_some(expected));
+            self.report(kind, at.clone(), at, Some(expected));
         }
     }
 
@@ -456,39 +541,27 @@ impl<'a> Pass<'a> {
             }
             Command::For(cos::ForCommand { bdy, .. }) => self.governed(kw(), bdy.as_ref(), in_loop),
             Command::Try(cos::TryCommand {
-                b1, kw_catch, b2, ..
+                b1,
+                dims,
+                kw_catch,
+                b2,
+                ..
             }) => {
                 self.block(b1, in_loop);
+                for dim in dims.iter().flat_map(|dims| dims.lines.iter()) {
+                    self.indentation(dim.start..dim.end, ctx.depth);
+                }
                 self.chain(close_brace_of(b1), kw_catch, "Catch", ctx);
                 self.block(b2, in_loop);
             }
             Command::Do(cos::DoCommand { args, .. }) => {
                 for arg in args.iter().flat_map(|args| args.items.iter()) {
                     self.argument_postconditional("do", &arg.pc);
-                    if let cos::DoTarget::Plain(entry) = &arg.entry_ref
-                        && let cos::EntryRefAndArgs::Legacy { proc, .. } = entry.deref()
-                    {
-                        self.offsets |= has_offset(proc);
-                    }
                 }
             }
             Command::Goto(cos::GotoCommand { args, .. }) => {
                 for arg in args.iter().flat_map(|args| args.items.iter()) {
                     self.argument_postconditional("goto", &arg.pc);
-                    if let cos::AllowCase::Plain(cos::Location(cos::AllowIndirection::Plain(e))) =
-                        &arg.location
-                    {
-                        self.offsets |= has_offset(e);
-                    }
-                }
-            }
-            Command::Job(cos::JobCommand { args, .. }) => {
-                for arg in &args.items {
-                    if let cos::JobArgument::RoutineLocal(entry, ..)
-                    | cos::JobArgument::RoutineWithLocation(entry, ..) = arg
-                    {
-                        self.offsets |= has_offset(entry);
-                    }
                 }
             }
             Command::Xecute(cos::XecuteCommand { args, .. }) => {
@@ -523,14 +596,20 @@ impl<'a> Pass<'a> {
                 }
             }
             AndOperator::Comma => {
-                let ops = (first.ops.iter()).chain(remaining.iter().flat_map(|cnd| cnd.ops.iter()));
-                for op in ops {
-                    if let InfixOperation::Other { op: operator, .. } = op.deref()
-                        && matches!(operator.deref(), Operator::LA(_))
-                    {
+                // A comma means what `&&` does only with nothing but `&&` behind it in its
+                // condition (measured: `a && b || c` and `a, b || c` differ).
+                let and = |op: &Ranged<InfixOperation<cos::MGap>>| match &**op {
+                    InfixOperation::Other { op: operator, .. } => {
                         let amp = op.start + operator.prefix.len();
-                        self.report(kind(), op.start..op.end, amp..amp + 1, None);
+                        matches!(&**operator, Operator::LA(_)).then_some((op.start..op.end, amp))
                     }
+                    InfixOperation::Match { .. } => None,
+                };
+                let conditions = [&first.ops]
+                    .into_iter()
+                    .chain(remaining.iter().map(|cnd| &cnd.ops));
+                for (at, amp) in conditions.flat_map(|ops| ops.iter().rev().map_while(and)) {
+                    self.report(kind(), at, amp..amp + 1, None);
                 }
             }
         }
@@ -582,23 +661,39 @@ impl<'a> Pass<'a> {
     // between each pair of neighbours the style has an opinion on. A `#dim` owns its line, and a
     // dotted line its dots: IRIS refuses a brace joined to either, so that join is not asked for.
     fn curry<G>(&mut self, curry: &CurryBlock<G>, ctx: Ctx) {
+        self.comments(curry.gap.start, ctx.depth);
         let (open, close) = (curry.block.start, curry.block.end - 1);
         self.indentation(open..open + 1, ctx.depth);
         self.indentation(close..close + 1, ctx.depth);
-        let commands: Vec<_> = body_commands(&curry.block.wrapped.main).collect();
-        let (first, last) = (commands.first().copied(), commands.last().copied());
+        let body = &curry.block.wrapped;
+        let commands: Vec<_> = body_commands(&body.main).collect();
+        let first = commands.first().copied();
+        // The block's last command is its last label's, when it has labels.
+        let last = match body.subroutines.as_ref().and_then(|subs| subs.items.last()) {
+            Some(cos::RoutineElement::Subroutine(label)) => {
+                lines_of(&label.body).flat_map(dotted).last()
+            }
+            Some(cos::RoutineElement::Procedure(_)) => None,
+            None => commands.last().copied(),
+        };
         let rules = &self.style.rules;
         let before = rules.open_brace.and_then(|b| b.newline_before);
         let after = rules.open_brace.and_then(|b| b.newline_after);
-        let indent = self.level(ctx.depth);
         if let Some(wanted) = before {
+            // The brace steps up from a line of its own, or leaves the code behind it a line.
+            let inside = self.units(open + 1..first.map_or(close, |(first, _)| first.start));
+            let step = inside.filter(|_| after != Some(false));
+            let step = step.and_then(|units| match first {
+                _ if units.iter().any(is_break) => Some(Step::Up(open + 1)),
+                Some((first, _)) if units.iter().all(is_blank) => Some(Step::Up(first.start)),
+                _ => None,
+            });
             self.gap(
                 wanted,
-                // After a bare `Catch` the gap starts behind the line's whitespace, a CR included.
-                self.slice(0..curry.gap.start).trim_end().len()..open,
+                curry.gap.start..open,
                 open..open + 1,
                 |wanted| TypeErrorKind::OpenBraceBreak { wanted },
-                indent.clone(),
+                step,
                 ctx,
             );
         }
@@ -610,79 +705,182 @@ impl<'a> Pass<'a> {
                 open + 1..first.start,
                 first.start..first.end,
                 |wanted| TypeErrorKind::BodyBreak { wanted },
-                self.level(ctx.depth + 1),
-                ctx,
+                None,
+                Ctx {
+                    depth: ctx.depth + 1,
+                    ..ctx
+                },
             );
         }
         let depth = ctx.depth + 1;
+        self.comments(curry.block.start + 1, depth);
         self.procedure_body(&curry.block.wrapped, Ctx { depth, ..ctx });
         if let (Some(wanted), Some((last, dotted))) =
             (rules.close_brace.and_then(|b| b.newline_before), last)
             && (wanted || !dotted && !matches!(**last, Command::Dim(_)))
         {
             let kind = |wanted| TypeErrorKind::CloseBraceBreak { wanted };
-            self.gap(wanted, last.end..close, close..close + 1, kind, indent, ctx);
+            self.gap(wanted, last.end..close, close..close + 1, kind, None, ctx);
         }
     }
 
     // `Else`, `ElseIf` or `Catch` (`keyword`, at `kw`) after the block whose `}` is at `close`.
     fn chain<K>(&mut self, close: Option<usize>, kw: &Ranged<K>, keyword: &'static str, ctx: Ctx) {
+        self.comments(close.map_or(kw.start, |close| close + 1), ctx.depth);
         self.indentation(kw.start..kw.end, ctx.depth);
-        let newline_after = self.style.rules.close_brace.and_then(|b| b.newline_after);
-        let (Some(close), Some(wanted)) = (close, newline_after) else {
+        let rules = self.style.rules.close_brace;
+        let (Some(close), Some(wanted)) = (close, rules.and_then(|b| b.newline_after)) else {
             return;
         };
+        let before = rules.and_then(|b| b.newline_before);
         self.gap(
             wanted,
             close + 1..kw.start,
             kw.start..kw.end,
             |wanted| TypeErrorKind::ChainBreak { keyword, wanted },
-            self.level(ctx.depth),
+            (before != Some(false)).then_some(Step::Down),
             ctx,
         );
     }
 
-    // Whether a line break in `span` is as `wanted`; if not, the finding at `at`, with its edit when
-    // the span is whitespace alone (a comment or `#` line in it stays where it is) and, for a
-    // break, `indent` gives the added line's indentation. Nothing joins a line that holds a macro
-    // call left as written: what IRIS puts there may end in a comment that would swallow what
-    // follows (measured: `#define N ##expression(42) // n`). A line break that an edit of this
-    // walk puts between the call and the gap parts them, so one run of the formatter is final.
+    // Whether a line break in `span`, a gap of blanks, line breaks and comments, is as `wanted`;
+    // if not, the finding at `at` and its edit. A break goes in front of the gap's lower
+    // neighbour, the added line at `ctx.depth`. A join leaves a `/* */` comment
+    // where it is; over a line comment the brace `step` names moves instead, where a line may be
+    // taken. Nothing joins a line that holds a macro call left as written: what IRIS puts there
+    // may end in a comment that would swallow what follows (measured: `#define N
+    // ##expression(42) // n`). A line break that an edit of this walk puts between the call and
+    // the gap parts them, so one run of the formatter is final.
     fn gap(
         &mut self,
         wanted: bool,
         span: Span,
         at: Span,
         kind: impl FnOnce(Break) -> TypeErrorKind,
-        indent: Option<String>,
+        step: Option<Step>,
         ctx: Ctx,
     ) {
-        let between = self.slice(span.clone());
+        let Some(units) = self.units(span.clone()) else {
+            return;
+        };
         let (start, end) = (self.base + span.start, self.base + span.end);
         let line = |offset| self.map.expanded_olc.position(offset).line;
         let kept = &self.map.kept[..self.map.kept.partition_point(|&end| end <= start)];
         let held = |&call: &usize| {
             line(call) == line(start) && !self.breaks.iter().any(|at| (call..=start).contains(at))
         };
-        if ctx.line || between.contains('\n') == wanted || !wanted && kept.last().is_some_and(held)
-        {
+        let last = units.iter().rposition(is_break);
+        if ctx.line || last.is_some() == wanted || !wanted && kept.last().is_some_and(held) {
             return;
         }
-        let fix = match wanted {
-            true => indent.map(|indent| format!("\n{indent}")),
-            false => Some(" ".to_string()),
+        // The gap's last line break parts what stands above it from what stands below.
+        let (above, below) = units.split_at(last.map_or(0, |last| last + 1));
+        let text = |units: &[Ranged<GapUnit>], depth| self.lines(span.start, units, depth);
+        let (unit, blank) = (self.unit(), below.iter().all(is_blank));
+        let is_gap = |unit: &Ranged<GapUnit>| is_blank(unit) || is_break(unit);
+        // IRIS refuses a `#;` comment behind code, which the grammar reads: left alone.
+        let refused = (units.iter().take_while(|unit| !is_break(unit))).any(|unit| {
+            use cos::LineCommentStart::HELineComment;
+            matches!(&**unit, GapUnit::Line(comment) if matches!(comment.start, HELineComment(_)))
+        });
+        // A `;` comment at column 0 stands in the gap before a `{` or an `Else` and is a label to
+        // IRIS inside a block (measured: ERROR #1002).
+        let label = |units: &[Ranged<GapUnit>]| {
+            let starts = |i: usize| is_break(&units[i - 1]) && comment_line(units, i);
+            unit.is_none() && (1..units.len()).any(starts)
         };
-        let fix = fix.filter(|_| ctx.block && between.trim().is_empty());
+        let (mut spot, mut fix) = (span.clone(), None);
+        if wanted {
+            let blanks = units.last().filter(|unit| is_blank(unit));
+            spot.start += blanks.map_or(span.len(), |unit| unit.start);
+            let indent = self.level(ctx.depth);
+            fix = indent.map(|indent| format!("{}{indent}", self.line_break(span.start)));
+        } else if !units.iter().any(|unit| matches!(**unit, GapUnit::Line(_))) {
+            let runs = units.chunk_by(|a, b| is_gap(a) == is_gap(b));
+            let join = |run: &[Ranged<GapUnit>]| match run.iter().any(is_break) {
+                true => " ".to_string(),
+                false => text(run, 0),
+            };
+            fix = Some(runs.map(join).collect());
+        } else if let (Some(Step::Up(to)), true, false) = (&step, blank, refused || label(above)) {
+            // A command at column 0 is a label to IRIS (measured: ERROR #1026).
+            let indent = self.level(ctx.depth + 1);
+            let indent = indent.unwrap_or_else(|| text(below, 0));
+            let above = text(&above[..above.len() - 1], ctx.depth + 1);
+            let shared = *to > span.end + 1;
+            let rest = match shared {
+                true => self.line_break(span.start).to_string() + &indent,
+                false => String::new(),
+            };
+            spot.end = *to;
+            fix = Some(format!(" {{{}{rest}", above.trim_end_matches('\r')));
+            fix = fix.filter(|_| !shared || !indent.is_empty());
+        } else if let (Some(Step::Down), false) = (&step, refused) {
+            let own = self.lead(span.start - 1);
+            let split = self.style.rules.close_brace.and_then(|b| b.newline_before);
+            let lead = unit.filter(|_| own.is_some() || split == Some(true));
+            let first = above
+                .iter()
+                .position(|unit| !is_gap(unit))
+                .unwrap_or_default();
+            let label = label(&above[first..]);
+            let below = match unit {
+                Some(unit) if blank => unit.repeat(ctx.depth),
+                _ => text(below, 0),
+            };
+            let above = text(&above[first..], ctx.depth + 1);
+            spot.start -= 1;
+            fix = Some(format!("{}{above}{below}}} ", lead.unwrap_or_default()));
+            // A comment at column 0 is a label to IRIS (measured: ERROR #1002).
+            fix = fix.filter(|_| unit.is_some() || own.is_none_or(|lead| !lead.is_empty()));
+            fix = fix.filter(|_| !label);
+        }
+        let fix = fix.filter(|_| ctx.block);
         let (breaks, found) = (wanted && fix.is_some(), self.findings.len());
-        self.report(kind(Break(wanted)), at, span, fix);
+        self.report(kind(Break(wanted)), at, spot, fix);
         if breaks && found < self.findings.len() {
             self.breaks.push(end);
         }
     }
 }
 
+// What a join does at a line comment, which nothing can follow on its line: a brace steps over it.
+enum Step {
+    // The `{` behind the gap, with the blanks up to this offset, goes in front of the first comment.
+    Up(usize),
+    // The `}` before the gap goes behind the last comment.
+    Down,
+}
+
+fn is_blank(unit: &Ranged<GapUnit>) -> bool {
+    matches!(**unit, GapUnit::Blank(_))
+}
+
+fn is_break(unit: &Ranged<GapUnit>) -> bool {
+    matches!(**unit, GapUnit::Break(_))
+}
+
+// Whether the unit at `i` is a comment the `indent` rule places as it does a command, when it
+// starts its line: `//` or `;`, or a `/* */` of one line that ends its line. A `#;` or `##;`
+// comment is the preprocessor's and stays, and so do the lines of a longer `/* */`. So does a
+// `///` at column 0: IRIS keeps no line for it there and keeps one once it is indented, which
+// moves what a `Label+offset` lands on (measured in a routine, in its procedure and in a method).
+fn comment_line(units: &[Ranged<GapUnit>], i: usize) -> bool {
+    use cos::LineCommentStart::{HELineComment, HHELineComment, LLLineComment};
+    let rest = || units[i + 1..].iter().find(|unit| !is_blank(unit));
+    match units.get(i).map(|unit| &**unit) {
+        Some(GapUnit::Line(c)) => match c.start {
+            HELineComment(_) | HHELineComment(_) => false,
+            LLLineComment(_) => !(c.content.starts_with('/') && i > 0 && is_break(&units[i - 1])),
+            _ => true,
+        },
+        Some(GapUnit::Range(c)) => !c.0.as_str().contains('\n') && rest().is_some_and(is_break),
+        _ => false,
+    }
+}
+
 // `ws` as the message counts it, in `unit`'s kind of whitespace: `8 spaces`, `1 tab`, `spaces and
-// tabs`; the indentation `found` is a bare `6` when it is of that kind.
+// tabs`, `to column 0`; the indentation `found` is a bare `6` when it is of that kind.
 fn described(ws: &str, unit: &str, found: bool) -> String {
     let tab = unit.contains('\t');
     let own = ws.chars().filter(|&ch| (ch == '\t') == tab).count();
@@ -692,6 +890,7 @@ fn described(ws: &str, unit: &str, found: bool) -> String {
         format!("{n} {}{s}", if tab { "tab" } else { "space" })
     };
     match (own, other) {
+        (0, 0) if !found => "to column 0".to_string(),
         (n, 0) if found => n.to_string(),
         (n, 0) => name(n, tab),
         (0, n) => name(n, !tab),
@@ -710,19 +909,19 @@ fn before_call<S>(line: &cos::CommandLine<S>) -> impl Iterator<Item = &Ranged<Co
     commands_of(line).take_while(|c| !matches!(***c, Command::CallMacro(_)))
 }
 
-// A body's commands in order, each with whether its line is dotted.
-fn body_commands(main: &cos::ProcedureMain) -> impl Iterator<Item = (&Ranged<Command>, bool)> {
-    let line_1 = (main.line_1.iter())
-        .flat_map(|line| commands_of(line).map(move |c| (c, !line.periods.is_empty())));
-    let line_n = (main.line_n.iter())
-        .flat_map(|line_n| line_n.items.iter())
-        .flat_map(|line| commands_of(line).map(move |c| (c, !line.periods.is_empty())));
-    line_1.chain(line_n)
+fn lines_of(main: &RoutineMain) -> impl Iterator<Item = &cos::CommandLine<cos::SGap1>> {
+    (main.line_1.iter()).chain(main.line_n.iter().flat_map(|l| l.items.iter()))
 }
 
-// `Label+n`, with or without `^Routine`.
-fn has_offset(entry: &cos::LegacyEntryRef) -> bool {
-    matches!(entry, cos::LegacyEntryRef::Label(lor) if lor.offset.is_some())
+// A line's commands, each with whether the line is dotted.
+fn dotted<S>(line: &cos::CommandLine<S>) -> impl Iterator<Item = (&Ranged<Command>, bool)> {
+    commands_of(line).map(move |c| (c, !line.periods.is_empty()))
+}
+
+// A body's commands in order, each with whether its line is dotted.
+fn body_commands(main: &cos::ProcedureMain) -> impl Iterator<Item = (&Ranged<Command>, bool)> {
+    let line_n = main.line_n.iter().flat_map(|line_n| line_n.items.iter());
+    (main.line_1.iter().flat_map(dotted)).chain(line_n.flat_map(dotted))
 }
 
 // The offset of the `}` closing `block`, if it has braces.

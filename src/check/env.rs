@@ -15,7 +15,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Deref,
 };
 
@@ -654,8 +654,10 @@ impl<'a> WorkspaceEnv<'a> {
     pub(crate) fn names<N: Namespace>(&self, cls: &str) -> Vec<String> {
         let mut names = Vec::new();
         for (cls, resolved) in self.ancestry(cls) {
+            // A hash map's names, sorted: a message lists them, the same on every run.
+            let mut keys = Vec::new();
             match &resolved {
-                Some(Class::Workspace(_, details)) => names.extend(details.names(N::NS).cloned()),
+                Some(Class::Workspace(_, details)) => keys.extend(details.names(N::NS).cloned()),
                 Some(Class::Iris(info)) => names.extend(
                     (info.members.iter())
                         .filter(|m| MemberNs::of_info(&m.kind) == N::NS)
@@ -667,8 +669,10 @@ impl<'a> WorkspaceEnv<'a> {
                 Some(Class::Unknown(_)) | None => continue,
             }
             if N::NS == MemberNs::Method {
-                names.extend(self.generated_members(&cls, &resolved).keys().cloned());
+                keys.extend(self.generated_members(&cls, &resolved).keys().cloned());
             }
+            keys.sort();
+            names.extend(keys);
         }
         names
     }
@@ -722,7 +726,8 @@ impl<'a> WorkspaceEnv<'a> {
             Some(Class::Workspace(_, details)) => {
                 // Written relative to the declaring class, as every declared member type is.
                 let mut qualify = |ty: &mut Ty| self.qualify_ty(ty, &details.name.it);
-                for (name, property) in &details.members.property {
+                // By name: of two properties generating one method name, the same one wins.
+                for (name, property) in BTreeMap::from_iter(&details.members.property) {
                     if let MemberKindSpecificDetails::Property { ty, element_ty, .. } =
                         &property.kind
                     {
@@ -1147,7 +1152,8 @@ impl<'a> WorkspaceEnv<'a> {
         // A missing superclass is reported where it is named; the receiver's class is for here.
         if own && self.resolve(&receiver.name).is_none() {
             let cls = receiver.name.clone();
-            return Err(TypeErrorKind::CannotFindClass { cls }.into());
+            self.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
+            return Ok(Some(Member::undeclared(N::Ty::default())));
         }
         let found = self
             .ancestry(&receiver.name)
@@ -1463,7 +1469,7 @@ impl<'a> WorkspaceEnv<'a> {
     // `None` for a plain registered object, or when nobody can see.
     pub(super) fn class_type(&self, cls: &str) -> Option<bindings::ClassType> {
         self.ancestry(cls).find_map(|(_, resolved)| match resolved {
-            Some(Class::Workspace(_, details)) => details.keywords.class_type,
+            Some(Class::Workspace(_, details)) => details.keywords.class_type.flatten(),
             Some(Class::Iris(info)) => info.class_type,
             Some(Class::Unknown(_)) | None => None,
         })
@@ -1505,7 +1511,7 @@ impl<'a> WorkspaceEnv<'a> {
                 _ if cls == "%Library.DataType" => Some(true),
                 // Never a datatype, even unresolved, and IRIS lets nothing mix it with one.
                 _ if cls == "%Library.RegisteredObject" => Some(false),
-                Some(Class::Workspace(_, details)) => (details.keywords.class_type
+                Some(Class::Workspace(_, details)) => (details.keywords.class_type.flatten()
                     == Some(bindings::ClassType::Datatype))
                 .then_some(true),
                 // Outside the workspace, IRIS's compiled ClassType is known.
@@ -1520,16 +1526,10 @@ impl<'a> WorkspaceEnv<'a> {
         yes.or((!unknown).then_some(false))
     }
 
-    // With IRIS, a `%`-prefixed system class is trusted, a misspelled one (`%Sting`) included:
-    // IRIS lists them all, and the system ones are essentially never workspace files. Without
-    // IRIS nothing is, and a class outside the workspace is an error.
     // A class name written in a declaration: a reference to the class, or a report that there is
     // no such class.
     pub(crate) fn check_declared_class(&self, cls: &str, range: bindings::Range) {
         let has_iris = self.workspace.iris.is_some();
-        if cls.starts_with('%') && has_iris {
-            return;
-        }
         let diagnostic = match self.resolve(cls) {
             Some(class @ (Class::Workspace(..) | Class::Iris(_))) => {
                 if let Some(location) = location_of(&class) {
@@ -1632,36 +1632,29 @@ impl<'a> WorkspaceEnv<'a> {
 
     // `""` is also the null OREF (`$$$NULLOREF`), so it goes wherever an object is expected:
     // `Set`, `#Dim` defaults, arguments and return values alike. Any other incompatibility of a
-    // value assigned to or passed as `name`, or returned (none), is raised, except a downcast: a
-    // warning, reported softly so that checking goes on.
+    // value assigned to or passed as `name`, or returned (none), is reported softly, so that
+    // checking goes on.
     pub(crate) fn check_value(
         &self,
         source: &PowerTy,
         target: &Ty,
         range: bindings::Range,
         name: Option<String>,
-    ) -> Result<(), QuasiTypeError> {
+    ) {
         self.check_pattern(source, target, range, name.as_deref());
         if matches!(source, PowerTy::Const(Const::String(s)) if s.is_empty())
             && matches!(target, Ty::OREF(_))
         {
-            return Ok(());
+            return;
         }
         let source = source
             .to_maybe_ty(self)
             .maybe_defined()
             .cloned()
             .unwrap_or_default();
-        let Err(incompatible) = self.assert_compatible(source, target) else {
-            return Ok(());
-        };
-        let downcast = incompatible.downcast;
-        let err = incompatible.error(name);
-        if downcast {
-            self.add_soft_error(err, range);
-            return Ok(());
+        if let Err(incompatible) = self.assert_compatible(source, target) {
+            self.add_soft_error(incompatible.error(name), range);
         }
-        Err(err)
     }
 
     // A constant held to the PATTERN of the type it is assigned to or passed as `name`, or
@@ -1711,7 +1704,16 @@ impl<'a> WorkspaceEnv<'a> {
 
     fn is_subclass(&self, source: &ClassTy, target: &ClassTy) -> bool {
         let merged = self.merge_class(Cow::Borrowed(source), Cow::Borrowed(target));
-        merged.name == target.name && self.generics_fit(source, target)
+        (merged.name == target.name || self.may_extend(&source.name, &target.name))
+            && self.generics_fit(source, target)
+    }
+
+    // An unseen class that `ancestor` extends is not below it: IRIS refuses a loop (ERROR #5316).
+    fn may_extend(&self, cls: &str, ancestor: &str) -> bool {
+        let above: HashSet<String> = self.ancestry(ancestor).map(|(cls, _)| cls).collect();
+        self.ancestry(cls).any(|(cls, resolved)| {
+            matches!(resolved, None | Some(Class::Unknown(_))) && !above.contains(&cls)
+        })
     }
 
     // A generic class's own value binds no instance: %ListOfObjects has "%RegisteredObject".
@@ -1731,13 +1733,13 @@ impl<'a> WorkspaceEnv<'a> {
 
     // Whether `has` names `declares`'s class or a subclass of it, type parameters aside: the test
     // IRIS applies to an override's formal argument and return class (ERROR #5478). `None` when
-    // either is no class.
+    // either is no class, or the answer lies past a class nobody can see.
     pub(crate) fn is_class_or_subclass(&self, has: &Ty, declares: &Ty) -> Option<bool> {
         match (has, declares) {
-            (Ty::OREF(ClsOrIns::Ins(has)), Ty::OREF(ClsOrIns::Ins(declares))) => Some(
-                self.ancestry(&has.name)
-                    .any(|(cls, _)| cls == declares.name),
-            ),
+            (Ty::OREF(ClsOrIns::Ins(has)), Ty::OREF(ClsOrIns::Ins(declares))) => {
+                let found = (self.ancestry(&has.name)).any(|(cls, _)| cls == declares.name);
+                (found || !self.may_extend(&has.name, &declares.name)).then_some(found)
+            }
             _ => None,
         }
     }
@@ -2005,6 +2007,10 @@ pub struct DocumentEnv<'a> {
     pub line_filters: RefCell<Vec<(bindings::Range, Filter)>>,
     // What the shape pass found in the method bodies checked so far.
     pub findings: RefCell<Vec<crate::format::Finding>>,
+    // The commands the method body checked last writes, under a style that counts them.
+    pub commands: Cell<usize>,
+    // Whether the method being checked keeps its line count whatever it is.
+    pub pinned: Cell<bool>,
     suppress_hints: Cell<bool>,
     // From this offset to the end of its source line the type check holds nothing to the style.
     // Measured: a macro pastes its argument's spelling into a string (`#define Show(%e) "%e="_%e`),
@@ -2024,6 +2030,8 @@ impl<'a> DocumentEnv<'a> {
             hover_types: RefCell::new(vec![]),
             line_filters: RefCell::new(vec![]),
             findings: RefCell::new(vec![]),
+            commands: Cell::new(0),
+            pinned: Cell::new(false),
             suppress_hints: Cell::new(false),
             unstyled: Cell::new(usize::MAX),
             source_map: None,
@@ -2381,10 +2389,23 @@ impl<'a> CodeEnv<'a> {
     // The style's shape findings of `body`, the method body this env is for, parsed once expanded.
     pub(crate) fn shape(&self, body: &crate::cos::ProcedureBody) {
         if let (Some(style), Some(map)) = (self.base.base.style(), self.base.source_map) {
-            let block = self.procedure_block;
+            let block = self.procedure_block && !self.base.pinned.get();
             let found = crate::format::findings_body(body, block, map, self.offset, style);
             self.base.findings.borrow_mut().extend(found);
+            if style.rules.require_description.is_some() {
+                let commands = super::written_commands(self, either::Left(body));
+                self.base.commands.set(commands);
+            }
         }
+    }
+
+    // Where the text at `offset` of the body stands in the document: at its call for what a
+    // macro expands to, nowhere for an include file's.
+    pub(crate) fn source_start(&self, offset: usize) -> Option<usize> {
+        let (Some(map), at) = (self.base.source_map, self.offset + offset) else {
+            return Some(offset);
+        };
+        Some(map.map_range(at..at + 1)?.0.start)
     }
 }
 

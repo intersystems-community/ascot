@@ -81,6 +81,9 @@ struct Shared<'a> {
     // Set once an `if` branch's checking failed partway (see `check_branch`): the deferred "never
     // read"/"never assigned" reports can't be trusted after that.
     incomplete: Cell<bool>,
+    // Set by a loop: its two passes are not a fixed point, so a constant after it may not be one.
+    // Set from the start in an error handler, which the body's loops can enter.
+    looped: Cell<bool>,
 }
 
 struct LoopContext {
@@ -406,12 +409,12 @@ impl<'a> Flow<'a> {
                 let (assigned, subscript_assigned, new) = match mode {
                     None => {
                         reading_list.insert(Written::new(name.clone(), range), false);
-                        (ty.clone().into(), variadic.then_some(()), true)
+                        (ty.clone().into(), variadic.then_some(Ty::Any).into(), true)
                     }
-                    Some(RefMode::ByRef) => (ty.clone().into(), Some(()), false),
+                    Some(RefMode::ByRef) => (ty.clone().into(), MaybeTy::Plain(Ty::Any), false),
                     // The caller need not pass a value, so there is none until the body assigns
                     // one.
-                    Some(RefMode::Output) => (PowerTy::undefined(), Some(()), false),
+                    Some(RefMode::Output) => (PowerTy::undefined(), MaybeTy::Plain(Ty::Any), false),
                 };
                 if let Some(mode) = mode {
                     ref_params.push(RefParam {
@@ -484,6 +487,7 @@ impl<'a> Flow<'a> {
                 // A handler, or any nested label, may hand what it assigns on to another label or
                 // back to its block, so its deferred reports can't be trusted.
                 incomplete: Cell::new(is_handler || (may_exist && procedure_block)),
+                looped: Cell::new(is_handler),
             }),
             bindings: Some(bindings),
             loop_context: None,
@@ -554,6 +558,7 @@ impl<'a> Flow<'a> {
         env: &CodeEnv,
         handler: impl Fn(&mut Self) -> Result<(), TypeError>,
     ) -> Result<(), QuasiTypeError> {
+        self.shared.looped.set(true);
         let before = self.split();
         let outer = self.loop_context.replace(LoopContext::new(range));
         let result = self.run_loop_passes(range, infinite, env, &before, handler);
@@ -674,8 +679,6 @@ impl<'a> Flow<'a> {
                 }
                 false_branch
             }
-            // A bare `$DATA`-style case value is truthy exactly when it isn't 0.
-            PowerTy::Case { target, .. } => self.split_on(PowerTy::bind(*target), report),
             // Never during priming: deadness here reflects pre-loop bindings a real iteration
             // can still widen (e.g. `Const("")` reassigned in the body), so killing a branch
             // now would wrongly cut the priming walk short.
@@ -784,7 +787,8 @@ impl<'a> Flow<'a> {
             .clone();
         let checked = match (&established.it, it) {
             (Some(wanted), Some(actual)) => {
-                self.shared.env.check_value(&actual, wanted, range, None)
+                self.shared.env.check_value(&actual, wanted, range, None);
+                Ok(())
             }
             (Some(wanted), None) => Err(QuasiTypeError::return_nothing_for_x(
                 wanted.clone(),
@@ -809,6 +813,10 @@ impl<'a> Flow<'a> {
     // Whether a path still runs here: a `Quit`, `Return` or `Throw` on every way in ends it.
     pub(crate) fn is_live(&self) -> bool {
         self.bindings.is_some()
+    }
+
+    pub(crate) fn looped(&self) -> bool {
+        self.shared.looped.get()
     }
 
     // `Throw`, `Halt`, a `Goto` out of the body: this path is done, with none of
@@ -944,7 +952,7 @@ impl<'a> Flow<'a> {
         // Like `Kill`: undefined until set again.
         binding.assigned = PowerTy::undefined();
         binding.assigned_at = HashSet::new();
-        binding.subscript_assigned = None;
+        binding.subscript_assigned = MaybeTy::Undefined;
         if let Some(previous) = previous {
             self.add_soft_diagnostic(
                 TypeError::redundant_new(name, range, Location::new(uri, previous)).into(),
@@ -979,7 +987,7 @@ impl<'a> Flow<'a> {
             binding.new_at = Some(range);
             binding.assigned = PowerTy::undefined();
             binding.assigned_at = HashSet::new();
-            binding.subscript_assigned = None;
+            binding.subscript_assigned = MaybeTy::Undefined;
         }
         self.new_all = true;
         Ok(())
@@ -1057,17 +1065,7 @@ impl<'a> Flow<'a> {
         let binding = self.lookup(name.clone())?;
         let new = binding.new;
         if subs.is_empty() {
-            let declared = binding
-                .declared
-                .as_ref()
-                .map_or(&Ty::Any, |declared| &declared.it);
-            env.check_value(&ty, declared, range, Some(name.clone()))?;
-            if let PowerTy::Plain(MaybeTy::Plain(value) | MaybeTy::Maybe(value)) = &mut ty
-                && (*value == Ty::Any || !env.can_assign_to(value, declared))
-            {
-                *value = declared.clone();
-            }
-            binding.assigned = ty;
+            binding.assign(env, &name, ty, range);
             binding.assigned_at = HashSet::from([range]);
             binding.incoming = false;
             // `or_insert`, not a blind `insert`: the only way this exact (name, range) pair is
@@ -1080,7 +1078,7 @@ impl<'a> Flow<'a> {
                 .entry(Written::new(name.clone(), range))
                 .or_insert(false);
         } else {
-            binding.subscript_assigned = Some(());
+            binding.subscript_assigned = MaybeTy::Plain(Ty::Any);
         }
         self.note_write(&name, new);
         Ok(())
@@ -1120,13 +1118,15 @@ impl<'a> Flow<'a> {
         let node = match source.to_maybe_ty(env) {
             MaybeTy::Undefined => None,
             MaybeTy::Plain(_) => Some(source),
-            MaybeTy::Maybe(_) => Some(env.merge_power_ty(self.handle_get(local.clone())?, source)),
+            MaybeTy::Maybe(ty) => {
+                Some(env.merge_power_ty(self.handle_get(local.clone())?, ty.into()))
+            }
         };
         if let Some(node) = node {
             self.handle_set(local.clone(), node, range)?;
         }
         let binding = self.lookup(local.name.clone())?;
-        binding.subscript_assigned = Some(());
+        binding.subscript_assigned = MaybeTy::Plain(Ty::Any);
         let is_new = binding.new;
         if is_new != Some(true) {
             self.shared.creates.borrow_mut().insert(local.name);
@@ -1137,8 +1137,8 @@ impl<'a> Flow<'a> {
     // A callee may have mutated this variable on our behalf — not a real assignment in the
     // caller's source, so it doesn't need a fresh read to avoid the "unread" lint. Still counts
     // as consuming whatever was pending, and marks the subscript as assigned since every call
-    // site wants both. Ignores `local.subs`: a callee-mutated variable is invalidated wholesale
-    // either way.
+    // site wants both. A subscripted `local` is a node: the variable itself keeps what it held
+    // (measured: after `$LISTDATA(l, 1, x(1))`, `$DATA(x)` is 10).
     pub(crate) fn invalidate(&mut self, local: Local, ty: PowerTy) -> Result<(), QuasiTypeError> {
         self.invalidate_used(local, ty, RefUse::Ref)
     }
@@ -1162,9 +1162,12 @@ impl<'a> Flow<'a> {
         self.note_ref_param(&local.name, used)?;
         self.note_ref_param(&local.name, RefUse::Set)?;
         self.read(&local.name)?;
+        let (env, range) = (self.shared.env, self.current_range);
         let binding = self.lookup(local.name.clone())?;
-        binding.assigned = ty;
-        binding.subscript_assigned = Some(());
+        if local.subs.is_empty() {
+            binding.assign(env, &local.name, ty, range);
+        }
+        binding.subscript_assigned = MaybeTy::Plain(Ty::Any);
         let new = binding.new;
         // Delegating one of our own `Output` params to a callee (`Do Other(.x)`) counts as
         // assigning it — the callee is trusted to write it, same as any other by-ref/output arg.
@@ -1181,7 +1184,7 @@ impl<'a> Flow<'a> {
             let binding = self.lookup(local.name)?;
             binding.assigned = PowerTy::undefined();
             binding.assigned_at = HashSet::new();
-            binding.subscript_assigned = None;
+            binding.subscript_assigned = MaybeTy::Undefined;
             binding.incoming = false;
         }
         Ok(())
@@ -1270,10 +1273,11 @@ impl<'a> Flow<'a> {
         let binding = self.lookup(name)?;
         Ok(if subs.is_empty() {
             binding.assigned.clone()
-        } else if let Some(()) = binding.subscript_assigned {
-            Ty::Any.into()
         } else {
-            PowerTy::undefined()
+            let nodes = binding.subscript_assigned.clone();
+            // Individual subscripts aren't tracked: past a read or probe of one, all count as set.
+            binding.subscript_assigned = nodes.maybe_defined().cloned().into();
+            nodes.into()
         })
     }
 
@@ -1288,7 +1292,7 @@ impl<'a> Flow<'a> {
     }
 
     pub(crate) fn subscriptable(&mut self, name: &str) -> Result<bool, QuasiTypeError> {
-        Ok(self.lookup(name.to_string())?.subscript_assigned.is_some())
+        Ok(self.lookup(name.to_string())?.subscript_assigned != MaybeTy::Undefined)
     }
 
     pub(crate) fn declared_ty(&mut self, name: &str) -> Result<Option<Ty>, QuasiTypeError> {
@@ -1307,7 +1311,7 @@ struct Binding {
     // A set: both sides of a merge usually carry the same pending writes, and a `Vec` doubling
     // on every `If` merge under nested loops is exponential (#42).
     assigned_at: HashSet<bindings::Range>,
-    subscript_assigned: Option<()>,
+    subscript_assigned: MaybeTy,
     private: bool,
     // `None` means two merged branches disagree on whether this was `New`'d.
     new: Option<bool>,
@@ -1326,6 +1330,23 @@ pub(crate) fn is_percent_variable(name: &str) -> bool {
 }
 
 impl Binding {
+    fn assign(&mut self, env: &WorkspaceEnv, name: &str, mut ty: PowerTy, range: bindings::Range) {
+        let declared = self
+            .declared
+            .as_ref()
+            .map_or(&Ty::Any, |declared| &declared.it);
+        env.check_value(&ty, declared, range, Some(name.to_string()));
+        let null = matches!(&ty, PowerTy::Const(Const::String(s)) if s.is_empty());
+        if !null && matches!(ty.to_ty(env), Ok(value) if !env.can_assign_to(&value, declared)) {
+            ty = declared.clone().into();
+        } else if let PowerTy::Plain(MaybeTy::Plain(value) | MaybeTy::Maybe(value)) = &mut ty
+            && (*value == Ty::Any || !env.can_assign_to(value, declared))
+        {
+            *value = declared.clone();
+        }
+        self.assigned = ty;
+    }
+
     fn public(range: bindings::Range) -> Binding {
         Binding {
             assigned_at: HashSet::from([range]),
@@ -1342,7 +1363,7 @@ impl Binding {
                 PowerTy::undefined()
             },
             assigned_at: HashSet::new(),
-            subscript_assigned: exists.then_some(()),
+            subscript_assigned: exists.then_some(Ty::Any).into(),
             private,
             new: Some(new),
             new_at: None,
@@ -1381,7 +1402,8 @@ impl Binding {
             declared,
             assigned: env.merge_power_ty(self.assigned, that.assigned),
             assigned_at: pending,
-            subscript_assigned: self.subscript_assigned.or(that.subscript_assigned),
+            subscript_assigned: env
+                .merge_maybe_ty(self.subscript_assigned, that.subscript_assigned),
             private: self.private,
             new,
             new_at,

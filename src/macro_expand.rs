@@ -404,6 +404,13 @@ impl SourceMap {
         origin.uri.is_none().then_some((range, fidelity))
     }
 
+    // Whether `expanded` is text an include file wrote itself, apart from the macros there.
+    pub(crate) fn in_include(&self, expanded: std::ops::Range<usize>) -> bool {
+        (self.locate_range(expanded)).is_some_and(|(origin, _, fidelity)| {
+            origin.uri.is_some() && fidelity == Fidelity::Exact
+        })
+    }
+
     // The source text a style edit may replace for `expanded`: one run of the document's own text
     // outside every macro call; an empty range is the point where such text ends, or else starts.
     // Measured on IRIS 2026.2: a line break in a call's arguments is MPP5612 and in a `##lit`

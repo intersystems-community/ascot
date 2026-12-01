@@ -396,7 +396,7 @@ fn handle_notification(connection: &Connection, server: &Server, not: Notificati
 fn reconfigure(connection: &Connection, server: &Server, changes: Settings) -> Fallible {
     let workspace = &server.workspace;
     if changes.has_style() {
-        match (changes.style(server.shared_fs)).and_then(|style| workspace.set_style(style)) {
+        match (changes.style(server.shared_fs)).and_then(|style| workspace.set_style(style, None)) {
             Ok(stale) => {
                 server.settings.borrow_mut().style = changes.style.clone();
                 publish_all(connection, workspace, stale)?;
@@ -753,7 +753,7 @@ mod tests {
             vec![
                 notification(
                     "workspace/didChangeConfiguration",
-                    json!({"settings": {"style": {"version": "0.2.0"}}}),
+                    json!({"settings": {"style": {"version": "0.3.0"}}}),
                 ),
                 notification("textDocument/didOpen", json!({"textDocument": document})),
             ],
@@ -762,7 +762,7 @@ mod tests {
         assert_eq!(shown.len(), 1, "{shown:?}");
         assert_eq!(
             shown[0]["message"],
-            r#"style: this style is format "0.2.0"; this ascot reads "0.1.0""#
+            r#"style: this style is format "0.3.0"; this ascot reads "0.2.0""#
         );
         let published = sent_as(&sent, "textDocument/publishDiagnostics");
         assert_eq!(published[0]["diagnostics"][0]["code"], "S2839");

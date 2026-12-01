@@ -53,7 +53,7 @@ pub(crate) struct ProcInfo {
 
 // What the workspace's classes project, by upper-cased schema and name.
 #[derive(Default)]
-struct Index {
+pub(crate) struct Index {
     classes: HashMap<(String, String), String>,
     // Several classes may claim one name; the one with a table wins at lookup.
     tables: HashMap<(String, String), Vec<Table>>,
@@ -70,7 +70,6 @@ enum Table {
 
 #[derive(Default)]
 pub(crate) struct SqlState {
-    index: Option<Index>,
     // A view's or an unknown table's columns are `None`.
     tables: HashMap<String, Lookup<Option<Columns>>>,
     procedures: HashMap<String, Lookup<ProcInfo>>,
@@ -124,14 +123,16 @@ impl<'a> WorkspaceEnv<'a> {
     }
 
     fn with_index<R>(&self, f: impl FnOnce(&Index) -> R) -> R {
-        if self.sql.borrow().index.is_none() {
+        if self.workspace.sql_index.borrow().is_none() {
             let index = self.build_index();
-            self.sql.borrow_mut().index = Some(index);
+            *self.workspace.sql_index.borrow_mut() = Some(index);
         }
-        let state = self.sql.borrow();
-        f(state.index.as_ref().expect("built above"))
+        let index = self.workspace.sql_index.borrow();
+        f(index.as_ref().expect("built above"))
     }
 
+    // The workspace keeps the result until a class document changes: read the classes' own
+    // parses here and nothing else.
     fn build_index(&self) -> Index {
         let mut index = Index::default();
         for (_, uri) in self.workspace.class_uris() {
@@ -172,23 +173,45 @@ impl<'a> WorkspaceEnv<'a> {
         index
     }
 
-    // Whether the class's ancestry reaches `%Persistent`, by name or `ClassType`, or an ancestor
-    // nobody can see, who may.
-    fn projects_table(&self, cls: &str) -> bool {
-        self.ancestry(cls).any(|(name, class)| match class {
-            Some(Class::Workspace(_, details)) => {
-                details.keywords.class_type == Some(bindings::ClassType::Persistent)
+    // `None` when a class nobody can see decides. The class type is the first superclass's
+    // unless the class has its own, whatever `Inheritance` says, and a class with `NoExtent`
+    // has no table though its subclass has (IRIS 2026.2).
+    fn projects_table(&self, cls: &str) -> Option<bool> {
+        let persistent = Some(bindings::ClassType::Persistent);
+        let (mut name, mut seen) = (cls.to_string(), vec![]);
+        while !seen.contains(&name) {
+            match self.resolve(&name) {
+                Some(Class::Workspace(_, details)) => {
+                    if name == cls && details.keywords.no_extent {
+                        return Some(false);
+                    }
+                    if let Some(class_type) = details.keywords.class_type {
+                        return Some(class_type == persistent);
+                    }
+                    let Some(first) = details.extends.first() else {
+                        return Some(false);
+                    };
+                    seen.push(name.clone());
+                    name = self.qualify_class_name(&first.it, Some(&name));
+                }
+                // Its class type is the compiled one, inherited already.
+                Some(Class::Iris(info)) => return Some(info.class_type == persistent),
+                Some(Class::Unknown(_)) | None if name == "%Library.Persistent" => {
+                    return Some(true);
+                }
+                Some(Class::Unknown(_)) | None => return (name == cls).then_some(false),
             }
-            Some(Class::Iris(info)) => info.class_type == Some(bindings::ClassType::Persistent),
-            Some(Class::Unknown(_)) | None => name == "%Library.Persistent" || name != cls,
-        })
+        }
+        // A cycle of superclasses.
+        Some(false)
     }
 
-    // Likewise for `%SerialObject`, whose properties flatten into the table of a class using it.
+    // Whether the class's ancestry reaches `%SerialObject`, by name or `ClassType`, or an ancestor
+    // nobody can see, who may: its properties flatten into the table of a class using it.
     fn is_serial(&self, cls: &str) -> bool {
         for (name, class) in self.ancestry(cls) {
             let class_type = match class {
-                Some(Class::Workspace(_, details)) => details.keywords.class_type,
+                Some(Class::Workspace(_, details)) => details.keywords.class_type.flatten(),
                 Some(Class::Iris(info)) => info.class_type,
                 Some(Class::Unknown(_)) | None => {
                     return name == "%Library.SerialObject"
@@ -263,7 +286,7 @@ impl<'a> WorkspaceEnv<'a> {
             .into_iter()
             .find(|candidate| match candidate {
                 Table::View(cls) => self.resolve(cls).is_some(),
-                Table::Class(cls) => self.projects_table(cls),
+                Table::Class(cls) => self.projects_table(cls) != Some(false),
             })
     }
 
@@ -281,7 +304,7 @@ impl<'a> WorkspaceEnv<'a> {
                 };
                 if is_view {
                     Lookup::Found(Table::View(cls))
-                } else if self.projects_table(&cls) {
+                } else if self.projects_table(&cls) != Some(false) {
                     Lookup::Found(Table::Class(cls))
                 } else {
                     Lookup::Missing

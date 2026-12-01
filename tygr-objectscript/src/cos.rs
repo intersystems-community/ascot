@@ -85,8 +85,8 @@ pub type SGap1 = Raw<Vec1<SGapUnit>>;
 
 #[derive(Grammar, Clone)]
 pub struct LineComment {
-    start: LineCommentStart,
-    content: StringOf<IsNotNL>,
+    pub start: LineCommentStart,
+    pub content: StringOf<IsNotNL>,
 }
 
 #[derive(Grammar)]
@@ -124,6 +124,21 @@ fn range_comment(gap: &SGap) -> Option<String> {
     (!text.contains('\n')).then(|| text.to_string())
 }
 
+/// What the text between two neighbours on a command line or on two holds.
+#[derive(Grammar)]
+pub enum GapUnit {
+    Blank(StringOf1<IsNotLineBreakingWhitespace>),
+    Break(StringEq!("\n")),
+    Range(RangeComment),
+    Line(LineComment),
+}
+
+/// The blanks, line breaks and comments `text` starts with: a gap ends where anything else
+/// stands, as a command, a brace, a `#` line, a label or the dots of a dotted line.
+pub fn gap_units(text: &str) -> Vec<Ranged<GapUnit>> {
+    Vec::parse_prefix(text).map_or(vec![], |(units, _)| units)
+}
+
 pub type MGap = Raw<Vec<MGapUnit>>;
 
 #[derive(Grammar)]
@@ -142,10 +157,10 @@ pub enum LGapNL {
 
 #[derive(Grammar)]
 #[tygr(inline)]
-pub enum LGap1Enum {
+pub enum LGap1Enum<Label = Option<SubroutineHeader>> {
     MultiLine {
         line_i: Vec1<(SGap, Periods, LGapNL)>,
-        line_z: (Option<SubroutineHeader>, SGap1, Periods),
+        line_z: (Label, SGap1, Periods),
     },
     Inline(SGap1),
 }
@@ -153,6 +168,10 @@ pub enum LGap1Enum {
 pub type LGap1 = Raw<LGap1Enum>;
 
 pub type LGap = Option<LGap1>;
+
+// No label stands before a block's `{`: IRIS refuses `If x` then `Lbl {` (ERROR #1026), and
+// after a bare `Else` such a line opens a procedure.
+pub type BGap = Option<Raw<LGap1Enum<()>>>;
 
 #[derive(Grammar, Clone)]
 #[tygr(inline)]
@@ -1199,12 +1218,12 @@ pub trait CommandLike {
 
 #[derive(Grammar)]
 pub enum CatchTarget {
-    NoWrap(Variable),
-    Wrap(Paren<Variable>),
+    NoWrap(Ranged<Variable>),
+    Wrap(Paren<Ranged<Variable>>),
 }
 
 impl Deref for CatchTarget {
-    type Target = Variable;
+    type Target = Ranged<Variable>;
 
     fn deref(&self) -> &Self::Target {
         match self {
@@ -1518,7 +1537,7 @@ pub enum DimType {
 
 #[derive(Grammar)]
 pub struct ForIterator {
-    pub var: Variable,
+    pub var: Ranged<Variable>,
     pub eq: SGapXMGap<StringEq!("=")>,
     pub specs: VecSep<ForSpec, CommaSep<SGap, MGap>>,
 }
@@ -1674,7 +1693,7 @@ pub struct LockNameType {
 
 // A braced block after a command, `Gap` the whitespace the command allows before the `{`.
 #[derive(Grammar)]
-pub struct CurryBlock<Gap = LGap> {
+pub struct CurryBlock<Gap = BGap> {
     // It starts where the command's own text ended.
     pub gap: Ranged<Gap>,
     pub block: Box<Ranged<Brace<Box<ProcedureBody>>>>,
@@ -1963,7 +1982,7 @@ pub type Space = Hidden<StringOf<IsWhitespace>>;
 pub type Space1 = Hidden<StringOf1<IsWhitespace>>;
 
 #[derive(Grammar, Clone)]
-pub struct RangeComment(Raw<(StringEq!("/*"), StringEndsWith<StringEq!("*/")>)>);
+pub struct RangeComment(pub Raw<(StringEq!("/*"), StringEndsWith<StringEq!("*/")>)>);
 
 #[derive(Grammar, Clone)]
 pub struct BareNL(StringEq!("\n"));
@@ -3729,8 +3748,9 @@ pub struct TryCommand {
     pub dims: Option<TryDims>,
     gap: MGap,
     pub kw_catch: Ranged<KwCatch>,
-    pub g3: SGap,
-    pub catch_target: Option<CatchTarget>,
+    pub catch_target: Option<Prefix<SGap, CatchTarget>>,
+    // IRIS refuses a command in place of a `Catch`'s block (ERROR #1045).
+    braces: FollowedBy<(BGap, StringEq!("{"))>,
     pub b2: Ranged<Block>,
 }
 
