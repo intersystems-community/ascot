@@ -475,11 +475,7 @@ impl MethodDetails {
             relocate_local(range, related, &source_map, env.uri(), &shifter)
         };
         for mut diagnostic in env.base.soft_diagnostics_since(diagnostics_mark) {
-            let fidelity = relocate(&mut diagnostic.range, &mut diagnostic.related_information);
-            // A style finding in a macro's own text is its spelling, not the document's.
-            if fidelity == Some(Fidelity::Inexact) && diagnostic.code.starts_with('S') {
-                continue;
-            }
+            relocate(&mut diagnostic.range, &mut diagnostic.related_information);
             env.base.add_soft_diagnostic(diagnostic);
         }
         for (source, mut target) in relocate_method_ranged(
@@ -979,7 +975,7 @@ pub(crate) trait CommaList<T> {
     fn items(&self, env: &CodeEnv<'_>) -> std::slice::Iter<'_, T>;
 }
 
-impl<T, B, A> CommaList<T> for VecSep<T, CommaSep<B, A>> {
+impl<T: Print, B: Print, A: Print> CommaList<T> for VecSep<T, CommaSep<B, A>> {
     fn check_commas(&self, env: &CodeEnv<'_>) {
         report_style(env, std::iter::empty(), &cos::commas_of(self));
     }
@@ -1324,28 +1320,21 @@ pub(crate) fn report_style(
     };
     for kw in keywords {
         if let Some(expected) = style.keywords.expected(&kw) {
-            let range = env.span(kw.start, kw.start + kw.text.len());
-            env.soft_diagnostic(keyword_style(&kw, &expected).at(range));
+            let at = kw.start..kw.start + kw.text.len();
+            env.finding(keyword_style(&kw, &expected), at.clone(), at, &expected);
         }
     }
-    // One space after and none before, or none on either side; a comma whose whitespace holds a
-    // line break is layout, not spacing.
+    // One space after and none before, or none on either side.
     let Some(space_after) = style.rules.space_after_comma else {
         return;
     };
     for comma in commas {
-        let (start, end) = (comma.start - comma.before, comma.start + 1 + comma.after);
-        if env.position(start).line != env.position(end).line {
-            continue;
-        }
         if comma.before != 0 || comma.after != usize::from(space_after) {
-            let range = env.span(comma.start, comma.start + 1);
-            env.soft_diagnostic(
-                TypeErrorKind::CommaSpacing {
-                    wanted: CommaSpace(space_after),
-                }
-                .at(range),
-            );
+            let at = comma.start..comma.start + 1;
+            let spot = comma.start - comma.before..comma.start + 1 + comma.after;
+            let wanted = CommaSpace(space_after);
+            let fix = if space_after { ", " } else { "," };
+            env.finding(TypeErrorKind::CommaSpacing { wanted }, at, spot, fix);
         }
     }
 }
@@ -1974,6 +1963,7 @@ impl CheckCommandInner for cos::Command {
                 })
             }
             cos::Command::CallMacro(x) => {
+                env.unstyle(x.name.0.start);
                 // Its body is not read, and may set a variable it is given.
                 for arg in x.args.iter().flat_map(|args| args.items.iter()) {
                     let name = arg.print().trim().to_string();
@@ -2352,8 +2342,12 @@ fn check_and<'a, T: Grammar>(
     report_always: bool,
 ) -> Result<Flow<'a>, TypeError> {
     let first = first.as_ref().map(Deref::deref);
-    let commas: Vec<CommaAt> = remaining.iter().map(|cnd| (&cnd.comma).into()).collect();
-    report_style(env, std::iter::empty(), &commas);
+    // A comma that `conditionAnd` wants replaced is not respaced.
+    let and = env.style().and_then(|style| style.rules.condition_and);
+    if and != Some(bindings::AndOperator::DoubleAmpersand) {
+        let commas = remaining.iter().filter_map(|cnd| CommaAt::at(&cnd.comma));
+        report_style(env, std::iter::empty(), &commas.collect::<Vec<_>>());
+    }
     let mut if_false = split_on_conjunction(first, env, if_true, report_always)?;
     let mut remaining = remaining.iter();
     while let Some(cnd) = remaining.next().filter(|_| if_true.is_live()) {
@@ -4029,8 +4023,11 @@ fn check_macro_arg_as_expr<'a>(
             reason: "expected an expression".into(),
         })
     })?;
-    let expr = expr.into_inner();
-    Ok(expr.to_ty(&env.shifted(arg.start), flow).map(drop)?)
+    let (expr, env) = (expr.into_inner(), env.shifted(arg.start));
+    let styled = env.unstyle(0);
+    let ty = expr.to_ty(&env, flow);
+    env.restyle(styled);
+    Ok(ty.map(drop)?)
 }
 
 impl CheckExprInner for Variable {

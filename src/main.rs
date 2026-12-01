@@ -109,16 +109,17 @@ enum Command {
     #[cfg(feature = "format")]
     /// Rewrite .cls/.mac/.int files to a style
     ///
-    /// Spells command keywords as the style's `command` rules say and indents lines as the
-    /// `indent` rule says, anywhere. Puts a block's braces, its first command and an `Else`,
-    /// `ElseIf` or `Catch` after it on a line of their own or not, as `openBrace` and
-    /// `closeBrace` say, adding or removing a line only where no `Label+offset` can reach: in a
-    /// class, in a method that is a procedure block, unless a method that is none comes after it
-    /// by name; in a routine, in a procedure that no label, command line or comment line outside
-    /// a procedure follows (a `#;` or `##;` comment, a `///` at column 0 and an include file's
-    /// `;` or `//` comment leave no line and do not count). Without the `indent` rule's unit, no
-    /// line is added. Fixes what `-d` and the `@ascot:` lines leave reported. Files are rewritten
-    /// in place.
+    /// Spells command keywords, function names and system variables as the style's `command`,
+    /// `function` and `variable` rules say, spaces a list's commas as `spaceAfterComma` says and
+    /// indents lines as the `indent` rule says, anywhere. Puts a block's braces, its first
+    /// command and an `Else`, `ElseIf` or `Catch` after it on a line of their own or not, as
+    /// `openBrace` and `closeBrace` say, adding or removing a line only where no `Label+offset`
+    /// can reach: in a class, in a method that is a procedure block, unless a method that is none
+    /// comes after it by name; in a routine, in a procedure that no label, command line or
+    /// comment line outside a procedure follows (a `#;` or `##;` comment, a `///` at column 0
+    /// and an include file's `;` or `//` comment leave no line and do not count). Without the
+    /// `indent` rule's unit, no line is added. Fixes what `-d` and the `@ascot:` lines leave
+    /// reported. Files are rewritten in place.
     ///
     /// The files are loaded and checked as `analyze` does: the code is read as IRIS compiles it,
     /// with its macros expanded. What a macro generates and a macro call's arguments are left

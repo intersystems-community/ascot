@@ -32,6 +32,7 @@ use crate::details::{
 use crate::diagnostic_filter::Filter;
 use crate::{
     Definitions, DocKind, MacroDefinitions, Name, SourceMap, WorkspaceStruct, bindings,
+    format::{Finding, Span},
     macro_expand::Fidelity,
 };
 use std::marker::PhantomData;
@@ -2021,6 +2022,10 @@ pub struct DocumentEnv<'a> {
     // Whether the method being checked keeps its line count whatever it is.
     pub pinned: Cell<bool>,
     suppress_hints: Cell<bool>,
+    // From this offset to the end of its source line the type check holds nothing to the style.
+    // Measured: a macro pastes its argument's spelling into a string (`#define Show(%e) "%e="_%e`),
+    // and one IRIS computes can quote the rest of its line, past the `}` of a block on that line.
+    unstyled: Cell<usize>,
     // How the text `olc` indexes was expanded from the document, when it was.
     source_map: Option<&'a SourceMap>,
 }
@@ -2038,6 +2043,7 @@ impl<'a> DocumentEnv<'a> {
             commands: Cell::new(0),
             pinned: Cell::new(false),
             suppress_hints: Cell::new(false),
+            unstyled: Cell::new(usize::MAX),
             source_map: None,
         }
     }
@@ -2358,6 +2364,32 @@ impl<'a> CodeEnv<'a> {
         };
         let (_, fidelity) = map.map_range(node.start + self.offset..node.end + self.offset)?;
         Some(fidelity)
+    }
+
+    // The type check's style finding at `at`: `fix` in place of `spot` satisfies the rule. A
+    // priming pass records nothing, as for hints.
+    pub(crate) fn finding(&self, kind: TypeErrorKind, at: Span, spot: Span, fix: &str) {
+        let shifted = |span: Span| span.start + self.offset..span.end + self.offset;
+        let (at, from) = (shifted(at), self.base.unstyled.get());
+        let line = |offset| match self.base.source_map {
+            Some(map) => map.source_line(offset),
+            None => Some(self.base.olc.position(offset).line),
+        };
+        if self.base.suppress_hints.get() || from <= at.start && line(from) == line(at.start) {
+            return;
+        }
+        let fix = Some(fix.to_string());
+        let found = Finding::of(self.base.source_map, kind, at, shifted(spot), fix);
+        self.base.findings.borrow_mut().extend(found);
+    }
+
+    // Leaves the text from `from` to the end of its source line unstyled; gives what held before.
+    pub(crate) fn unstyle(&self, from: usize) -> usize {
+        self.base.unstyled.replace(self.offset + from)
+    }
+
+    pub(crate) fn restyle(&self, was: usize) {
+        self.base.unstyled.set(was)
     }
 
     pub(crate) fn expanded_before(&self, offset: usize) -> &str {

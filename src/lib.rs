@@ -873,7 +873,8 @@ impl WorkspaceStruct {
                 diagnostics.extend(self.duplicate_class_name_diagnostic(uri, cls.name.range));
                 diagnostics.extend(env.soft_diagnostics());
                 let found = doc_env.findings.take();
-                let fixes = format::fixes(found, &text, &olc, &mut diagnostics).into();
+                let fixes =
+                    format::fixes(found, &text, &olc, format::CLASS_LINE, &mut diagnostics).into();
                 let hints = doc_env.inlay_hints.into_inner();
                 let hover_types = doc_env.hover_types.into_inner();
                 let line_filters = doc_env.line_filters.into_inner().into_iter().collect();
@@ -899,8 +900,10 @@ impl WorkspaceStruct {
                 let mut fixes = Arc::default();
                 if let Some(style) = &self.style {
                     let text = self.doc_text(uri).unwrap_or_default();
-                    let found = format::findings_rtn(&rtn.routine, &rtn.map, style);
-                    fixes = format::fixes(found, &text, &OLC::new(&text), &mut diagnostics).into();
+                    let mut found = format::findings_rtn(&rtn.routine, &rtn.map, style);
+                    found.extend(doc_env.findings.take());
+                    let (olc, limit) = (OLC::new(&text), format::ROUTINE_LINE);
+                    fixes = format::fixes(found, &text, &olc, limit, &mut diagnostics).into();
                 }
                 // Hints only strictly inside source text; hovers and references at its edges too.
                 let hints = doc_env
