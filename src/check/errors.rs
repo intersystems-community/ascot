@@ -590,6 +590,26 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Label '{label}' is inside braces, where ascot does not follow labels, so the checks after it may be incomplete"]
     LabelInBlock { label: String },
+    /// The label `Next` stands inside the braces of the `For` loop. IRIS compiles and runs such
+    /// code. ascot does not check a loop that holds a label: nothing inside the loop is reported,
+    /// and after it every variable may hold any value. Move the label out of the loop, or
+    /// replace the `Goto` with a `Continue`, to have the loop checked.
+    ///
+    /// ```objectscript compiles
+    /// ROUTINE Demo.LabelInLoop
+    /// Main(count)
+    ///     For i = 1:1:count { //! A9472
+    /// Next
+    ///         Set i = i + 1
+    ///         If i # 3 = 0 Goto Next
+    ///         Write i, !
+    ///     }
+    ///     Quit
+    /// ```
+    #[code = "A9472"]
+    #[severity = Information]
+    #[message = "This loop holds a label inside its braces; ascot does not check such a loop"]
+    LabelInLoop,
     /// `Label^Routine` or `^Routine` names a routine that is not in the workspace. With
     /// `--iris none` there is no IRIS instance to look it up in, so ascot cannot check the call's
     /// label or arguments. IRIS compiles the call, and raises `<NOROUTINE>` when it runs if the
@@ -1127,7 +1147,8 @@ type_error_kinds! {
     /// and in the packages the class imports. It is also looked for in the schemas that a `#import`
     /// or `#sqlcompile path` above the statement names. In a routine, the schema is `SQLUser` until
     /// the first `#import`. IRIS compiles the class or routine, and the statement gets SQLCODE -30
-    /// when it runs. Spell the table as its class projects it, or add the class to the workspace.
+    /// when it runs. The nearest tables of the workspace follow as suggestions. Spell the table as
+    /// its class projects it, or add the class to the workspace.
     ///
     /// ```objectscript env=none compiles
     /// Class Demo.SqlTableNotFound
@@ -1143,14 +1164,17 @@ type_error_kinds! {
     /// ```
     #[code = "A3261"]
     #[severity = Error]
-    #[message = "Table '{table}' not found; the statement gets SQLCODE -30 when it runs"]
-    SqlTableNotFound { table: String },
+    #[message = "Table '{table}' not found; the statement gets SQLCODE -30 when it runs{suggestions}"]
+    SqlTableNotFound {
+        table: String,
+        suggestions: Suggestions,
+    },
     /// An embedded SQL statement names a column that none of its tables has. A table's columns are
     /// the properties of its class, inherited ones included, each under its own name, or its
     /// `SqlFieldName` instead. A serial property's fields are columns named `Property_Field`. The
     /// row ID column is `ID`, or the class's `SqlRowIdName` instead. IRIS compiles the class or
-    /// routine, and the statement gets SQLCODE -29 when it runs. Spell the column as the class
-    /// projects it.
+    /// routine, and the statement gets SQLCODE -29 when it runs. The nearest columns of the tables
+    /// follow as suggestions. Spell the column as the class projects it.
     ///
     /// ```objectscript
     /// Class Demo.SqlPerson Extends %Persistent
@@ -1177,8 +1201,12 @@ type_error_kinds! {
     /// ```
     #[code = "A7340"]
     #[severity = Error]
-    #[message = "Field '{field}' not found in the applicable tables ({tables}); the statement gets SQLCODE -29 when it runs"]
-    SqlFieldNotFound { field: String, tables: String },
+    #[message = "Field '{field}' not found in the applicable tables ({tables}); the statement gets SQLCODE -29 when it runs{suggestions}"]
+    SqlFieldNotFound {
+        field: String,
+        tables: String,
+        suggestions: Suggestions,
+    },
     /// The label in `label.column` or `label.*` is neither a table of the statement nor an alias of
     /// one. A table given an alias goes by the alias alone. IRIS compiles the class or routine, and
     /// the statement gets SQLCODE -23 when it runs. In a cursor's `SELECT`, the class fails to
@@ -1219,8 +1247,8 @@ type_error_kinds! {
     /// table-valued function written without a schema only when it has a single schema to search.
     /// IRIS refuses to compile a `CALL` (SQLCODE -428). For a function or table-valued function,
     /// IRIS compiles the class or routine, and the statement gets SQLCODE -359 or -30 when it runs.
-    /// In a cursor's `SELECT`, the class fails to compile instead. Fix the name, or mark the member
-    /// `SqlProc`.
+    /// In a cursor's `SELECT`, the class fails to compile instead. The nearest stored procedures of
+    /// the workspace follow as suggestions. Fix the name, or mark the member `SqlProc`.
     ///
     /// ```objectscript env=none
     /// Class Demo.SqlProcedureNotFound
@@ -1241,8 +1269,12 @@ type_error_kinds! {
     /// ```
     #[code = "A2957"]
     #[severity = Error]
-    #[message = "No {used} '{name}': no method or class query of the schema's package is SqlProc under that name"]
-    SqlProcedureNotFound { name: String, used: SqlProcedureUse },
+    #[message = "No {used} '{name}': no method or class query of the schema's package is SqlProc under that name{suggestions}"]
+    SqlProcedureNotFound {
+        name: String,
+        used: SqlProcedureUse,
+        suggestions: Suggestions,
+    },
     /// An embedded SQL statement uses a class query's stored procedure as a function, or a method's
     /// as a table-valued function in `FROM`. IRIS compiles the class or routine, and the statement
     /// fails when it runs. It gets SQLCODE -357 for a class query used as a function, and SQLCODE
@@ -1813,7 +1845,8 @@ type_error_kinds! {
     Unreachable,
     /// Every value the condition can hold is true, or every one is false, so one branch of the
     /// `If`, `ElseIf` or postconditional never runs. IRIS compiles and runs the code as written.
-    /// Remove the test, or let the value vary.
+    /// Remove the test, or let the value vary. Inside a loop, a condition that the first
+    /// iterations do not reach is not reported.
     ///
     /// ```objectscript compiles
     /// Class Demo.ConditionAlways
