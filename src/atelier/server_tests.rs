@@ -321,9 +321,10 @@ mod current_answers {
             character: 20,
         };
         let range = bindings::Range { start: at, end: at };
-        let calls: [(&dyn Fn(), bool); 8] = [
+        let calls: [(&dyn Fn(), bool); 9] = [
             (&|| drop(workspace.diagnostics(uri())), true),
             (&|| drop(workspace.inlay_hint(uri(), range)), true),
+            (&|| drop(workspace.format(uri())), true),
             (&|| drop(workspace.code_actions(uri(), range)), true),
             (&|| drop(workspace.definition(uri(), at)), true),
             (&|| drop(workspace.references(uri(), at, false)), true),
@@ -374,7 +375,6 @@ mod current_answers {
         server.requests();
         server.class("Lib.A", "v2", &["Bar"]);
         with(&server, "t2", 1);
-        workspace.format("Use.mac".to_string());
         workspace.query_cls("Lib".to_string());
         workspace.query_mem("Lib.A".to_string(), String::new());
         workspace.set_style(None, None).unwrap();

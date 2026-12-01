@@ -1272,6 +1272,7 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     fn format(&self, uri: String) -> Option<Vec<bindings::TextEdit>> {
+        self.begin_request();
         let this = self.borrow();
         let text = this.doc_text(&uri)?;
         if this.generated(&uri) || this.style.is_none() {
