@@ -422,11 +422,15 @@ impl CheckExprInner for cos::FunctionCall {
                     flow.add_soft_diagnostic(TypeErrorKind::CaseWithoutArms.into());
                     return Ok(Ty::Any.into());
                 }
-                let branches = branches
-                    .iter()
-                    .map(|(value, then)| (Taken::Equal(&target, value), *then))
-                    .chain(default.map(|then| (Taken::Always, then)));
-                let (ty, exhaustive) = check_branches(env, flow, branches)?;
+                // Every case value is evaluated, whichever arm is taken (measured).
+                let mut taken = vec![];
+                for (value, then) in branches {
+                    let ty = value.to_ranged_power_ty(env, flow)?;
+                    ranged_quasi_ty_to_ty(env, flow, &ty, Some(&|| value.print()))?;
+                    taken.push((Taken::Equal(&target, ty.into_inner()), then));
+                }
+                taken.extend(default.map(|then| (Taken::Always, then)));
+                let (ty, exhaustive) = check_branches(env, flow, taken)?;
                 if !exhaustive {
                     flow.add_soft_diagnostic(TypeErrorKind::CaseWithoutDefault.into());
                 }
@@ -1561,7 +1565,7 @@ fn check_compile<'a>(
 // What takes a branch of `$SELECT` or `$CASE`.
 enum Taken<'e> {
     If(&'e Ranged<Expr>),
-    Equal(&'e PowerTy, &'e Ranged<Expr>),
+    Equal(&'e PowerTy, PowerTy),
     Always,
 }
 
@@ -1579,7 +1583,13 @@ fn check_branches<'a, 'e>(
     let mut taken = vec![];
     let mut values = None;
     let mut covered = vec![];
+    let reached = flow.is_live();
     for (condition, value) in branches {
+        // The arms after one that is always taken are not evaluated.
+        if reached && !flow.is_live() {
+            exhaustive = true;
+            break;
+        }
         let condition = match condition {
             Taken::If(condition) => {
                 let ty = condition.to_ranged_power_ty(env, flow)?;
@@ -1589,12 +1599,14 @@ fn check_branches<'a, 'e>(
                 ty.into_inner()
             }
             Taken::Equal(target, this) => {
-                let ty = this.to_ranged_power_ty(env, flow)?;
-                ranged_quasi_ty_to_ty(env, flow, &ty, Some(&|| this.print()))?;
-                let this = ty.into_inner();
                 values.get_or_insert_with(|| values_of(env, target));
                 covered.extend(consts(&this).into_iter().flatten().cloned());
-                related(target, TermOp::Eq, &this).unwrap_or_else(|| PowerTy::from("%Boolean"))
+                related(target, TermOp::Eq, &this).unwrap_or_else(|| match (target, &this) {
+                    (PowerTy::Const(x), PowerTy::Const(y)) => {
+                        PowerTy::Const(x.same_value(y).into())
+                    }
+                    _ => PowerTy::from("%Boolean"),
+                })
             }
             Taken::Always => PowerTy::Const(Const::from(true)),
         };
