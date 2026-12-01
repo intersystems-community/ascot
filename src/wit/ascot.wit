@@ -210,6 +210,8 @@ interface common {
         %import: option<list<string>>,
         // A uri the host understands (e.g. `isfs://`), handed back for go-to-definition and hover.
         uri: option<string>,
+        // From IRIS the compiled class type, inherited when the class has no `ClassType` of its
+        // own: a class with `none` there projects no SQL table, whatever it extends.
         class-type: option<class-type>,
         deprecated: bool,
         // `[ Abstract ]`: never instantiated itself, so a value of this type is some subclass's.
