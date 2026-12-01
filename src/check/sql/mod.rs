@@ -75,6 +75,10 @@ pub(crate) trait Resolver {
     }
     fn table(&self, schema: &str, table: &str) -> Lookup<Option<Columns>>;
     fn procedure(&self, schema: &str, name: &str) -> Lookup<Option<ProcInfo>>;
+    // The tables, or the stored procedures, the workspace projects, each with its schema.
+    fn names(&self, _procedures: bool) -> Vec<(String, String)> {
+        vec![]
+    }
     fn report(&self, kind: TypeErrorKind, range: &Range<usize>);
 }
 
@@ -839,7 +843,10 @@ mod tests {
             .collect();
         assert_eq!(
             missing,
-            ["Table 'Test.Late' not found; the statement gets SQLCODE -30 when it runs"]
+            [
+                "Table 'Test.Late' not found; the statement gets SQLCODE -30 when it runs; did you \
+                 mean: Test.Local?"
+            ]
         );
     }
 

@@ -1145,7 +1145,8 @@ type_error_kinds! {
     /// unqualified table is in the class's own schema or an imported package's, or in a schema a
     /// `#import` or `#sqlcompile path` above it names; a routine's own is `SQLUser` until its first
     /// `#import`. IRIS compiles the class or routine, and the statement gets SQLCODE -30 when it
-    /// runs. Spell the table as its class projects it, or add the class to the workspace.
+    /// runs. The nearest tables of the workspace follow as suggestions. Spell the table as its
+    /// class projects it, or add the class to the workspace.
     ///
     /// ```objectscript env=none compiles
     /// Class Demo.SqlTableNotFound
@@ -1161,14 +1162,17 @@ type_error_kinds! {
     /// ```
     #[code = "A3261"]
     #[severity = Error]
-    #[message = "Table '{table}' not found; the statement gets SQLCODE -30 when it runs"]
-    SqlTableNotFound { table: String },
+    #[message = "Table '{table}' not found; the statement gets SQLCODE -30 when it runs{suggestions}"]
+    SqlTableNotFound {
+        table: String,
+        suggestions: Suggestions,
+    },
     /// An embedded SQL statement names a column that none of its tables has. A table's columns are
     /// the properties of its class, inherited ones included, each under its own name, or its
     /// `SqlFieldName` instead. A serial property's fields are columns named `Property_Field`. The
     /// row ID column is `ID`, or the class's `SqlRowIdName` instead. IRIS compiles the class or
-    /// routine, and the statement gets SQLCODE -29 when it runs. Spell the column as the class
-    /// projects it.
+    /// routine, and the statement gets SQLCODE -29 when it runs. The nearest columns of the tables
+    /// follow as suggestions. Spell the column as the class projects it.
     ///
     /// ```objectscript
     /// Class Demo.SqlPerson Extends %Persistent
@@ -1195,8 +1199,12 @@ type_error_kinds! {
     /// ```
     #[code = "A7340"]
     #[severity = Error]
-    #[message = "Field '{field}' not found in the applicable tables ({tables}); the statement gets SQLCODE -29 when it runs"]
-    SqlFieldNotFound { field: String, tables: String },
+    #[message = "Field '{field}' not found in the applicable tables ({tables}); the statement gets SQLCODE -29 when it runs{suggestions}"]
+    SqlFieldNotFound {
+        field: String,
+        tables: String,
+        suggestions: Suggestions,
+    },
     /// The label in `label.column` or `label.*` is neither a table of the statement nor an alias of
     /// one. A table given an alias goes by the alias alone. IRIS compiles the class or routine, and
     /// the statement gets SQLCODE -23 when it runs. In a cursor's `SELECT`, the class fails to
@@ -1236,8 +1244,9 @@ type_error_kinds! {
     /// `NoExtent`. A leading `%` is spelled `sys_`. IRIS refuses to compile a `CALL` (SQLCODE
     /// -428). For a function or table-valued function, IRIS compiles the class or routine, and the
     /// statement gets SQLCODE -359 or -30 when it runs. In a cursor's `SELECT`, the class fails to
-    /// compile instead. Fix the name, or mark the member `SqlProc`. Without a schema, IRIS finds a
-    /// table-valued function only where it searches one schema.
+    /// compile instead. The nearest stored procedures of the workspace follow as suggestions. Fix
+    /// the name, or mark the member `SqlProc`. Without a schema, IRIS finds a table-valued
+    /// function only where it searches one schema.
     ///
     /// ```objectscript env=none
     /// Class Demo.SqlProcedureNotFound
@@ -1258,8 +1267,12 @@ type_error_kinds! {
     /// ```
     #[code = "A2957"]
     #[severity = Error]
-    #[message = "No {used} '{name}': no method or class query of the schema's package is SqlProc under that name"]
-    SqlProcedureNotFound { name: String, used: SqlProcedureUse },
+    #[message = "No {used} '{name}': no method or class query of the schema's package is SqlProc under that name{suggestions}"]
+    SqlProcedureNotFound {
+        name: String,
+        used: SqlProcedureUse,
+        suggestions: Suggestions,
+    },
     /// An embedded SQL statement uses a class query's stored procedure as a function, or a method's
     /// as a table-valued function in `FROM`. IRIS compiles the class or routine, and the statement
     /// fails when it runs. It gets SQLCODE -357 for a class query used as a function, and SQLCODE
