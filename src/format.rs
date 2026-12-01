@@ -360,7 +360,7 @@ impl<'a> Pass<'a> {
             };
             let at = kw.start..kw.start + kw.text.len();
             let kind = keyword_style(&kw, &expected);
-            self.report(kind, at.clone(), at, ctx.block.then_some(expected));
+            self.report(kind, at.clone(), at, Some(expected));
         }
         let in_loop = Ctx {
             in_loop: true,

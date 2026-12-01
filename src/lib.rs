@@ -3115,17 +3115,21 @@ mod tests {
     }
 
     #[test]
-    fn a_style_finding_outside_a_procedure_block_has_no_quick_fix() {
-        let workspace = styled(r#"{"command": {"case": "pascal"}}"#);
+    fn outside_a_procedure_block_a_keyword_has_a_quick_fix_and_a_brace_has_none() {
+        let workspace =
+            styled(r#"{"command": {"case": "pascal"}, "openBrace": {"newlineBefore": false}}"#);
         let uri = "Plain.mac".to_string();
         workspace.open(
             uri.clone(),
-            "ROUTINE Plain\nf\n set x = 1\n Quit\n".to_string(),
+            "ROUTINE Plain\nf\n set x = 1\n If x\n {\n }\n Quit\n".to_string(),
         );
         let diagnostics = workspace.diagnostics(uri.clone());
-        let found = diagnostics.iter().find(|d| d.code == "S2839");
-        let found = found.unwrap_or_else(|| panic!("{diagnostics:?}"));
-        assert!(workspace.code_actions(uri, found.range).is_empty());
+        let fixes = |code: &str| {
+            let found = diagnostics.iter().find(|d| d.code == code);
+            let found = found.unwrap_or_else(|| panic!("{diagnostics:?}"));
+            workspace.code_actions(uri.clone(), found.range).len()
+        };
+        assert_eq!((fixes("S2839"), fixes("S8215")), (1, 0));
     }
 
     #[test]
