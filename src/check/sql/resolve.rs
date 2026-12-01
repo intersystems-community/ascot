@@ -6,12 +6,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::bindings::{self, Cardinality, CollectionKind, MemberKind};
+use crate::bindings::{self, Cardinality, CollectionKind, Location, MemberKind};
 use crate::check::env::{Class, CodeEnv, WorkspaceEnv};
-use crate::check::errors::{ArgCount, SqlMemberKind, SqlProcedureUse, TypeErrorKind};
+use crate::check::errors::{ArgCount, SqlMemberKind, SqlProcedureUse, TypeError, TypeErrorKind};
 use crate::check::flow::Flow;
 use crate::check::types::{ClsOrIns, Ty};
-use crate::details::{MemberKindSpecificDetails, Positions};
+use crate::details::{ClassDetails, MemberKindSpecificDetails, Positions};
 use crate::{DocKind, sql_schema};
 
 use super::{ColumnRef, Frame, Hosts, Name, Resolver, TableRef};
@@ -77,15 +77,39 @@ pub(crate) struct SqlState {
     procedures: HashMap<String, Lookup<Option<ProcInfo>>>,
 }
 
+// A declaration's claim on a name of its schema.
+trait Claim: Clone {
+    // The class projecting it.
+    fn cls(&self) -> &str;
+    // The name as declared; SQL compares names without regard to letter case.
+    fn sql_name(&self) -> &str;
+}
+
+// A method or class query, as the class `cls` has it, declared there or inherited from `origin`.
+#[derive(Clone)]
 struct SqlMember {
+    cls: String,
+    origin: String,
     name: String,
-    // What the class asked about projects it as.
+    // What `cls` projects it as.
     sql_name: String,
     is_query: bool,
     takes: usize,
     variadic: bool,
     // Whether it is a stored procedure; `None` where IRIS's declarations carry no SQL names.
     procedure: Option<bool>,
+    // The member's name, in a workspace document.
+    location: Option<Location>,
+}
+
+impl Claim for SqlMember {
+    fn cls(&self) -> &str {
+        &self.cls
+    }
+
+    fn sql_name(&self) -> &str {
+        &self.sql_name
+    }
 }
 
 // One claim is the procedure; of several, IRIS has at most one, and which is not known here.
@@ -521,7 +545,7 @@ impl<'a> WorkspaceEnv<'a> {
         let mut members = vec![];
         for (origin, class) in self.ancestry(cls) {
             match class {
-                Some(Class::Workspace(_, details)) => {
+                Some(Class::Workspace(uri, details)) => {
                     for m in details.members.in_order() {
                         let (is_query, takes, variadic, sql, projects) = match &m.kind {
                             // IRIS 2026.2 refuses `SqlProc` on an instance method (ERROR #5310)
@@ -542,6 +566,8 @@ impl<'a> WorkspaceEnv<'a> {
                             _ => continue,
                         };
                         members.push(SqlMember {
+                            cls: cls.to_string(),
+                            origin: origin.clone(),
                             name: m.name.it.clone(),
                             sql_name: sql_name(&origin, &m.name.it, sql),
                             is_query,
@@ -550,6 +576,7 @@ impl<'a> WorkspaceEnv<'a> {
                             procedure: Some(
                                 projects && sql.as_ref().is_some_and(|sql| sql.procedure),
                             ),
+                            location: Some(Location::new(uri.clone(), m.name.range)),
                         });
                     }
                 }
@@ -562,6 +589,8 @@ impl<'a> WorkspaceEnv<'a> {
                             _ => continue,
                         };
                         members.push(SqlMember {
+                            cls: cls.to_string(),
+                            origin: origin.clone(),
                             name: m.name.clone(),
                             sql_name: sql_name(&origin, &m.name, &sig.sql),
                             is_query,
@@ -574,6 +603,7 @@ impl<'a> WorkspaceEnv<'a> {
                                 }
                                 _ => None,
                             },
+                            location: None,
                         });
                     }
                     // A live instance lists a class's members in no fixed order.
@@ -586,6 +616,60 @@ impl<'a> WorkspaceEnv<'a> {
         let mut seen = HashSet::new();
         members.retain(|member| seen.insert((member.is_query, member.name.clone())));
         members
+    }
+
+    // Each of `mine`, the claims of `cls` in the order they count, that another contests, with
+    // that other: an earlier one of `mine` on its name, else the first of another class that
+    // `all` gives for the name. Not of a subclass: IRIS compiles `cls` and refuses the subclass.
+    fn contested<'c, C: Claim>(
+        &self,
+        cls: &str,
+        mine: &'c [C],
+        all: impl Fn(&str) -> Vec<C>,
+    ) -> Vec<(&'c C, C)> {
+        let mut contested = vec![];
+        for (i, claim) in mine.iter().enumerate() {
+            let same = |other: &&C| other.sql_name().eq_ignore_ascii_case(claim.sql_name());
+            let inherits = |other: &C| self.ancestry(other.cls()).any(|(name, _)| name == cls);
+            let other = (mine[..i].iter().find(same).cloned()).or_else(|| {
+                all(claim.sql_name())
+                    .into_iter()
+                    .find(|other| !inherits(other))
+            });
+            contested.extend(other.map(|other| (claim, other)));
+        }
+        contested
+    }
+
+    // The stored procedures of the class that another declaration projects too: inherited ones
+    // first, then its own in source order, each marked at its name where `uri` declares it,
+    // else at the class's.
+    pub(crate) fn duplicated_procedures(&self, cls: &ClassDetails, uri: &str) -> Vec<TypeError> {
+        let name = &cls.name.it;
+        let definite = |mut claims: Vec<SqlMember>| {
+            claims.retain(|claim| claim.procedure == Some(true));
+            claims
+        };
+        let mut mine = definite(self.sql_members(name));
+        mine.sort_by_key(|claim| claim.origin == *name);
+        let schema = sql_schema(name.rsplit_once('.').map_or("User", |(package, _)| package));
+        let all = |sql_name: &str| definite(self.claims(&schema, sql_name));
+        (self.contested(name, &mine, all).into_iter())
+            .map(|(claim, other)| {
+                let here = (claim.location.as_ref()).filter(|location| location.uri == uri);
+                TypeError::sql_procedure_name_duplicated(
+                    here.map_or(cls.name.range, |location| location.range),
+                    format!("{schema}.{}", claim.sql_name),
+                    if other.is_query {
+                        SqlMemberKind::Query
+                    } else {
+                        SqlMemberKind::Method
+                    },
+                    format!("{}.{}", other.cls, other.name),
+                    other.location,
+                )
+            })
+            .collect()
     }
 }
 

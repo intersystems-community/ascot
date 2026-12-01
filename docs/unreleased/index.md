@@ -68,6 +68,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A8073](A8073.md) | Syntax error {scope}: {detail} |
 | [A8496](A8496.md) | Property '{name}' is not MultiDimensional, so it takes no subscripts |
 | [A8820](A8820.md) | SET $VECTOR needs its third argument, the type |
+| [A8823](A8823.md) | Stored procedure '{name}' is also projected from {kind} '{other}' |
 | [A8892](A8892.md) | Variable '{name}' is {ty1} in one branch but {ty2} in another |
 | [A8914](A8914.md) | Cannot reference instance member '{name}' from a class method |
 | [A9180](A9180.md) | Cannot assign {source} to '{name}' declared as {target} |

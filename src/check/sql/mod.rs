@@ -746,6 +746,64 @@ mod tests {
         }
     }
 
+    // A context that tells no SQL names leaves open what its classes project: a name one of
+    // them may claim makes no conflict. Either way a call to the name is checked no further.
+    #[test]
+    fn a_class_outside_the_workspace_claims_a_name_only_when_sql_names_are_told() {
+        use crate::bindings::{self, GuestWorkspace};
+        struct Base(bool);
+        impl crate::IrisContext for Base {
+            fn get_cls(&self, cls: &str) -> Result<Option<bindings::ClassInfo>, String> {
+                let count = bindings::MemberInfo {
+                    doc: String::new(),
+                    name: "Count".to_string(),
+                    aliases: vec![],
+                    deprecated: false,
+                    final_: false,
+                    kind: bindings::MemberKind::ClassMethod(bindings::Signature {
+                        normal: vec![],
+                        variadic: None,
+                        t: None,
+                        procedure_block: None,
+                        sql: Some(bindings::SqlProjection {
+                            procedure: true,
+                            ..Default::default()
+                        }),
+                    }),
+                    uri: None,
+                    origin: Some(cls.to_string()),
+                };
+                Ok((cls == "Test.Base").then(|| bindings::ClassInfo {
+                    name: cls.to_string(),
+                    members: vec![count],
+                    ..Default::default()
+                }))
+            }
+            fn get_inc(&self, _: &str) -> Result<Option<bindings::Source>, String> {
+                Ok(None)
+            }
+            fn get_rtn(&self, _: &str) -> Result<Option<bindings::RoutineInfo>, String> {
+                Ok(None)
+            }
+            fn sql_names_declared(&self) -> bool {
+                self.0
+            }
+        }
+        for (told, expected) in [(false, vec![]), (true, vec!["A8823"])] {
+            let workspace = crate::Workspace::native(Some(Box::new(Base(told))), None);
+            let uri = "Sub.cls".to_string();
+            workspace.open(
+                uri.clone(),
+                "Class Test.Sub Extends Test.Base {\nClassMethod Own(n) [ SqlName = Sub_Count, SqlProc ] {\n &sql(SELECT Test.Sub_Count(:n, 2) INTO :m)\n Write m\n}\n}\n"
+                    .to_string(),
+            );
+            let codes: Vec<String> = (workspace.diagnostics(uri).into_iter())
+                .map(|diagnostic| diagnostic.code)
+                .collect();
+            assert_eq!(codes, expected, "SQL names told: {told}");
+        }
+    }
+
     fn names(occurrences: &[(String, bool)]) -> Vec<&str> {
         occurrences.iter().map(|(name, _)| name.as_str()).collect()
     }

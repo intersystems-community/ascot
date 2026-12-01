@@ -4733,6 +4733,8 @@ pub(crate) fn check_cls(
             Location::new(env.uri().to_string(), kept.range),
         )));
     }
+    let duplicated = env.base.duplicated_procedures(cls, env.uri());
+    diagnostics.extend(duplicated.into_iter().map(Diagnostic::from));
     let style = env.base.style();
     for member in members {
         if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
