@@ -156,7 +156,7 @@ which versions an ascot reads. A key that `Style` doesn't declare is ignored, wh
 line refuses a style file that holds one, and a value that `Style`'s types refuse, such as a
 `version` that is a number or a `form` that is none of its cases, is a `TypeError` raised before
 the version is looked at. One undeclared key is rejected as the command line rejects it:
-`requireDescription.minBodyLines`, which format `0.2.0` renamed `minBodyCommands`.
+`requireDescription.minBodyLines`, which format `0.1.0` renamed `minBodyCommands`.
 
 Load every file of a project into one `Workspace` so cross-file references resolve, and
 call `open` again on each edit. `close(uri)` removes a document; a closed editor tab is
