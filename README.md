@@ -339,8 +339,9 @@ comment line of its own at the depth of the code around it. Lines of embedded
 SQL, HTML or Python, `#;` comments, the lines of a longer `/* */` comment and a
 command's continuation lines are left as written. A fix that adds a line needs
 the unit, which indents it; where the style states none, a host such as an
-editor may give its own with the style, which indents those lines and nothing
-else.
+editor may give its own with the style (`indent_unit` of the MCP
+`create_workspace`, the second argument of the binding's `setStyle`), which
+indents those lines and nothing else.
 
 Every rule is described in [STYLE.md](STYLE.md). [`style.json`](style.json) is
 the recommended style, commands long and lowercase, functions and system
