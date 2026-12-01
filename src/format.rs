@@ -477,7 +477,8 @@ impl<'a> Pass<'a> {
                     if let InfixOperation::Other { op: operator, .. } = op.deref()
                         && matches!(operator.deref(), Operator::LA(_))
                     {
-                        self.report(kind(), op.start..op.end, op.start..op.start + 1, None);
+                        let amp = op.start + operator.prefix.len();
+                        self.report(kind(), op.start..op.end, amp..amp + 1, None);
                     }
                 }
             }
