@@ -9,5 +9,6 @@
   "maxCommandsPerLine": 1,
   "spaceAfterComma": true,
   "openBrace": { "newlineBefore": false, "newlineAfter": true },
-  "closeBrace": { "newlineBefore": true, "newlineAfter": false }
+  "closeBrace": { "newlineBefore": true, "newlineAfter": false },
+  "indent": { "unit": "\t" }
 }
