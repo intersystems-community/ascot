@@ -2281,6 +2281,44 @@ mod tests {
     }
 
     #[test]
+    fn query_cls_reads_an_empty_sql_name_as_none() {
+        let workspace = Workspace::new();
+        workspace.open(
+            "T.E.cls".to_string(),
+            r#"Class T.E Extends %Persistent [ SqlRowIdName = "", SqlTableName = "" ]
+{
+Property P As %String [ SqlFieldName = "" ];
+Relationship R As T.E [ Cardinality = one, Inverse = R, SqlFieldName = "" ];
+Index I On P [ SqlName = "" ];
+ClassMethod M() [ SqlName = "", SqlProc ]
+{
+}
+Query Q() As %SQLQuery [ SqlName = "", SqlProc, SqlView, SqlViewName = "" ]
+{
+SELECT 1
+}
+}
+"#
+            .to_string(),
+        );
+        let (_, info) = workspace.query_cls("T.E".to_string()).remove(0);
+        assert_eq!((info.sql_table_name, info.sql_row_id_name), (None, None));
+        for member in info.members {
+            let names = match member.kind {
+                bindings::MemberKind::Property(p) => vec![p.sql_field_name],
+                bindings::MemberKind::Relationship(r) => vec![r.sql_field_name],
+                bindings::MemberKind::Index(i) => vec![i.sql_name],
+                bindings::MemberKind::ClassMethod(m) | bindings::MemberKind::Query(m) => {
+                    let sql = m.sql.unwrap();
+                    vec![sql.name, sql.view_name]
+                }
+                _ => panic!("{}", member.name),
+            };
+            assert_eq!(names, vec![None; names.len()], "{}", member.name);
+        }
+    }
+
+    #[test]
     fn document_symbol_returns_class_and_members() {
         let workspace = Workspace::new();
         let uri = "Test.Foo.cls".to_string();
