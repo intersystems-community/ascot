@@ -80,7 +80,10 @@ fn serve(connection: &Connection, mut settings: Settings, shared_fs: bool) -> Fa
         })),
         ..Default::default()
     };
-    let params = connection.initialize(serde_json::to_value(capabilities)?)?;
+    let (id, params) = connection.initialize_start()?;
+    let server_info = serde_json::json!({"name": "ascot", "version": env!("CARGO_PKG_VERSION")});
+    let result = serde_json::json!({"capabilities": capabilities, "serverInfo": server_info});
+    connection.initialize_finish(id, result)?;
     let options = params["initializationOptions"].clone();
     if !options.is_null() {
         match serde_json::from_value(options) {
@@ -602,6 +605,25 @@ mod tests {
         send(notification("exit", Value::Null));
         served.join().unwrap().unwrap();
         sent
+    }
+
+    #[test]
+    fn initialize_names_the_server_and_its_version() {
+        let (server, client) = Connection::memory();
+        let served = std::thread::spawn(move || serve(&server, Settings::default(), false));
+        let send = |message: Message| client.sender.send(message).unwrap();
+        send(Request::new(1.into(), "initialize".into(), json!({"capabilities": {}})).into());
+        let Message::Response(answer) = client.receiver.recv().unwrap() else {
+            panic!("no answer to initialize");
+        };
+        assert_eq!(
+            answer.response_result.unwrap()["serverInfo"],
+            json!({"name": "ascot", "version": env!("CARGO_PKG_VERSION")})
+        );
+        send(notification("initialized", json!({})));
+        send(Request::new(2.into(), "shutdown".into(), Value::Null).into());
+        send(notification("exit", Value::Null));
+        served.join().unwrap().unwrap();
     }
 
     fn notification(method: &str, params: Value) -> Message {
