@@ -81,7 +81,9 @@ pub(crate) fn findings_rtn(rtn: &cos::Routine, map: &SourceMap, style: &Styles) 
     let pinned = |element: &&cos::RoutineElement| match element {
         cos::RoutineElement::Procedure(procedure) if map.uncertain.is_none() => {
             let mut trailers = procedure.trailer.iter();
-            trailers.any(|trailer| lines_of(&trailer.lines).any(|line| line.commands.is_some()))
+            // A line of dots without a command is a line as well (measured).
+            let kept = |l: &cos::CommandLine<_>| l.commands.is_some() || !l.periods.is_empty();
+            trailers.any(|trailer| lines_of(&trailer.lines).any(kept))
                 || pass.comment_follows(procedure.body.end)
         }
         _ => true,
@@ -306,13 +308,17 @@ impl<'a> Pass<'a> {
     // Whether a comment line follows the procedure's `}` before `from`: a line to IRIS, which an
     // offset lands on (measured: behind a procedure of three lines, `Do P+3` returns from a
     // ` ; c`, ` // c`, ` ;; c` or ` /* c */` line, and is `<NOLINE>` where a `#;` or `##;` line, a
-    // blank one, a `///` at column 0 or a `#sqlcompile`, `#execute` or `#import` line stands).
+    // blank one, a `///` at column 0 or a `#sqlcompile`, `#execute` or `#import` line stands, or
+    // a `;` or `//` line that an include file wrote, whose `/* */` lines IRIS keeps).
     fn comment_follows(&self, from: usize) -> bool {
         let rest = self.slice(from..self.text.len() - self.base);
         let units = cos::gap_units(rest);
         let end = units.last().map_or(0, |unit| unit.end);
-        let dropped =
-            |i: usize| is_break(&units[i - 1]) && rest[units[i].start..].starts_with("///");
+        let dropped = |i: usize| {
+            let unit = from + units[i].start..from + units[i].end;
+            is_break(&units[i - 1]) && self.slice(unit.clone()).starts_with("///")
+                || self.map.in_include(self.expanded(unit))
+        };
         let lines = units.iter().position(is_break).unwrap_or(units.len());
         (lines..units.len()).any(|i| match *units[i] {
             GapUnit::Range(_) => true,
