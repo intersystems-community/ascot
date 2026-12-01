@@ -1,7 +1,7 @@
 use tygr_objectscript::sql::desugar::Sugar;
 use tygr_objectscript::sql::*;
 
-use super::{SqlProcedureUse, Walk, Walker, name_of};
+use super::{Source, SqlProcedureUse, Walk, Walker, name_of, subquery};
 
 // The CTEs are tables of every query under the `WITH`.
 impl<T: tygr::Grammar + Sugar> Walk for WithStatementCore<T>
@@ -20,9 +20,24 @@ where
 
 impl Walk for WithListElementCore {
     fn walk(&self, w: &mut Walker) {
-        let cte = super::text(&self.name);
+        let source = subquery(&self.query);
+        let cte = (super::text(&self.name), source.clone());
         w.current().ctes.push(cte);
-        self.query.walk(w)
+        self.query.walk(w);
+        // A column list renames the query's columns.
+        if let (Some((_, list)), Source::Subquery(at)) = (&self.columns, source) {
+            let names = list
+                .wrapped
+                .items
+                .iter()
+                .map(|name| super::text(name))
+                .collect();
+            let columns = super::Columns {
+                names,
+                complete: true,
+            };
+            w.subqueries.insert(at.start, Some(columns));
+        }
     }
 }
 
@@ -54,7 +69,11 @@ impl Walk for QueryTermCore {
     fn walk(&self, w: &mut Walker) {
         match self {
             QueryTermCore::Query(query) => query.walk(w),
-            QueryTermCore::QuerySpecification(query) => query.walk(w),
+            QueryTermCore::QuerySpecification(query) => {
+                query.walk(w);
+                let columns = w.selected.take();
+                w.subqueries.insert(query.range().start, columns);
+            }
         }
     }
 }
@@ -78,6 +97,7 @@ impl Walk for QuerySpecificationCore {
         clauses.select_list.walk(w);
         clauses.into.walk(w);
         tail.walk(w);
+        w.select(&clauses.select_list.items);
         w.pop_frame()
     }
 }
@@ -152,17 +172,19 @@ impl Walk for NamedTableCore {
             NamedTableCore::TableValuedFunction(function, alias) => {
                 let args = (function.args.wrapped.as_ref()).map_or(0, |(args, _)| args.items.len());
                 w.call(&function.table.0, args, SqlProcedureUse::Table);
-                w.table(None, alias.as_ref());
+                w.table(Source::Other, alias.as_ref());
                 if let Some((args, _)) = &function.args.wrapped {
                     args.walk(w)
                 }
             }
             NamedTableCore::Lateral(_, _, query, alias) => {
                 query.walk(w);
-                w.table(None, alias.as_ref())
+                w.table(subquery(query), alias.as_ref())
             }
-            NamedTableCore::JSONTable(_, alias) => w.table(None, alias.as_ref()),
-            NamedTableCore::Table(name, alias) => w.table(Some(name_of(&name.0)), alias.as_ref()),
+            NamedTableCore::JSONTable(_, alias) => w.table(Source::Other, alias.as_ref()),
+            NamedTableCore::Table(name, alias) => {
+                w.table(Source::Table(name_of(&name.0)), alias.as_ref())
+            }
         }
     }
 }
@@ -173,7 +195,7 @@ impl Walk for ParenthesizedTableCore {
             // The query first: a derived table is not in its own scope.
             ParenthesizedTableCore::Query(query, alias) => {
                 query.walk(w);
-                w.table(None, alias.as_ref())
+                w.table(subquery(query), alias.as_ref())
             }
             ParenthesizedTableCore::JoinedTable(joined) => joined.walk(w),
         }
