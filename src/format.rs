@@ -171,8 +171,7 @@ struct Ctx {
     line: bool,
     // How many levels in the body's commands sit: one for a method body's or a label's.
     depth: usize,
-    // A dotted line stands right below: the block of an argumentless `Do` on this line, which
-    // must stay right above it.
+    // A dotted line stands right below: the block of an argumentless `Do` on this line.
     dots: bool,
     // A `For` that governs this line gets its block, and every `For` on the line with it.
     braced: bool,
@@ -223,8 +222,7 @@ impl<'a> Pass<'a> {
         self.report_fix(kind, at, spot, edit.into_iter().collect());
     }
 
-    // The same for a fix of several edits, each made by `edit`: the finding is the document's
-    // when every place of its fix is too.
+    // The same for a fix of several edits: one that is not the document's leaves the finding out.
     fn report_fix(&mut self, kind: TypeErrorKind, at: Span, spot: Span, fix: Vec<Option<Edit>>) {
         let (at, spot) = (self.expanded(at), self.expanded(spot));
         if self.behind_call || self.map.uncertain.is_some_and(|from| from <= at.start) {
@@ -239,7 +237,6 @@ impl<'a> Pass<'a> {
         }
     }
 
-    // `text` in place of `span`, where that is the document's own text.
     fn edit(&self, span: Span, text: String) -> Option<Edit> {
         let own = self.map.editable(self.expanded(span))?;
         let (start, end) = (own.start, own.end);
@@ -247,8 +244,7 @@ impl<'a> Pass<'a> {
     }
 
     // Whether a macro call left as written stands before `at` on its line, with no line break of
-    // this walk's edits between: IRIS may end it in a comment, which takes what follows
-    // (measured: `#define N ##expression(42) // n`).
+    // this walk's edits between.
     fn behind_kept(&self, at: usize) -> bool {
         let at = self.base + at;
         let line = |offset| self.map.expanded_olc.position(offset).line;
@@ -417,8 +413,6 @@ impl<'a> Pass<'a> {
         }
     }
 
-    // A `New` past the count joins the `New` right before it, where both have arguments alone
-    // and nothing but blanks stand between them.
     fn new_per_block<'c>(
         &mut self,
         commands: impl Iterator<Item = (&'c Ranged<Command>, bool)>,
@@ -457,7 +451,6 @@ impl<'a> Pass<'a> {
         }
     }
 
-    // Whether the line of `at` keeps its line break.
     fn pinned(&self, at: usize, ctx: Ctx) -> bool {
         !ctx.block || ctx.dots || self.behind_kept(at)
     }
@@ -467,25 +460,29 @@ impl<'a> Pass<'a> {
         if !line.periods.is_empty() {
             return;
         }
-        let commands: Vec<_> = commands_of(line).collect();
-        if let Some(first) = commands.first() {
+        if let Some(first) = commands_of(line).next() {
             let kw = first.keywords(first.start).into_iter().next();
             let end = kw.map_or(first.end, |kw| kw.start + kw.text.len());
             let end = end.min(self.line(first.start).end - self.base);
             self.indentation(first.start..end, ctx.depth);
         }
-        self.commands(&commands, ctx);
-        if let Some(last) = commands.last() {
+        self.commands(&commands_of(line).collect::<Vec<_>>(), ctx);
+        if let Some(last) = commands_of(line).last() {
             self.comments(last.end, ctx.depth);
         }
     }
 
-    // The commands of one line: those past the style's count, then each one. The count is of
-    // what the document wrote: a macro call is one command, and none counts behind one left as
-    // written.
     fn commands(&mut self, commands: &[&Ranged<Command>], ctx: Ctx) {
         let max = self.style.rules.max_commands_per_line.filter(|_| !ctx.line);
+        let behind_call = self.behind_call;
+        for (i, command) in commands.iter().enumerate() {
+            let room = max.map_or(usize::MAX, |max| (max as usize).saturating_sub(i + 1));
+            self.command(command, Ctx { room, ..ctx });
+        }
+        self.behind_call = behind_call;
         if let Some(max) = max {
+            // What the document wrote: a macro call is one command, and none counts behind one
+            // left as written.
             let call = |c: &&Ranged<Command>| matches!(***c, Command::CallMacro(_));
             let end = commands.iter().position(call);
             let commands = &commands[..end.map_or(commands.len(), |i| i + 1)];
@@ -505,12 +502,6 @@ impl<'a> Pass<'a> {
                 self.report(TypeErrorKind::CommandsPerLine { max }, at, spot, fix);
             }
         }
-        let behind_call = self.behind_call;
-        for (i, command) in commands.iter().enumerate() {
-            let room = max.map_or(usize::MAX, |max| (max as usize).saturating_sub(i + 1));
-            self.command(command, Ctx { room, ..ctx });
-        }
-        self.behind_call = behind_call;
     }
 
     fn command(&mut self, command: &Ranged<Command>, ctx: Ctx) {
@@ -519,7 +510,6 @@ impl<'a> Pass<'a> {
             && self.style.rules.allow_quit_for_return == Some(false)
             && !ctx.in_loop
         {
-            // `Return` in the case the `Quit` is written in, then as the style spells it.
             let mut kw = kw();
             let (at, spot) = (
                 command.start..command.end,
@@ -661,7 +651,6 @@ impl<'a> Pass<'a> {
                         _ => "&&",
                     };
                     let mut fix = vec![self.edit(comma..comma + 1, and.to_string())];
-                    // `&&` takes the one operand behind it.
                     if !cnd.ops.is_empty() {
                         fix.push(self.edit(expr.start..expr.start, "(".to_string()));
                         fix.push(self.edit(expr.end..expr.end, ")".to_string()));
@@ -685,8 +674,6 @@ impl<'a> Pass<'a> {
                     .into_iter()
                     .chain(remaining.iter().map(|cnd| &cnd.ops));
                 for (at, amp, after) in conditions.flat_map(|ops| ops.iter().rev().map_while(and)) {
-                    // The blanks before the `&&` go with it, and those behind it are the
-                    // comma's where the style spaces commas.
                     let before = self.units(at.start..amp).unwrap_or_default();
                     let blanks = before.last().filter(|unit| is_blank(unit));
                     let blanks = blanks.filter(|_| !before.iter().any(is_break));
@@ -702,12 +689,11 @@ impl<'a> Pass<'a> {
         }
     }
 
-    // The postconditionals on the arguments of `command`, a `Do`, `Goto` or `Xecute`: `pc` gives
-    // an argument's, and whether IRIS evaluates nothing of the argument before it. Measured:
-    // IRIS runs the arguments one by one and reads each condition at its turn (`Do A:c,B:c` runs
-    // `A` alone when `A` clears `c`), so each can be a command; it reads the command's own
-    // condition once (`Do:c A,B` runs both), so beside one they stay. A blank in a command's
-    // condition is refused outside parentheses (`Do:x > 2 Step`: ERROR #1002).
+    // `pc` gives an argument's postconditional, and whether IRIS evaluates nothing of the
+    // argument before it. Measured: IRIS runs the arguments one by one and reads each condition
+    // at its turn (`Do A:c,B:c` runs `A` alone when `A` clears `c`), so each can be a command;
+    // the command's own condition it reads once (`Do:c A,B` runs both), so beside one they
+    // stay. A blank in a command's condition is ERROR #1002 outside parentheses.
     fn argument_postconditionals<T>(
         &mut self,
         command: &Ranged<Command>,
@@ -768,8 +754,8 @@ impl<'a> Pass<'a> {
         }
     }
 
-    // What `kw`, an `If`, `Else` or `For`, governs: a block, or the rest of its line; `end` is
-    // where a `For` ends, which gets its braces.
+    // What `kw`, an `If`, `Else` or `For` that ends at `end`, governs: a block, or the rest of
+    // its line.
     fn governed(
         &mut self,
         kw: KeywordUse,
@@ -791,8 +777,9 @@ impl<'a> Pass<'a> {
         }
     }
 
-    // The edits that give a brace-less `For` its block, with what the style's rules ask of the
-    // block once it stands, so that one run is final.
+    // A brace-less `For`'s block, with what the style's rules ask of it once it stands. Measured:
+    // behind `#define Limit ##expression(2) // n`, `For i=1:1:$$$Limit Set n=n+1` is refused
+    // once its block is spread over lines.
     fn for_braces(
         &mut self,
         body: Option<&Ranged<Block>>,
@@ -1105,7 +1092,6 @@ fn spaced<B, I: Deref<Target = str>>(expr: &GenericExpr<B, I>) -> bool {
         })
 }
 
-// A label or a routine, with no offset, indirection or extended reference.
 fn plain_ref(entry: &LegacyEntryRef) -> bool {
     let plain = |routine: &cos::ExtendedRoutineReference| {
         routine.extension.is_none() && matches!(routine.name, AllowIndirection::Plain(_))
@@ -1120,8 +1106,7 @@ fn plain_ref(entry: &LegacyEntryRef) -> bool {
 }
 
 // Whether IRIS evaluates nothing of a `Do` argument before its postconditional (measured: `Do
-// Sub(nope):0` raises <UNDEFINED>, `Do Sub(.nope):0` runs): a label, a routine or a method of
-// this class, called with literals, names by reference and omitted arguments.
+// Sub(nope):0` raises <UNDEFINED>, `Do Sub(.nope):0` and `Do Sub(1):0` run).
 fn inert(entry: &EntryRefAndArgs) -> bool {
     let literal = |arg: &Ranged<Option<MthArg>>| match &**arg {
         Some(MthArg::Expr { expr, expand }) => {
@@ -1143,9 +1128,8 @@ fn inert(entry: &EntryRefAndArgs) -> bool {
     args.is_none_or(|args| args.items.iter().all(literal))
 }
 
-// `ctx` for each of `lines`, with whether a dotted line stands right below it; a line is given
-// as whether it is dotted and whether it holds no command but a `#dim` without a value
-// (measured: dotted lines below such a `#dim` stay the block of the `Do` above it).
+// `ctx` for each line, given as whether it is dotted and whether it holds no command but a
+// `#dim` without a value (measured: dotted lines below one stay the block of the `Do` above it).
 fn dots_below(lines: impl Iterator<Item = (bool, bool)>, ctx: Ctx) -> Vec<Ctx> {
     let lines: Vec<_> = lines.collect();
     let mut dots = ctx.dots;
@@ -1170,8 +1154,7 @@ fn commands_of<S>(line: &cos::CommandLine<S>) -> impl Iterator<Item = &Ranged<Co
         .flat_map(|commands| commands.items.iter())
 }
 
-// A line's commands before a macro call left as written, which may govern the rest of the line,
-// each with whether the line is dotted.
+// A line's commands before a macro call left as written, which may govern the rest of the line.
 fn before_call<S>(line: &cos::CommandLine<S>) -> impl Iterator<Item = (&Ranged<Command>, bool)> {
     dotted(line).take_while(|(c, _)| !matches!(***c, Command::CallMacro(_)))
 }
