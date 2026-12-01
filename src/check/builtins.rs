@@ -879,7 +879,8 @@ fn check_set_fun<'a, C>(
         if !ty.maybe_undefined() {
             flow.handle_ref(local.clone())?;
         }
-        let ty = ty.maybe_defined().cloned().unwrap_or(Ty::from("%String"));
+        let ty = ty.maybe_defined().filter(|ty| **ty != Ty::EmptyStr);
+        let ty = ty.cloned().unwrap_or(Ty::from("%String"));
         flow.handle_set(local.clone(), ty.into(), range)?;
         return flow.read(&local.name);
     }
@@ -1601,16 +1602,15 @@ fn check_branches<'a, 'e>(
             Taken::Equal(target, this) => {
                 values.get_or_insert_with(|| values_of(env, target));
                 covered.extend(consts(&this).into_iter().flatten().cloned());
-                related(target, TermOp::Eq, &this).unwrap_or_else(|| match (target, &this) {
-                    (PowerTy::Const(x), PowerTy::Const(y)) if !flow.looped() => {
-                        PowerTy::Const(x.same_value(y).into())
-                    }
+                let both = (target.as_const(), this.as_const());
+                related(target, TermOp::Eq, &this).unwrap_or_else(|| match both {
+                    (Some(x), Some(y)) if !flow.looped() => PowerTy::Const(x.same_value(y).into()),
                     _ => PowerTy::from("%Boolean"),
                 })
             }
             Taken::Always => PowerTy::Const(Const::from(true)),
         };
-        if let PowerTy::Const(c) = &condition {
+        if let Some(c) = condition.as_const() {
             exhaustive |= c.truthy();
         }
         let if_false = flow.split_on(condition, false);
@@ -1715,7 +1715,8 @@ fn check_get<'a>(
 }
 
 fn stored_or(env: &CodeEnv<'_>, ty: &str, default: Ty) -> Result<PowerTy, QuasiTypeError> {
-    let datatype = matches!(default, Ty::OREF(cls) if env.is_datatype(cls.name()).unwrap_or(true));
+    let datatype = default == Ty::EmptyStr
+        || matches!(default, Ty::OREF(cls) if env.is_datatype(cls.name()).unwrap_or(true));
     Ok(if datatype { ty.into() } else { Ty::Any.into() })
 }
 
@@ -1736,9 +1737,7 @@ pub(super) fn check_number(number: &Number) -> Result<PowerTy, QuasiTypeError> {
 // of these enumerated-string arguments is rarely intentional, so it's worth a warning even
 // though it isn't wrong.
 fn const_as_string(power_ty: &PowerTy, flow: &Flow<'_>) -> Option<String> {
-    let PowerTy::Const(c) = power_ty else {
-        return None;
-    };
+    let c = power_ty.as_const()?;
     if matches!(c, types::Const::Integer(_)) {
         flow.add_soft_diagnostic(
             TypeErrorKind::NumberImplicitlyConvertedToString {

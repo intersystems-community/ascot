@@ -270,6 +270,8 @@ impl std::fmt::Display for Term {
     }
 }
 
+static EMPTY: Const = Const::String(String::new());
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MaybeTy {
     Undefined,
@@ -351,8 +353,18 @@ impl PowerTy {
         let mut rst = rst.into_iter();
         match (rst.next(), rst.next()) {
             (Some(fst), Some(snd)) => Self::Union(fst, snd, rst.collect()),
+            (Some(fst), None) if fst == EMPTY => Ty::EmptyStr.into(),
             (Some(fst), None) => Self::Const(fst),
             (None, _) => Self::Never,
+        }
+    }
+
+    // The one value this is: a `Const`, or `""`, which is a type.
+    pub(crate) fn as_const(&self) -> Option<&Const> {
+        match self {
+            PowerTy::Const(c) => Some(c),
+            PowerTy::Plain(MaybeTy::Plain(Ty::EmptyStr)) => Some(&EMPTY),
+            _ => None,
         }
     }
 
@@ -483,6 +495,8 @@ where
 pub enum Ty {
     #[default]
     Any,
+    // The value `""`: the null OREF, the empty list and SQL NULL, so assignable to every type.
+    EmptyStr,
     OREF(ClsOrIns),
     // Only from the mask, and resolved by `ClassNames::instantiate`.
     This,
@@ -687,6 +701,7 @@ impl std::fmt::Display for Ty {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Ty::Any => write!(f, "Any"),
+            Ty::EmptyStr => write!(f, "\"\""),
             Ty::OREF(cls_or_ins) => cls_or_ins.fmt(f),
             Ty::This => write!(f, "This"),
             Ty::Param(name) => write!(f, "..#{name}"),
@@ -982,7 +997,7 @@ pub(crate) trait ClassNames {
                     *ty = Ty::from(arg);
                 }
             }
-            Ty::Any | Ty::OREF(_) => {}
+            Ty::Any | Ty::EmptyStr | Ty::OREF(_) => {}
         });
     }
 }

@@ -1671,11 +1671,11 @@ impl CheckCommandInner for cos::Command {
                         let clears_stack = |value: String, range| {
                             env.soft_diagnostic(TypeErrorKind::ZQuitArgument { value }.at(range));
                         };
-                        match exp.to_power_ty(env, flow)? {
+                        match exp.to_power_ty(env, flow)?.as_const() {
                             // Truncated: 1.5 unwinds like 1; 0, 0.5, a negative or a non-number
                             // act as a bare ZQUIT (measured).
-                            PowerTy::Const(c) => {
-                                let n = match &c {
+                            Some(c) => {
+                                let n = match c {
                                     Const::Integer(n) => f64::from(*n),
                                     Const::String(s) => numeric_prefix(s).parse().unwrap_or(0.0),
                                 };
@@ -2832,10 +2832,10 @@ fn check_trap_set<'a>(
         SpecialVariable::ZTRAP(_) => TrapVar::ZTrap,
         SpecialVariable::ETRAP(_) => TrapVar::ETrap,
         SpecialVariable::ECODE(_) => {
-            return match value {
-                PowerTy::Const(Const::String(s)) if s.is_empty() => Ok(()),
-                PowerTy::Const(_) => flow.raise(env.in_try()),
-                _ => {
+            return match value.as_const() {
+                Some(Const::String(s)) if s.is_empty() => Ok(()),
+                Some(_) => flow.raise(env.in_try()),
+                None => {
                     not_checked(env, "A non-literal $ECODE value", range);
                     Ok(())
                 }
@@ -2844,7 +2844,7 @@ fn check_trap_set<'a>(
         _ => return Ok(()),
     };
     // Clearing the trap is allowed there; a value IRIS can't read is invalid there (#1058).
-    if env.in_try() && !matches!(value, PowerTy::Const(Const::String(text)) if text.is_empty()) {
+    if env.in_try() && !matches!(value.as_const(), Some(Const::String(text)) if text.is_empty()) {
         not_allowed_in(env, "An error trap", "a TRY block", "ERROR #1064", range);
     }
     if var == TrapVar::ZTrap && !literal && env.in_procedure_block() {
@@ -2852,10 +2852,9 @@ fn check_trap_set<'a>(
         flow.disarm_trap(var);
         return Ok(());
     }
-    let text = match value {
-        PowerTy::Const(Const::String(text)) => text.clone(),
-        PowerTy::Const(Const::Integer(n)) => n.to_string(),
-        _ => {
+    let text = match value.as_const() {
+        Some(c) => c.as_string(),
+        None => {
             not_checked(env, "A non-literal trap value", range);
             flow.disarm_trap(var);
             return Ok(());
@@ -3168,11 +3167,11 @@ impl TryFrom<&cos::Operator> for TermOp {
 // such a term: the shape a condition refines a flow on.
 fn related(lhs: &PowerTy, op: TermOp, rhs: &PowerTy) -> Option<PowerTy> {
     let (target, term) = match (lhs, rhs) {
-        (PowerTy::Const(c), PowerTy::Term { target, term }) => (
+        (c, PowerTy::Term { target, term }) if let Some(c) = c.as_const() => (
             *target,
             Term::infix(Term::Const(c.clone()), op, term.clone()),
         ),
-        (PowerTy::Term { target, term }, PowerTy::Const(c)) => (
+        (PowerTy::Term { target, term }, c) if let Some(c) = c.as_const() => (
             *target,
             Term::infix(term.clone(), op, Term::Const(c.clone())),
         ),
@@ -3196,7 +3195,7 @@ fn check_infix<'a, X>(
         cos::InfixOperation::Other { op, rhs: rhs_node } => {
             let op = op.deref();
             // `&&` and `||` leave their right operand unevaluated when the left one decides.
-            if let (PowerTy::Const(c), cos::Operator::LA(_) | cos::Operator::LO(_)) = (&*lhs, op)
+            if let (Some(c), cos::Operator::LA(_) | cos::Operator::LO(_)) = (lhs.as_const(), op)
                 && c.truthy() == matches!(op, cos::Operator::LO(_))
                 && !flow.looped()
             {
@@ -3246,9 +3245,8 @@ fn check_infix<'a, X>(
 // The constants a `Const` or `Union` is one of.
 fn consts(ty: &PowerTy) -> Option<Vec<&Const>> {
     match ty {
-        PowerTy::Const(x) => Some(vec![x]),
         PowerTy::Union(x1, x2, xn) => Some(once(x1).chain(once(x2)).chain(xn).collect()),
-        _ => None,
+        _ => ty.as_const().map(|x| vec![x]),
     }
 }
 
@@ -3276,7 +3274,7 @@ impl<T: Print> CheckExprInner for cos::OpsExpr<T> {
 
 fn check_prefix(op: &PrefixOperator, ty: PowerTy, env: &CodeEnv) -> Result<PowerTy, TypeError> {
     match ty {
-        PowerTy::Const(c) => Ok(match op {
+        _ if let Some(c) = ty.as_const() => Ok(match op {
             cos::PrefixOperator::Not(_) => PowerTy::Const((!c.truthy()).into()),
             cos::PrefixOperator::Minus(_) => PowerTy::from("%DataType"),
             cos::PrefixOperator::Plus(_) => c
@@ -3803,10 +3801,7 @@ fn check_param_arg<'a>(
                     flow.with_range(env.range(arg), |flow| flow.invalidate_output(local, source))?;
                 } else {
                     let given = flow.handle_get(local.clone())?;
-                    // `""` on some paths and no value on the others joins to this; IRIS runs it.
-                    if given != MaybeTy::Maybe(Ty::from("%String")).into() {
-                        env.check_value(&given, &formal, env.range(arg), Some(par.name));
-                    }
+                    env.check_value(&given, &formal, env.range(arg), Some(par.name));
                     flow.with_range(env.range(arg), |flow| flow.invalidate(local, source))?;
                 }
             }
@@ -4075,9 +4070,9 @@ impl CheckExprInner for AtomicExpr {
             AtomicExpr::Variable(variable) => variable.to_power_ty(env, flow),
             // `""` inside a string literal is a single, literal `"` -- unescape it so the
             // tracked constant is the value the string actually holds, not its source spelling.
-            AtomicExpr::String(string) => Ok(PowerTy::Const(types::Const::String(
+            AtomicExpr::String(string) => Ok(PowerTy::union(vec![types::Const::String(
                 string.deref().print().replace("\"\"", "\""),
-            ))),
+            )])),
             AtomicExpr::SpecialVariable { var, .. } => {
                 report_style(env, cos::special_variable_use(var), &[]);
                 var.deref().to_power_ty(env, flow)
@@ -4966,7 +4961,7 @@ fn check_property_or_parameter_declaration(
             ..
         } => {
             if let (Some(ty), Some(initial)) = (ty, initial) {
-                let value = PowerTy::Const(initial.it.clone());
+                let value = PowerTy::union(vec![initial.it.clone()]);
                 env.base
                     .check_pattern(&value, ty, initial.range, Some(&member.name.it));
             }
