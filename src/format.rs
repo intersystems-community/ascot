@@ -172,9 +172,10 @@ struct Pass<'a> {
     findings: Vec<Finding>,
     // Whether the text reaches a line by `Label+offset`, which keeps every line where it is.
     offsets: bool,
-    // Behind a macro call IRIS computes that stands as a command: it may govern the rest of its
-    // line (measured: `##expression("if 0 ")` before a `For` block).
-    behind_call: bool,
+    // Where the first macro call IRIS computes that stands as a command on its source line starts:
+    // it may govern the rest of that line (measured: `##expression("if 0 ")` before a `For`
+    // block) or quote it, past the `}` of a block on the line (`##expression("write ""say ")`).
+    call: usize,
     // Where the edits found so far start a new line.
     breaks: Vec<usize>,
 }
@@ -211,7 +212,7 @@ impl<'a> Pass<'a> {
             style,
             findings: vec![],
             offsets: false,
-            behind_call: false,
+            call: usize::MAX,
             breaks: vec![],
         }
     }
@@ -227,9 +228,13 @@ impl<'a> Pass<'a> {
 
     fn report(&mut self, kind: TypeErrorKind, at: Span, spot: Span, fix: Option<String>) {
         let (at, spot) = (self.expanded(at), self.expanded(spot));
-        if !self.behind_call {
+        if !self.behind_call(at.start) {
             (self.findings).extend(Finding::of(Some(self.map), kind, at, spot, fix));
         }
+    }
+
+    fn behind_call(&self, at: usize) -> bool {
+        self.call < at && self.map.source_line(self.call) == self.map.source_line(at)
     }
 
     fn slice(&self, span: Span) -> &'a str {
@@ -277,22 +282,22 @@ impl<'a> Pass<'a> {
 
     fn routine_main(&mut self, main: &RoutineMain, ctx: Ctx) {
         let lines = || (main.line_1.iter()).chain(main.line_n.iter().flat_map(|l| l.items.iter()));
-        self.new_per_block(lines().flat_map(before_call));
         for line in lines() {
             self.command_line(line, ctx);
         }
+        self.new_per_block(lines().flat_map(before_call));
     }
 
     fn procedure_body(&mut self, body: &ProcedureBody, ctx: Ctx) {
-        let line_n = body.main.line_n.iter().flat_map(|l| l.items.iter());
-        let line_1 = body.main.line_1.iter().flat_map(before_call);
-        self.new_per_block(line_1.chain(line_n.flat_map(before_call)));
         if let Some(line) = &body.main.line_1 {
             self.command_line(line, ctx);
         }
         for line in body.main.line_n.iter().flat_map(|l| l.items.iter()) {
             self.command_line(line, ctx);
         }
+        let line_n = body.main.line_n.iter().flat_map(|l| l.items.iter());
+        let line_1 = body.main.line_1.iter().flat_map(before_call);
+        self.new_per_block(line_1.chain(line_n.flat_map(before_call)));
         self.elements(
             body.subroutines.iter().flat_map(|subs| subs.items.iter()),
             ctx,
@@ -339,6 +344,14 @@ impl<'a> Pass<'a> {
         if !line.periods.is_empty() {
             return;
         }
+        if let Some(first) = commands_of(line).next() {
+            let kw = first.keywords(first.start).into_iter().next();
+            let end = kw.map_or(first.end, |kw| kw.start + kw.text.len());
+            self.indentation(first.start..end, ctx.depth);
+        }
+        for command in commands_of(line) {
+            self.command(command, ctx);
+        }
         if let Some(max) = self.style.rules.max_commands_per_line {
             // What the document wrote: a macro call is one command, and none counts behind one
             // left as written.
@@ -354,19 +367,10 @@ impl<'a> Pass<'a> {
                 self.report(TypeErrorKind::CommandsPerLine { max }, at, gap(pair), None);
             }
         }
-        if let Some(first) = commands_of(line).next() {
-            let kw = first.keywords(first.start).into_iter().next();
-            let end = kw.map_or(first.end, |kw| kw.start + kw.text.len());
-            self.indentation(first.start..end, ctx.depth);
-        }
-        let behind_call = self.behind_call;
-        for command in commands_of(line) {
-            self.command(command, ctx);
-        }
-        self.behind_call = behind_call;
     }
 
     fn command(&mut self, command: &Ranged<Command>, ctx: Ctx) {
+        self.parts(command, ctx);
         for kw in command.keywords(command.start) {
             let Some(expected) = self.style.keywords.expected(&kw) else {
                 continue;
@@ -375,6 +379,9 @@ impl<'a> Pass<'a> {
             let kind = keyword_style(&kw, &expected);
             self.report(kind, at.clone(), at, ctx.block.then_some(expected));
         }
+    }
+
+    fn parts(&mut self, command: &Ranged<Command>, ctx: Ctx) {
         let in_loop = Ctx {
             in_loop: true,
             ..ctx
@@ -466,7 +473,9 @@ impl<'a> Pass<'a> {
                 let (at, first) = (command.start..command.end, command.start..command.start + 1);
                 self.report(TypeErrorKind::QuitExits, at, first, None);
             }
-            Command::CallMacro(_) => self.behind_call = true,
+            Command::CallMacro(_) if !self.behind_call(self.base + command.start) => {
+                self.call = self.base + command.start
+            }
             _ => {}
         }
     }
@@ -540,16 +549,10 @@ impl<'a> Pass<'a> {
         }
     }
 
+    // A block's braces against the style, around the walk of its body: whether a line break sits
+    // between each pair of neighbours the style has an opinion on. A `#dim` owns its line, and a
+    // dotted line its dots: IRIS refuses a brace joined to either, so that join is not asked for.
     fn curry<G>(&mut self, curry: &CurryBlock<G>, ctx: Ctx) {
-        self.braces(curry, ctx);
-        let depth = ctx.depth + 1;
-        self.procedure_body(&curry.block.wrapped, Ctx { depth, ..ctx });
-    }
-
-    // A block's braces against the style: whether a line break sits between each pair of
-    // neighbours the style has an opinion on. A `#dim` owns its line, and a dotted line its dots:
-    // IRIS refuses a brace joined to either, so that join is not asked for.
-    fn braces<G>(&mut self, curry: &CurryBlock<G>, ctx: Ctx) {
         let (open, close) = (curry.block.start, curry.block.end - 1);
         self.indentation(open..open + 1, ctx.depth);
         self.indentation(close..close + 1, ctx.depth);
@@ -582,6 +585,8 @@ impl<'a> Pass<'a> {
                 ctx,
             );
         }
+        let depth = ctx.depth + 1;
+        self.procedure_body(&curry.block.wrapped, Ctx { depth, ..ctx });
         if let (Some(wanted), Some((last, dotted))) =
             (rules.close_brace.and_then(|b| b.newline_before), last)
             && (wanted || !dotted && !matches!(**last, Command::Dim(_)))

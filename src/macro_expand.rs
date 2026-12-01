@@ -264,6 +264,12 @@ impl SourceMap {
         Some((self.source_olc.position(offset), fidelity))
     }
 
+    // The source line that `expanded`, an offset of the expanded text, comes from.
+    pub(crate) fn source_line(&self, expanded: usize) -> Option<u32> {
+        let (source, _) = self.map_position(self.expanded_olc.position(expanded))?;
+        Some(source.line)
+    }
+
     pub(crate) fn map_lsp_range(
         &self,
         range: bindings::Range,

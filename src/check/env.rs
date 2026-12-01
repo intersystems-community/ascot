@@ -2353,10 +2353,9 @@ impl<'a> CodeEnv<'a> {
     pub(crate) fn finding(&self, kind: TypeErrorKind, at: Span, spot: Span, fix: &str) {
         let shifted = |span: Span| span.start + self.offset..span.end + self.offset;
         let (at, from) = (shifted(at), self.base.unstyled.get());
-        let line = |offset| {
-            let at = self.base.olc.position(offset);
-            let source = self.base.source_map.and_then(|map| map.map_position(at));
-            source.map_or(at, |(source, _)| source).line
+        let line = |offset| match self.base.source_map {
+            Some(map) => map.source_line(offset),
+            None => Some(self.base.olc.position(offset).line),
         };
         if self.base.suppress_hints.get() || from <= at.start && line(from) == line(at.start) {
             return;
