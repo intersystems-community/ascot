@@ -53,7 +53,7 @@ pub(crate) struct ProcInfo {
 
 // What the workspace's classes project, by upper-cased schema and name.
 #[derive(Default)]
-struct Index {
+pub(crate) struct Index {
     classes: HashMap<(String, String), Vec<String>>,
     // Several classes may claim one name; the one with a table wins at lookup.
     tables: HashMap<(String, String), Vec<Table>>,
@@ -70,7 +70,6 @@ enum Table {
 
 #[derive(Default)]
 pub(crate) struct SqlState {
-    index: Option<Index>,
     // A view's or an unknown table's columns are `None`.
     tables: HashMap<String, Lookup<Option<Columns>>>,
     // A procedure several declarations claim is `None`.
@@ -163,14 +162,16 @@ impl<'a> WorkspaceEnv<'a> {
     }
 
     fn with_index<R>(&self, f: impl FnOnce(&Index) -> R) -> R {
-        if self.sql.borrow().index.is_none() {
+        if self.workspace.sql_index.borrow().is_none() {
             let index = self.build_index();
-            self.sql.borrow_mut().index = Some(index);
+            *self.workspace.sql_index.borrow_mut() = Some(index);
         }
-        let state = self.sql.borrow();
-        f(state.index.as_ref().expect("built above"))
+        let index = self.workspace.sql_index.borrow();
+        f(index.as_ref().expect("built above"))
     }
 
+    // The workspace keeps the result until a class document changes: read the classes' own
+    // parses here and nothing else.
     fn build_index(&self) -> Index {
         let mut index = Index::default();
         for (_, uri) in self.workspace.class_uris() {
