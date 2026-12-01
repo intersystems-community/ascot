@@ -38,6 +38,8 @@ Use it as a [**CLI** tool](#ascot-as-a-cli-tool), from **AI agents** via
 
 Prebuilt `ascot` binaries for Linux, macOS and Windows are attached to each
 [GitHub release](https://github.com/intersystems-community/ascot/releases).
+The Linux `-musl` builds are statically linked: they run on Alpine, and on a glibc
+distribution too old for the `-gnu` builds.
 
 On macOS, Gatekeeper refuses to run the unsigned binary once a browser download
 has quarantined it. [Homebrew](#homebrew-macos-and-linux) avoids this; otherwise
