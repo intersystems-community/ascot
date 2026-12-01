@@ -32,8 +32,10 @@ cargo clippy --lib --no-default-features --features lsp -- -D warnings
 
 ### Against IRIS
 
+What ascot guarantees about a server is listed in `src/atelier/server_tests.rs` and tested there
+against a fake one, and through the wasm in `bindings/js/test/atelier.test.mjs`.
 `tests/iris.rs` runs against the instance in `ASCOT_TEST_IRIS` and does nothing without it;
-the JavaScript binding's `npm test` skips only its live test. To run one in Docker (its default
+the JavaScript binding's `npm test` skips only its live tests. To run one in Docker (its default
 passwords come expired):
 
 ```sh
