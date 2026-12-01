@@ -1001,6 +1001,11 @@ impl<'a> WorkspaceEnv<'a> {
         range: bindings::Range,
     ) -> Result<Member<N::Ty>, TypeError> {
         let Ty::OREF(obj) = ty else {
+            // IRIS raises <INVALID OREF>.
+            if *ty == Ty::EmptyStr {
+                let err = QuasiTypeError::cannot_find_member(ty.to_string(), mem, vec![], false);
+                self.add_soft_error(err, range);
+            }
             return Ok(Member::undeclared(N::Ty::default()));
         };
         if let Some(found) = self.lookup_mem::<N>(ty, &mem, range)? {
@@ -1070,7 +1075,7 @@ impl<'a> WorkspaceEnv<'a> {
         range: bindings::Range,
     ) -> Result<Option<Member<N::Ty>>, TypeError> {
         let Ty::OREF(obj) = ty else {
-            return Ok(Some(Member::undeclared(N::Ty::default())));
+            return Ok((*ty != Ty::EmptyStr).then(|| Member::undeclared(N::Ty::default())));
         };
         self.find::<N>(obj, mem, true, range)
             .map_err(|err| err.into_error(|| range))
@@ -1446,7 +1451,7 @@ impl<'a> WorkspaceEnv<'a> {
     pub fn can_assign_to(&self, source: &Ty, target: &Ty) -> bool {
         match (source, target) {
             // A class parameter no class bound is as unknown as `Any`.
-            (_, Ty::Any | Ty::Param(_)) | (Ty::Any | Ty::Param(_), _) => true,
+            (_, Ty::Any | Ty::Param(_)) | (Ty::Any | Ty::Param(_) | Ty::EmptyStr, _) => true,
             // Anything coerces to a datatype via IRIS's implicit conversion.
             (_, Ty::OREF(ClsOrIns::Ins(target)))
                 if self.is_datatype(&target.name).unwrap_or(true) =>
@@ -1641,10 +1646,8 @@ impl<'a> WorkspaceEnv<'a> {
         Ok(Some(labels.collect()))
     }
 
-    // `""` is also the null OREF (`$$$NULLOREF`), so it goes wherever an object is expected:
-    // `Set`, `#Dim` defaults, arguments and return values alike. Any other incompatibility of a
-    // value assigned to or passed as `name`, or returned (none), is reported softly, so that
-    // checking goes on.
+    // An incompatibility of a value assigned to or passed as `name`, or returned (none), is
+    // reported softly, so that checking goes on.
     pub(crate) fn check_value(
         &self,
         source: &PowerTy,
@@ -1653,11 +1656,6 @@ impl<'a> WorkspaceEnv<'a> {
         name: Option<String>,
     ) {
         self.check_pattern(source, target, range, name.as_deref());
-        if matches!(source, PowerTy::Const(Const::String(s)) if s.is_empty())
-            && matches!(target, Ty::OREF(_))
-        {
-            return;
-        }
         let source = source
             .to_maybe_ty(self)
             .maybe_defined()
@@ -1677,7 +1675,7 @@ impl<'a> WorkspaceEnv<'a> {
         range: bindings::Range,
         name: Option<&str>,
     ) {
-        if let (PowerTy::Const(value), Some(pattern)) = (source, target.pattern())
+        if let (Some(value), Some(pattern)) = (source.as_const(), target.pattern())
             && crate::check::pattern::matches(&pattern, &value.as_string()) == Some(false)
         {
             let what = match name {
@@ -1760,6 +1758,7 @@ impl<'a> WorkspaceEnv<'a> {
             (Ty::OREF(ClsOrIns::Ins(x)), Ty::OREF(ClsOrIns::Ins(y))) => {
                 Ty::from(self.merge_class(Cow::Owned(x), Cow::Owned(y)))
             }
+            (Ty::EmptyStr, ty) | (ty, Ty::EmptyStr) => ty,
             _ => Ty::Any,
         }
     }
