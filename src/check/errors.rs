@@ -1210,11 +1210,13 @@ type_error_kinds! {
     SqlLabelNotFound { label: String },
     /// `CALL schema.name(...)`, the function `schema.name(...)` or `FROM schema.name(...)` names a
     /// stored procedure no class provides. A `SqlProc` method or class query of the schema's
-    /// package, inherited ones included, provides `Class_Member`, or its `SqlName` instead. A
-    /// leading `%` is spelled `sys_`. IRIS refuses to compile a `CALL` (SQLCODE -428). For a
-    /// function or table-valued function, IRIS compiles the class or routine, and the statement
-    /// gets SQLCODE -359 or -30 when it runs. In a cursor's `SELECT`, the class fails to compile
-    /// instead. Fix the name, or mark the member `SqlProc`. Without a schema, IRIS finds a
+    /// package, inherited ones included, provides `Class_Member`, or its `SqlName` instead. An
+    /// instance method, an abstract method and a member of a datatype class provide none, nor does
+    /// the `Extent` query a persistent class inherits where the class projects no table, as with
+    /// `NoExtent`. A leading `%` is spelled `sys_`. IRIS refuses to compile a `CALL` (SQLCODE
+    /// -428). For a function or table-valued function, IRIS compiles the class or routine, and the
+    /// statement gets SQLCODE -359 or -30 when it runs. In a cursor's `SELECT`, the class fails to
+    /// compile instead. Fix the name, or mark the member `SqlProc`. Without a schema, IRIS finds a
     /// table-valued function only where it searches one schema.
     ///
     /// ```objectscript env=none
@@ -3046,6 +3048,44 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Class '{name}' is also declared in {other_uri}"]
     DuplicateClassName { name: String, other_uri: String },
+    /// Two declarations project a stored procedure under one name in one schema. A `SqlProc` class
+    /// method or class query projects `Class_Member`, or its `SqlName` instead, and a subclass
+    /// projects each one it inherits as `Subclass_Member`. SQL compares the names without regard to
+    /// letter case. IRIS refuses to compile the class (`ERROR #5083` in the example), or, of two
+    /// classes, the one it compiles second. When the SQL names of two methods of one class differ
+    /// only in letter case, IRIS compiles the class and projects only the method whose name sorts
+    /// last. A call meant for the other method then runs the projected one. With more arguments
+    /// than it takes, a `CALL` does not compile (SQLCODE -370); a function fails when it runs
+    /// (SQLCODE -149), unless IRIS generates no code for the method and so ignores the extra
+    /// arguments, as for one whose whole body is `Quit` of its only argument. With fewer, the
+    /// method raises `<UNDEFINED>` when it reads the missing one. A declaration that may project
+    /// nothing is not counted: a method generator, a class method of a class that is not in the
+    /// workspace, a member of a class that may be a datatype class, a class query whose type is
+    /// neither in the workspace nor on the IRIS instance, and one inherited after a client method
+    /// of its name or after such a superclass. In a class, the later declaration is marked, or the
+    /// class's name when both are inherited. Of two classes, each is marked, but not a superclass
+    /// of the other. Give one of the two another `SqlName`.
+    ///
+    /// ```objectscript
+    /// Class Demo.Invoice
+    /// {
+    ///
+    /// ClassMethod Net(amount As %Numeric) As %Numeric [ SqlName = Total, SqlProc ]
+    /// {
+    ///     Quit amount
+    /// }
+    ///
+    /// ClassMethod Taxed(amount As %Numeric, rate As %Numeric) As %Numeric [ SqlName = Total, SqlProc ] //! A8823
+    /// {
+    ///     Quit amount * rate
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A8823"]
+    #[severity = Error]
+    #[message = "Stored procedure '{name}' is also projected from {kind} '{other}'"]
+    SqlProcedureNameDuplicated { name: String, kind: SqlMemberKind, other: String },
     /// A method body, or an argument default in `{braces}`, does not parse. When the body does not
     /// parse, ascot checks nothing in it. IRIS refuses to compile the class
     /// (`ERROR #1026: Invalid command` in the example). The message names the mistake where it is
@@ -3888,6 +3928,22 @@ impl TypeError {
             range,
             label
                 .map(|location| related(location, "Label declared here"))
+                .unwrap_or_default(),
+        )
+    }
+
+    pub(crate) fn sql_procedure_name_duplicated(
+        range: Range,
+        name: String,
+        kind: SqlMemberKind,
+        other: String,
+        projected: Option<Location>,
+    ) -> Self {
+        Self::new(
+            TypeErrorKind::SqlProcedureNameDuplicated { name, kind, other },
+            range,
+            projected
+                .map(|location| related(location, "Also projected here"))
                 .unwrap_or_default(),
         )
     }

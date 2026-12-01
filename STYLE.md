@@ -6,7 +6,7 @@ Every rule reads the code with its macros expanded, as IRIS compiles it: a line 
 
 ```json
 {
-  "version": "0.2.0",
+  "version": "0.1.0",
   "command": { "form": "long", "case": "pascal", "allowPostconditionOnArgument": false },
   "commandDo": { "form": "short", "allowPostconditionOnArgument": true },
   "function": { "form": "long", "case": "pascal" },
@@ -31,27 +31,26 @@ Every rule reads the code with its macros expanded, as IRIS compiles it: a line 
 `version` says which version of the style format a style is written for:
 
 ```json
-{ "version": "0.2.0", "command": { "form": "long" } }
+{ "version": "0.1.0", "command": { "form": "long" } }
 ```
 
 Each ascot release is at one version, which the table below lists; that is the one to write. ascot refuses a style of a version it doesn't read, rather than guess what the keys mean:
 
 ```
-this style is format "0.3.0"; this ascot reads "0.2.0"
+this style is format "0.3.0"; this ascot reads "0.1.0"
 ```
 
-A style without `version` is version `"0.0.0"`: the format as it was before versions were written down. ascot reads it by the same rules as `"0.2.0"`, so a key that the table below says was renamed is refused in it too.
+A style without `version` is version `"0.0.0"`: the format as it was before versions were written down. ascot reads it by the same rules as `"0.1.0"`, so a key that the table below says was renamed is refused in it too.
 
-ascot reads `"0.0.0"` and every version whose first two numbers are those of its own. An ascot at `0.2.0` reads `"0.2.0"`, `"0.2.4"` and `"0.2"`, and refuses `"0.1.0"`, `"0.3.0"`, `"0.0.1"` and `"1.0.0"`. From `1.0.0` on, only the first number has to match.
+ascot reads `"0.0.0"` and every version whose first two numbers are those of its own. An ascot at `0.1.0` reads `"0.1.0"`, `"0.1.4"` and `"0.1"`, and refuses `"0.2.0"`, `"0.3.0"`, `"0.0.1"` and `"1.0.0"`. From `1.0.0` on, only the first number has to match.
 
 The versions below `1.0.0` are drafts: the format becomes `1.0.0` when ascot does, and ascot 1.0.0 may stop reading them, `"0.0.0"` included.
 
-A style file with a key or value this ascot doesn't know is refused whatever its version. If that version is neither `"0.0.0"` nor ascot's own, as with `"0.2.4"`, the message names both versions: the key or value is probably new, and a newer ascot reads it.
+A style file with a key or value this ascot doesn't know is refused whatever its version. If that version is neither `"0.0.0"` nor ascot's own, as with `"0.1.4"`, the message names both versions: the key or value is probably new, and a newer ascot reads it.
 
 | Version | Since ascot | What it holds |
 |---|---|---|
-| `0.1.0` | no release | The first documented version, with `requireDescription.minBodyLines`. |
-| `0.2.0` | 0.8.0 | Every key on this page. `requireDescription.minBodyLines` is renamed `requireDescription.minBodyCommands`, since it counts commands; a style that still has the old key is refused, and the message names the new one. |
+| `0.1.0` | 0.8.0 | Every key on this page. A style without a version called `requireDescription.minBodyCommands` `minBodyLines`; it counts commands, so a style that still has the old key is refused, and the message names the new one. |
 
 ## Keywords
 
