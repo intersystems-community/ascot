@@ -548,6 +548,14 @@ impl<'a> WorkspaceEnv<'a> {
                 Some(Class::Workspace(uri, details)) => {
                     for m in details.members.in_order() {
                         let (is_query, takes, variadic, sql, projects) = match &m.kind {
+                            // IRIS 2026.2: an abstract method `cls` inherits gives way to one
+                            // another of its superclasses implements; here, also to the one it
+                            // overrides, which IRIS hides.
+                            MemberKindSpecificDetails::MethodOrClassMethod(method)
+                                if method.is_abstract && origin != cls =>
+                            {
+                                continue;
+                            }
                             // IRIS 2026.2 refuses `SqlProc` on an instance method (ERROR #5310)
                             // and projects nothing for an abstract method.
                             MemberKindSpecificDetails::MethodOrClassMethod(method) => (
