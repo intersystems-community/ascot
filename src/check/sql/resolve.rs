@@ -10,8 +10,11 @@ use std::collections::{HashMap, HashSet};
 
 use crate::bindings::{self, Cardinality, CollectionKind, Location, MemberKind};
 use crate::check::env::{Class, CodeEnv, WorkspaceEnv};
-use crate::check::errors::{ArgCount, SqlMemberKind, SqlProcedureUse, TypeError, TypeErrorKind};
+use crate::check::errors::{
+    ArgCount, SqlMemberKind, SqlProcedureUse, Suggestions, TypeError, TypeErrorKind,
+};
 use crate::check::flow::Flow;
+use crate::check::top_similar;
 use crate::check::types::{ClsOrIns, Ty};
 use crate::details::{ClassDetails, MemberKindSpecificDetails, MemberNs, Positions};
 use crate::{DocKind, sql_schema};
@@ -62,6 +65,9 @@ pub(crate) struct Index {
     tables: HashMap<(String, String), Vec<Table>>,
     // An explicit `SqlName`: the classes declaring it.
     procedures: HashMap<(String, String), Vec<String>>,
+    // Every table or view, and every stored procedure, as declared, with its schema.
+    table_names: Vec<(String, String)>,
+    procedure_names: Vec<(String, String)>,
 }
 
 // The class behind a table or a view.
@@ -189,6 +195,7 @@ impl<'a> WorkspaceEnv<'a> {
             (index.classes.entry(key(&schema, short)).or_default()).push(name.clone());
             let table = details.keywords.sql_table_name.as_deref().unwrap_or(short);
             (index.tables.entry(key(&schema, table)).or_default()).push(Table::Class(name.clone()));
+            index.table_names.push((schema.clone(), table.to_string()));
             for (member, m) in details.members.method.iter().chain(&details.members.query) {
                 let sql = match &m.it.kind {
                     MemberKindSpecificDetails::MethodOrClassMethod(method) => method.sql.as_ref(),
@@ -204,8 +211,14 @@ impl<'a> WorkspaceEnv<'a> {
                     (index.procedures.entry(key(&schema, sql_name)).or_default())
                         .push(name.clone());
                 }
+                if sql.procedure {
+                    let default = default_procedure_name(short, member);
+                    let procedure = sql.name.clone().unwrap_or(default);
+                    index.procedure_names.push((schema.clone(), procedure));
+                }
                 if sql.view {
                     let view = sql.view_name.as_deref().unwrap_or(member);
+                    index.table_names.push((schema.clone(), view.to_string()));
                     (index.tables.entry(key(&schema, view)).or_default())
                         .push(Table::View(name.clone()));
                 }
@@ -508,6 +521,20 @@ impl<'a> WorkspaceEnv<'a> {
         for field in inner.names {
             columns.names.push(format!("{prefix}_{field}"));
         }
+    }
+
+    // The tables, or the stored procedures, the workspace's classes project, each with its schema:
+    // what a name that is not found may have been meant to be.
+    pub(crate) fn sql_names(&self, procedures: bool) -> Vec<(String, String)> {
+        let names = self.with_index(|index| match procedures {
+            true => index.procedure_names.clone(),
+            false => index.table_names.clone(),
+        });
+        let found = |(schema, name): &(String, String)| match procedures {
+            true => matches!(self.sql_procedure(schema, name), Lookup::Found(_)),
+            false => matches!(self.sql_table(schema, name), Lookup::Found(_)),
+        };
+        names.into_iter().filter(found).collect()
     }
 
     pub(crate) fn sql_procedure(&self, schema: &str, name: &str) -> Lookup<Option<ProcInfo>> {
@@ -947,6 +974,10 @@ impl Resolver for Checker<'_, '_> {
         self.code.sql_procedure(schema, name)
     }
 
+    fn names(&self, procedures: bool) -> Vec<(String, String)> {
+        self.code.sql_names(procedures)
+    }
+
     fn report(&self, kind: TypeErrorKind, range: &std::ops::Range<usize>) {
         self.flow
             .add_soft_diagnostic(kind.at(self.code.span(range.start, range.end)).into())
@@ -955,6 +986,26 @@ impl Resolver for Checker<'_, '_> {
 
 pub(in crate::check) fn check(code: &CodeEnv<'_>, flow: &mut Flow<'_>, statement: &SQL) -> Hosts {
     super::analyze(&statement.clone().desugar(), Some(&Checker { code, flow }))
+}
+
+// The nearest of the workspace's tables or stored procedures to a name that is not found: of the
+// schemas searched for a bare name, of every schema, each with its schema, for a qualified one.
+fn nearest(check: &dyn Resolver, name: &Name, schemas: &[String], procedures: bool) -> Suggestions {
+    let qualified = name.parts.len() > 1;
+    let searched = |schema: &String| schemas.iter().any(|s| s.eq_ignore_ascii_case(schema));
+    let candidates: Vec<String> = (check.names(procedures).into_iter())
+        .filter(|(schema, _)| qualified || searched(schema))
+        .map(|(schema, name)| match qualified {
+            true => format!("{schema}.{name}"),
+            false => name,
+        })
+        .collect();
+    let written = name.parts.join(".");
+    Suggestions(top_similar(
+        &written,
+        candidates.iter().map(String::as_str),
+        3,
+    ))
 }
 
 // A table's columns when they are known: not a CTE's, a view's, or a table nobody has, which is
@@ -970,10 +1021,12 @@ pub(super) fn table(check: &dyn Resolver, frames: &[Frame], name: &Name) -> Opti
     match search(&schemas, |schema| check.table(schema, &table)) {
         Lookup::Found(columns) => columns,
         Lookup::Missing => {
-            check.report(
-                TypeErrorKind::SqlTableNotFound { table: written },
-                &name.range,
-            );
+            let suggestions = nearest(check, name, &schemas, false);
+            let kind = TypeErrorKind::SqlTableNotFound {
+                table: written,
+                suggestions,
+            };
+            check.report(kind, &name.range);
             None
         }
         Lookup::Unconfirmed => {
@@ -1002,6 +1055,7 @@ pub(super) fn call(check: &dyn Resolver, name: &Name, args: usize, used: SqlProc
         Lookup::Missing => TypeErrorKind::SqlProcedureNotFound {
             name: written,
             used,
+            suggestions: nearest(check, name, &schemas, true),
         },
         Lookup::Unconfirmed => TypeErrorKind::SqlUnconfirmed {
             what: format!("the {used} '{written}'"),
@@ -1084,9 +1138,13 @@ pub(super) fn column_issue(frames: &[Frame], column: &ColumnRef) -> Option<TypeE
             return Some(TypeErrorKind::SqlUnconfirmed { what });
         }
     }
+    let columns = (frames.iter().flat_map(|frame| &frame.tables))
+        .filter_map(|(_, columns)| columns.as_ref())
+        .flat_map(|columns| columns.names.iter().map(String::as_str));
     Some(TypeErrorKind::SqlFieldNotFound {
         field: name.clone(),
         tables: tables_text(frames[0]),
+        suggestions: Suggestions(top_similar(name, columns, 1)),
     })
 }
 
@@ -1101,9 +1159,11 @@ fn field_issue(columns: &Columns, name: &str, table: &str) -> Option<TypeErrorKi
     if has_column(columns, name) || pseudo_column(name) {
         None
     } else if columns.complete {
+        let columns = columns.names.iter().map(String::as_str);
         Some(TypeErrorKind::SqlFieldNotFound {
             field: format!("{table}.{name}"),
             tables: table.to_string(),
+            suggestions: Suggestions(top_similar(name, columns, 1)),
         })
     } else {
         Some(TypeErrorKind::SqlUnconfirmed {
