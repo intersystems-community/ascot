@@ -4,7 +4,8 @@
 //! stored procedure is a class method or class query with `SqlProc`, named `Class_Member` or by
 //! its `SqlName`. The workspace is asked first, then IRIS.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use crate::bindings::{self, Cardinality, CollectionKind, Location, MemberKind};
 use crate::check::env::{Class, CodeEnv, WorkspaceEnv};
@@ -526,15 +527,13 @@ impl<'a> WorkspaceEnv<'a> {
 
     fn claims_in(&self, cls: &str, name: &str) -> Vec<SqlMember> {
         let mut members = self.sql_members(cls);
-        members.retain(|member| {
-            member.procedure != Some(false) && member.sql_name.eq_ignore_ascii_case(name)
-        });
+        members.retain(|member| member.sql_name.eq_ignore_ascii_case(name));
         members
     }
 
-    // The methods and class queries `cls` has, its own in source order, then each ancestor's, an
-    // override in place of what it overrides. A `SqlName` applies to the class declaring it; a
-    // subclass projects the member as `Subclass_Member` again.
+    // The methods and class queries `cls` has that may be stored procedures, its own in source
+    // order, then each ancestor's. A `SqlName` applies to the class declaring it; a subclass
+    // projects the member as `Subclass_Member` again.
     fn sql_members(&self, cls: &str) -> Vec<SqlMember> {
         let declared = self.sql_names_declared();
         let sql_name = |origin: &str, name: &str, sql: &Option<bindings::SqlProjection>| {
@@ -543,48 +542,61 @@ impl<'a> WorkspaceEnv<'a> {
                 .filter(|own| origin == cls && !own.is_empty())
                 .map_or_else(|| default_procedure_name(cls, name), str::to_string)
         };
+        let classes: Vec<_> = self.ancestry(cls).collect();
+        // Of each name `cls` has the first declaration met; in place of an abstract method it
+        // inherits, the implementation of the class kept here until that is met.
+        let mut awaited: HashMap<(bool, &str), Option<String>> = HashMap::new();
+        let mut has = |key, origin: &str, is_abstract| match awaited.entry(key) {
+            Entry::Vacant(first) => {
+                let other = (is_abstract && origin != cls).then(|| self.implemented(cls, key.1));
+                first.insert(other.flatten()).is_none()
+            }
+            Entry::Occupied(mut from) => {
+                from.get().as_deref() == Some(origin) && from.insert(None).is_some()
+            }
+        };
         let mut members = vec![];
-        for (origin, class) in self.ancestry(cls) {
+        for (origin, class) in &classes {
             match class {
                 Some(Class::Workspace(uri, details)) => {
                     for m in details.members.in_order() {
-                        let (is_query, takes, variadic, sql, projects) = match &m.kind {
-                            // IRIS 2026.2: an abstract method `cls` inherits gives way to one
-                            // another of its superclasses implements; here, also to the one it
-                            // overrides, which IRIS hides.
-                            MemberKindSpecificDetails::MethodOrClassMethod(method)
-                                if method.is_abstract && origin != cls =>
-                            {
-                                continue;
-                            }
+                        let (is_query, takes, variadic, sql) = match &m.kind {
                             // IRIS 2026.2 refuses `SqlProc` on an instance method (ERROR #5310)
                             // and projects nothing for an abstract method.
+                            MemberKindSpecificDetails::MethodOrClassMethod(method)
+                                if method.is_abstract || !method.is_class_method =>
+                            {
+                                has((false, m.name.it.as_str()), origin, method.is_abstract);
+                                continue;
+                            }
                             MemberKindSpecificDetails::MethodOrClassMethod(method) => (
                                 false,
                                 method.normal_args.len(),
                                 method.variadic_arg.is_some(),
                                 &method.sql,
-                                method.is_class_method && !method.is_abstract,
                             ),
                             MemberKindSpecificDetails::Query {
                                 normal_args,
                                 variadic_arg,
                                 sql,
                                 ..
-                            } => (true, normal_args.len(), variadic_arg.is_some(), sql, true),
+                            } => (true, normal_args.len(), variadic_arg.is_some(), sql),
                             _ => continue,
                         };
+                        if !has((is_query, m.name.it.as_str()), origin, false)
+                            || !sql.as_ref().is_some_and(|sql| sql.procedure)
+                        {
+                            continue;
+                        }
                         members.push(SqlMember {
                             cls: cls.to_string(),
                             origin: origin.clone(),
                             name: m.name.it.clone(),
-                            sql_name: sql_name(&origin, &m.name.it, sql),
+                            sql_name: sql_name(origin, &m.name.it, sql),
                             is_query,
                             takes,
                             variadic,
-                            procedure: Some(
-                                projects && sql.as_ref().is_some_and(|sql| sql.procedure),
-                            ),
+                            procedure: Some(true),
                             location: Some(Location::new(uri.clone(), m.name.range)),
                         });
                     }
@@ -597,21 +609,25 @@ impl<'a> WorkspaceEnv<'a> {
                             MemberKind::Query(sig) => (sig, true),
                             _ => continue,
                         };
+                        let procedure = match &m.kind {
+                            MemberKind::Method(_) => Some(false),
+                            _ if declared => Some(sig.sql.as_ref().is_some_and(|s| s.procedure)),
+                            _ => None,
+                        };
+                        if !has((is_query, m.name.as_str()), origin, false)
+                            || procedure == Some(false)
+                        {
+                            continue;
+                        }
                         members.push(SqlMember {
                             cls: cls.to_string(),
                             origin: origin.clone(),
                             name: m.name.clone(),
-                            sql_name: sql_name(&origin, &m.name, &sig.sql),
+                            sql_name: sql_name(origin, &m.name, &sig.sql),
                             is_query,
                             takes: sig.normal.len(),
                             variadic: sig.variadic.is_some(),
-                            procedure: match &m.kind {
-                                MemberKind::Method(_) => Some(false),
-                                _ if declared => {
-                                    Some(sig.sql.as_ref().is_some_and(|s| s.procedure))
-                                }
-                                _ => None,
-                            },
+                            procedure,
                             location: None,
                         });
                     }
@@ -622,9 +638,30 @@ impl<'a> WorkspaceEnv<'a> {
                 Some(Class::Unknown(_)) | None => {}
             }
         }
-        let mut seen = HashSet::new();
-        members.retain(|member| seen.insert((member.is_query, member.name.clone())));
         members
+    }
+
+    // IRIS 2026.2: of a method it does not declare, a class has the first declaration that is
+    // not abstract, else the first, going up its superclasses in order and not above a class
+    // that declares the method. The class of that first one that is not abstract.
+    fn implemented(&self, cls: &str, method: &str) -> Option<String> {
+        let is_abstract = |class: &Option<Class>| match class {
+            Some(Class::Workspace(_, details)) => {
+                match details.members.method.get(method).map(|m| &m.kind) {
+                    Some(MemberKindSpecificDetails::MethodOrClassMethod(m)) => Some(m.is_abstract),
+                    _ => None,
+                }
+            }
+            // IRIS's declarations do not tell which methods are abstract.
+            Some(Class::Iris(info)) => (info.members.iter())
+                .filter(|m| matches!(m.kind, MemberKind::Method(_) | MemberKind::ClassMethod(_)))
+                .any(|m| m.name == method)
+                .then_some(false),
+            Some(Class::Unknown(_)) | None => None,
+        };
+        (self.ancestry_up_to(cls, |class| is_abstract(class).is_some()))
+            .find(|(_, class)| is_abstract(class) == Some(false))
+            .map(|(origin, _)| origin)
     }
 
     // Each of `mine`, the claims of `cls` in the order they count, that another contests, with
