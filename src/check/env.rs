@@ -1479,7 +1479,7 @@ impl<'a> WorkspaceEnv<'a> {
     // `None` for a plain registered object, or when nobody can see.
     pub(super) fn class_type(&self, cls: &str) -> Option<bindings::ClassType> {
         self.ancestry(cls).find_map(|(_, resolved)| match resolved {
-            Some(Class::Workspace(_, details)) => details.keywords.class_type,
+            Some(Class::Workspace(_, details)) => details.keywords.class_type.flatten(),
             Some(Class::Iris(info)) => info.class_type,
             Some(Class::Unknown(_)) | None => None,
         })
@@ -1521,7 +1521,7 @@ impl<'a> WorkspaceEnv<'a> {
                 _ if cls == "%Library.DataType" => Some(true),
                 // Never a datatype, even unresolved, and IRIS lets nothing mix it with one.
                 _ if cls == "%Library.RegisteredObject" => Some(false),
-                Some(Class::Workspace(_, details)) => (details.keywords.class_type
+                Some(Class::Workspace(_, details)) => (details.keywords.class_type.flatten()
                     == Some(bindings::ClassType::Datatype))
                 .then_some(true),
                 // Outside the workspace, IRIS's compiled ClassType is known.

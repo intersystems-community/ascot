@@ -2794,7 +2794,7 @@ mod tests {
         .unwrap();
         let k = &details.keywords;
         assert!(k.deprecated);
-        assert_eq!(k.class_type, Some(bindings::ClassType::Persistent));
+        assert_eq!(k.class_type, Some(Some(bindings::ClassType::Persistent)));
         assert_eq!(k.inheritance, Some(bindings::Inheritance::Right));
         assert_eq!(k.language, Some(bindings::Language::Tsql));
         assert_eq!(k.procedure_block, Some(false));

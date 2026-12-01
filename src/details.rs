@@ -221,11 +221,13 @@ pub(crate) struct ClassDetails {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ClassKeywords {
     pub(crate) abstract_: bool,
-    pub(crate) class_type: Option<bindings::ClassType>,
+    // `Some(None)` is `ClassType = ""`: no class type, where an absent keyword inherits one.
+    pub(crate) class_type: Option<Option<bindings::ClassType>>,
     pub(crate) deprecated: bool,
     pub(crate) final_: bool,
     pub(crate) inheritance: Option<bindings::Inheritance>,
     pub(crate) language: Option<bindings::Language>,
+    pub(crate) no_extent: bool,
     pub(crate) procedure_block: Option<bool>,
     pub(crate) property_class: Vec<String>,
     pub(crate) sql_table_name: Option<String>,
@@ -780,12 +782,14 @@ impl TryFrom<&str> for ClassDetails {
             match keyword {
                 Abstract(flag) => keywords.abstract_ = flag.is_set(),
                 ClassType(v) => {
-                    keywords.class_type = v.value.as_ref().left().map(bindings::ClassType::from)
+                    keywords.class_type =
+                        Some(v.value.as_ref().left().map(bindings::ClassType::from))
                 }
                 Deprecated(flag) => keywords.deprecated = flag.is_set(),
                 Final(flag) => keywords.final_ = flag.is_set(),
                 Inheritance(v) => keywords.inheritance = Some((&v.value).into()),
                 Language(v) => keywords.language = Some((&v.value).into()),
+                NoExtent(flag) => keywords.no_extent = flag.is_set(),
                 ProcedureBlock(flag) => keywords.procedure_block = Some(flag.is_set()),
                 PropertyClass(v) => {
                     keywords.property_class = v.value.classes().iter().map(|c| c.print()).collect()

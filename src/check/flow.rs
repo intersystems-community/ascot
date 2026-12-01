@@ -81,6 +81,9 @@ struct Shared<'a> {
     // Set once an `if` branch's checking failed partway (see `check_branch`): the deferred "never
     // read"/"never assigned" reports can't be trusted after that.
     incomplete: Cell<bool>,
+    // Set by a loop: its two passes are not a fixed point, so a constant after it may not be one.
+    // Set from the start in an error handler, which the body's loops can enter.
+    looped: Cell<bool>,
 }
 
 struct LoopContext {
@@ -484,6 +487,7 @@ impl<'a> Flow<'a> {
                 // A handler, or any nested label, may hand what it assigns on to another label or
                 // back to its block, so its deferred reports can't be trusted.
                 incomplete: Cell::new(is_handler || (may_exist && procedure_block)),
+                looped: Cell::new(is_handler),
             }),
             bindings: Some(bindings),
             loop_context: None,
@@ -554,6 +558,7 @@ impl<'a> Flow<'a> {
         env: &CodeEnv,
         handler: impl Fn(&mut Self) -> Result<(), TypeError>,
     ) -> Result<(), QuasiTypeError> {
+        self.shared.looped.set(true);
         let before = self.split();
         let outer = self.loop_context.replace(LoopContext::new(range));
         let result = self.run_loop_passes(range, infinite, env, &before, handler);
@@ -808,6 +813,10 @@ impl<'a> Flow<'a> {
     // Whether a path still runs here: a `Quit`, `Return` or `Throw` on every way in ends it.
     pub(crate) fn is_live(&self) -> bool {
         self.bindings.is_some()
+    }
+
+    pub(crate) fn looped(&self) -> bool {
+        self.shared.looped.get()
     }
 
     // `Throw`, `Halt`, a `Goto` out of the body: this path is done, with none of
