@@ -21,16 +21,15 @@ export class IrisContext {
 }
 
 /** The two Atelier REST API requests, for ascot to make `IrisContext`'s lookups with. A failed
- * request throws, like a failed lookup, and quickly. Each answer is the server's, from no cache:
- * ascot holds what it learned, and a call that reads a check asks whether it has changed. */
+ * request throws, like a failed lookup, and quickly; answers come from the server, not a cache. */
 export class Atelier {
 	/** The rows of `/action/query` as a JSON array, each an object keyed by column name. */
 	async query(_sql: string, _params: string[]): Promise<string> {
 		throw new Error("no IRIS connection");
 	}
-	/** The document `/doc/{name}`: `content` with its text and Atelier's `ts` as its version;
-	 * `unchanged` when it still is `version`, what `content` last answered for it, which saves
-	 * sending the text again; `absent` when there is no such document, or no longer. */
+	/** `GET /doc/{name}`, with `version` (what `content` last answered) as `If-None-Match`:
+	 * `unchanged` for a 304, `absent` for a 404,
+	 * `content` (the text and Atelier's `ts`) for a 200. */
 	async getDoc(_name: string, _version: string | undefined): Promise<Doc> {
 		throw new Error("no IRIS connection");
 	}

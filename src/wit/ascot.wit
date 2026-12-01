@@ -680,30 +680,27 @@ interface imported {
         get-inc: func(name: string) -> result<option<source>, string>;
     }
 
-    // A document's text, and Atelier's `ts` for it as its version, empty when the host has none.
     record doc-text {
         text: string,
+        // Atelier's `ts` for the text; empty when the host has none.
         version: string,
     }
 
     variant doc {
-        // The document still is the version asked about. A host may always answer `content`
-        // instead: this saves the transfer, and the `doc-uri` call that follows a text.
+        // The document still is the `version` asked about. A host may always answer `content`.
         unchanged,
-        // There is no such document, or no longer.
         absent,
         content(doc-text),
     }
 
-    // The Atelier REST API requests, for ascot to make `iris-context`'s lookups with. Each answer
-    // is the server's, from no cache of the host's, and a failure comes quickly: ascot holds what
-    // it learned, and a call that reads a check asks whether what the check took has changed.
+    // The Atelier REST API requests, for ascot to make `iris-context`'s lookups with. A class and
+    // its members come from the dictionary through `query`, never as text; `get-doc` fetches
+    // routines and include files only, which ascot parses itself.
+    // A host answers from the server, not a cache, and fails quickly: see bindings/js/README.md.
     resource atelier {
-        // The rows of `/action/query` as a JSON array, each an object keyed by column name: a
-        // class and its members come from the dictionary, never as text.
+        // The rows of `/action/query` as a JSON array, each an object keyed by column name.
         query: func(sql: string, params: list<string>) -> result<string, string>;
-        // The document `/doc/{name}`, a routine or an include file, which ascot parses itself.
-        // `version` is what `content` last answered for it, none when ascot holds no text of it.
+        // The document `/doc/{name}`; `version` is the one `content` last answered for it, if any.
         get-doc: func(name: string, version: option<string>) -> result<doc, string>;
         // The uri the host opens the document under, if it has one: where a definition in a
         // class, routine or include points, since `query` and `get-doc` carry none.
