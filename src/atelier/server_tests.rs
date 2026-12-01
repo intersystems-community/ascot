@@ -475,7 +475,7 @@ mod current_answers {
     }
 
     #[test]
-    fn format_is_none_only_while_a_server_include_keeps_the_routine_from_parsing() {
+    fn format_has_no_edits_while_a_server_include_keeps_the_routine_from_parsing() {
         let server = Arc::new(FakeServer::default());
         let style = style::parse(r#"{"command": {"form": "long"}}"#).unwrap();
         let workspace = Workspace::native(Some(Box::new(server.context())), Some(style));
@@ -484,11 +484,12 @@ mod current_answers {
         let edits = |version: &str, say: &str| {
             let text = format!("ROUTINE Macros [Type=INC]\n#define SAY {say}\n");
             server.doc("Macros.inc", version, &text);
-            Some(workspace.format("Main.mac".to_string())?.len())
+            let edits = workspace.format("Main.mac".to_string()).unwrap();
+            (edits.len(), workspace.parses("Main.mac"))
         };
-        assert_eq!(edits("t1", ")))("), None);
-        assert_eq!(edits("t2", "Write"), Some(1));
-        assert_eq!(edits("t3", ")))("), None);
+        assert_eq!(edits("t1", ")))("), (0, false));
+        assert_eq!(edits("t2", "Write"), (1, true));
+        assert_eq!(edits("t3", ")))("), (0, false));
     }
 }
 

@@ -35,9 +35,9 @@ ClassMethod M() As %Status
 `);
 
 await ws.diagnostics("file:///T.cls");
-// [{ severity: "error", message: "Returns nothing where '%Status' is declared",
-//    range: { start: { line: 6, character: 5 }, ... }, relatedInformation: [...],
-//    code: "A6781", codeDescription: "https://intersystems-community.github.io/ascot/.../A6781" }]
+// [{ severity: 1, message: "Returns nothing where '%Status' is declared", source: "ascot",
+//    range: { start: { line: 6, character: 5 }, ... }, relatedInformation: [...], code: "A6781",
+//    codeDescription: { href: "https://intersystems-community.github.io/ascot/.../A6781" } }]
 
 await ws.hover("file:///T.cls", { line: 5, character: 7 }); // the `x` being written
 // "```objectscript\n%DataType = 1\n```"
@@ -164,31 +164,44 @@ usually not a removal, so keep the on-disk text open instead.
 
 `createWorkspace(iris?, style?, diagnostics?)` returns a `Workspace` whose methods mirror the engine's
 exports, all returning promises. Positions and ranges are zero-based line/character pairs,
-as in the Language Server Protocol.
+as in the Language Server Protocol, and what `diagnostics`, `codeActions`, `documentSymbol` and
+`workspaceSymbol` return is the protocol's own, for a server to pass on as it is: a severity
+and a symbol kind are its numbers, a deprecated symbol has its `tags: [1]`, and a code action's
+`edit.changes` is its map from uri to edits.
 
 | Method                                          | Returns                                                                                     |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `open(uri, text)`                               | uris whose analysis is now stale                                                            |
 | `close(uri)`                                    | uris whose analysis is now stale                                                            |
 | `setEnv(iris?)`                                 | every uri: new sources stale all analysis; rejects for a declaration file that doesn't read |
-| `setStyle(style, indentUnit?)`                  | every uri: a new style, or `undefined` for none, stales every check; rejects an invalid one |
+| `setStyle(style, indentUnit?)`                  | every uri, none for the style in force; `undefined` is no style; rejects an invalid one     |
 | `setInlayHints(options)`                        | every uri: a new spelling of the hints stales every check                                   |
-| `setDiagnostics(filter)`                        | every uri: a new filter may change every report                                             |
+| `setDiagnostics(filter)`                        | every uri: a new filter may change every report; none for the filter in force               |
 | `processDocs(n)`                                | `Progress`: checks up to `n` documents that have no current check; `0` only reports         |
-| `diagnostics(uri)`                              | `Diagnostic[]`                                                                              |
+| `diagnostics(uri)`                              | LSP `Diagnostic[]`, their `source` `"ascot"`                                                |
 | `inlayHint(uri, range)`                         | `InlayHint[]`                                                                               |
 | `definition(uri, position)`                     | `LocationLink \| undefined`: the whole declaration to reveal, the name to select            |
 | `references(uri, position, includeDeclaration)` | `Location[]`                                                                                |
 | `hover(uri, position)`                          | markdown `string \| undefined`                                                              |
-| `documentSymbol(uri)`                           | the class or routine and its members or labels                                              |
-| `workspaceSymbol(query)`                        | classes, routines, members and labels whose name contains the query, ignoring ASCII case    |
-| `format(uri)`                                   | `TextEdit[] \| undefined`                                                                   |
-| `codeActions(uri, range)`                       | `CodeAction[]`: a quick fix per style finding in the range the formatter would fix          |
+| `documentSymbol(uri)`                           | LSP `DocumentSymbol[] \| undefined`: the class or routine over its members or labels        |
+| `workspaceSymbol(query)`                        | LSP `SymbolInformation[]`: what has the query in its name, ignoring ASCII case              |
+| `format(uri)`                                   | `TextEdit[]`; `undefined` exactly when no style is in force, for the host to format itself  |
+| `codeActions(uri, range)`                       | LSP `CodeAction[]`: a quick fix per style finding in the range the formatter would fix      |
 | `queryCls(query)`                               | `[uri, ClassInfo][]` for classes by prefix                                                  |
-| `queryMem(cls, query)`                          | `[uri, MemberInfo][]` for a class's members by prefix                                       |
+| `queryMem(cls, query)`                          | `MemberInfo[]`: a class's members by prefix, the inherited ones included                    |
 
 All result types (`Diagnostic`, `Location`, `ClassInfo`, `MemberInfo`, ...) are exported
 from the package.
+
+A `definition` whose `targetRange` ends at 0:0 has no place in the workspace: `targetUri` is
+the server's document, as the host named it, and the host asks the server where in it the
+declaration is.
+
+`queryMem` takes a class in the workspace or outside it and needs no walk of `Extends` by the
+host: each member has the class that declares it as its `origin` and that class's document, if
+there is one, as its `uri`, and a member the class overrides is left out, as are the methods
+IRIS generates. It answers from what ascot holds of a class on the server, and reads one it has
+not met.
 
 Calls are serialized: one runs at a time, and the rest queue behind it, across every
 `Workspace` created by this package, since they share one wasm instance.

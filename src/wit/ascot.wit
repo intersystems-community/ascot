@@ -18,7 +18,9 @@ interface common {
     }
 
     // LSP's `LocationLink`: the whole declaration a definition points at (`target-range`) and the
-    // name in it (`target-selection-range`), with the reference it was looked up from.
+    // name in it (`target-selection-range`), with the reference it was looked up from. A target
+    // range that ends at 0:0 has no place in the workspace: the document `target-uri` names is
+    // the server's, and the host asks the server where in it the declaration is.
     record location-link {
         origin-selection-range: option<range>,
         target-uri: string,
@@ -32,7 +34,7 @@ interface common {
         new-text: string,
     }
 
-    // LSP's WorkspaceEdit, its `changes` map as (uri, edits) pairs.
+    // LSP's WorkspaceEdit, its `changes` map as (uri, edits) pairs; the JS binding hands out the map.
     record workspace-edit {
         changes: list<tuple<string, list<text-edit>>>,
     }
@@ -178,7 +180,7 @@ interface common {
         final: bool,
         kind: member-kind,
         uri: option<string>,
-        // The class declaring it; `none` in the workspace.
+        // The class declaring it; `none` in the workspace, except from `query-mem`.
         origin: option<string>,
     }
 
@@ -594,6 +596,7 @@ interface common {
         variable-zb: option<variable-style>,
     }
 
+    // The JS binding hands out LSP's number: 1 for `error` to 4 for `hint`.
     enum diagnostic-severity {
         error,
         warning,
@@ -609,6 +612,7 @@ interface common {
         // A fixed id for the kind of finding, e.g. `A1234`.
         code: string,
         // The kind's documentation: the url of its page in the reference of the running version.
+        // The JS binding hands it out as LSP's `{ href }`, and adds the `source`, `ascot`.
         code-description: string,
     }
 
@@ -619,6 +623,7 @@ interface common {
         padding-right: bool,
     }
 
+    // LSP's SymbolKind by name; the JS binding hands out its number, and LSP's `tags` for `deprecated`.
     enum symbol-kind {
         class,
         // A routine, which has no enclosing class.
@@ -644,7 +649,8 @@ interface common {
     }
 
     // A `textDocument/documentSymbol` outline: the document's class or routine, and its members or
-    // labels. Flat, since a WIT record can't contain itself.
+    // labels. Flat, since a WIT record can't contain itself; the JS binding hands out LSP's
+    // `DocumentSymbol[]`, the root with the members as its `children`.
     record document-symbol {
         root: symbol-info,
         members: list<symbol-info>,
@@ -734,7 +740,8 @@ interface exported {
         // uri, since all analysis built on the old sources is stale; a `declarations` entry that
         // doesn't read is the error, and the old sources stay.
         set-env: func(env: list<env>) -> result<list<string>, string>;
-        // Replaces the keyword style; returns every uri, since every check applied the old one.
+        // Replaces the keyword style; returns every uri, since every check applied the old one,
+        // or none when the style and unit equal those in force: the checks stay.
         // `indent-unit` is the host's indentation, spaces or a tab, such as the editor's setting:
         // it indents a line a fix adds when the style states no `indent.unit`, and switches no
         // rule on. A style of a format version this ascot doesn't read, or a unit that isn't
@@ -745,7 +752,8 @@ interface exported {
         set-inlay-hints: func(options: inlay-hint-options) -> list<string>;
         // Replaces which codes `diagnostics` reports, and at what severity: `VERB:TARGETS` values
         // applied in order, as `ascot analyze -d` takes them; returns every uri, since every
-        // report may change. An invalid value is the error, and the filter stays as it was.
+        // report may change, or none for the filter in force. An invalid value is the error, and
+        // the filter stays as it was.
         set-diagnostics: func(diagnostics: list<string>) -> result<list<string>, string>;
         // Checks up to `n` documents that have no current check. `processed` is how many of the
         // workspace's documents need no check after this call and `total` how many documents it
@@ -757,15 +765,20 @@ interface exported {
         definition: func(uri: string, position: position) -> option<location-link>;
         references: func(uri: string, position: position, include-declaration: bool) -> list<location>;
         hover: func(uri: string, position: position) -> option<string>;
+        // The workspace's classes whose name starts with `query`, each with its uri.
         query-cls: func(query: string) -> list<tuple<string, class-info>>;
-        query-mem: func(cls: string, query: string) -> list<tuple<string, member-info>>;
+        // The members of `cls`, in the workspace or outside it, whose name starts with `query`:
+        // its own and the inherited ones, each with the class declaring it as its `origin` and
+        // that class's document, if it has one, as its `uri`. Of a name declared more than once
+        // along the chain only the one `cls` sees is listed; generated members are not.
+        query-mem: func(cls: string, query: string) -> list<member-info>;
         document-symbol: func(uri: string) -> option<document-symbol>;
         workspace-symbol: func(query: string) -> list<workspace-symbol>;
         // The edits of the style findings `diagnostics` reports for `uri`, as `ascot format`
         // writes them: what `set-diagnostics` or an `@ascot:` line switches off is left as
         // written. The document is checked first: the style reads it with its macros expanded.
-        // None when `uri` is not open or doesn't parse; empty with no style or for a routine IRIS
-        // generated.
+        // None exactly when no style is in force, for a host to format its own way; empty when
+        // `uri` is not open, doesn't parse or is a routine IRIS generated.
         format: func(uri: string) -> option<list<text-edit>>;
         // A quick fix for each style finding in `range` that has one (an empty range picks the
         // finding at its position), also where another finding's fix covers the same text: the

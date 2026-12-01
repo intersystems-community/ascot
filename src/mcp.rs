@@ -414,9 +414,9 @@ impl Server {
         if workspace.generated(&uri) {
             return Err(format!("{uri}: a routine IRIS generated is not formatted"));
         }
-        (workspace.style.as_ref())
-            .ok_or("the workspace has no style: give create_workspace one to format to")?;
-        let edits = edits.ok_or_else(unparsed)?;
+        let edits =
+            edits.ok_or("the workspace has no style: give create_workspace one to format to")?;
+        workspace.ensure_details(&uri).map_err(|_| unparsed())?;
         let text = format::apply(&text, &edits);
         Ok(Json(FormatResult { text, edits }))
     }

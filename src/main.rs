@@ -520,10 +520,11 @@ fn format_files(workspace: Workspace, mut files: Vec<PathBuf>, check: bool) {
         }
         // The file may have changed since it was loaded: the edits are of the text written back.
         workspace.open(uri.clone(), text.clone());
-        let Some(edits) = workspace.format(uri.clone()) else {
+        let edits = workspace.format(uri.clone()).unwrap_or_default();
+        if !workspace.parses(&uri) {
             eprintln!("Warning: {} does not parse; skipped", file.display());
             continue;
-        };
+        }
         let diagnostics = workspace.diagnostics(uri);
         if let Some(missing) = diagnostics.iter().find(|d| d.code == "A7831") {
             let message = &missing.message;

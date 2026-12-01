@@ -1177,6 +1177,12 @@ impl Workspace {
         }
     }
 
+    /// Whether `uri` is open and parses, as of its last check: what `format` has edits for.
+    pub fn parses(&self, uri: &str) -> bool {
+        let this = self.borrow();
+        this.doc(uri).is_some() && this.ensure_details(uri).is_ok()
+    }
+
     /// Every document's uri.
     pub fn uris(&self) -> Vec<String> {
         self.borrow().doc_cache.keys().cloned().collect()
@@ -1218,7 +1224,12 @@ impl bindings::GuestWorkspace for Workspace {
             return Err("the indentation unit must be spaces or a tab".to_string());
         }
         let mut this = self.borrow_mut();
-        this.style = style.map(|style| style::Styles::new(&style, indent_unit));
+        let style = style.map(|style| style::Styles::new(&style, indent_unit));
+        let key = |s: &style::Styles| (s.rules.clone(), s.unit.clone());
+        if style.as_ref().map(key) == this.style.as_ref().map(key) {
+            return Ok(vec![]);
+        }
+        this.style = style;
         Ok(this.forget(false))
     }
 
@@ -1229,7 +1240,11 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     fn set_diagnostics(&self, diagnostics: Vec<String>) -> Result<Vec<String>, String> {
-        self.set_diagnostic_filter(diagnostics.join(" ").parse()?);
+        let filter: diagnostic_filter::Filter = diagnostics.join(" ").parse()?;
+        if filter == self.borrow().diagnostic_filter {
+            return Ok(vec![]);
+        }
+        self.set_diagnostic_filter(filter);
         Ok(self.uris())
     }
 
@@ -1277,14 +1292,16 @@ impl bindings::GuestWorkspace for Workspace {
     fn format(&self, uri: String) -> Option<Vec<bindings::TextEdit>> {
         self.begin_request();
         let this = self.borrow();
-        let text = this.doc_text(&uri)?;
-        if this.generated(&uri) || this.style.is_none() {
+        this.style.as_ref()?;
+        let Some(text) = this.doc_text(&uri).filter(|_| !this.generated(&uri)) else {
             return Some(vec![]);
-        }
+        };
         let olc = OLC::new(&text);
         let fixes = this.reported(&uri).fixes;
         // After the check, which validates the includes the expansion took from the server.
-        this.ensure_details(&uri).ok()?;
+        if this.ensure_details(&uri).is_err() {
+            return Some(vec![]);
+        }
         let mut edits: Vec<_> = fixes.iter().map(|(_, edit)| edit).collect();
         // Of two edits that overlap, one run makes the first.
         edits.dedup_by(|next, kept| next.start < kept.end);
@@ -1425,19 +1442,12 @@ impl bindings::GuestWorkspace for Workspace {
             .collect()
     }
 
-    // Members of `cls` whose name starts with `query`.
-    fn query_mem(&self, mut cls: String, query: String) -> Vec<(String, MemberInfo)> {
+    // The members of `cls`, inherited ones included, whose name starts with `query`.
+    fn query_mem(&self, mut cls: String, query: String) -> Vec<MemberInfo> {
         check::types::normalize_class_name(&mut cls);
-        self.query_cls(cls.clone())
-            .into_iter()
-            .filter(|(_, info)| info.name == cls)
-            .flat_map(|(uri, info)| {
-                info.members
-                    .into_iter()
-                    .filter(|member| member.name.starts_with(&query))
-                    .map(move |member| (uri.clone(), member))
-            })
-            .collect()
+        let mut members = WorkspaceEnv::new(&self.borrow()).members(&cls);
+        members.retain(|member| member.name.starts_with(&query));
+        members
     }
 
     // The class declared in `uri` and its members, or (in a `.mac`/`.int` routine) its labels,
@@ -1937,7 +1947,7 @@ mod tests {
         assert_eq!(rechecked(), (1, 3));
         workspace.set_env(vec![]).unwrap();
         assert_eq!(rechecked(), (0, 3));
-        let _ = workspace.set_style(None, None);
+        let _ = workspace.set_style(style::parse("{}").ok(), None);
         assert_eq!(rechecked(), (0, 3));
         workspace.set_inlay_hints(Default::default());
         assert_eq!(rechecked(), (0, 3));
@@ -2412,12 +2422,65 @@ mod tests {
         assert_eq!(classes[0].1.name, "Test.Foo");
 
         let members = workspace.query_mem("Test.Foo".to_string(), "Ba".to_string());
-        let mut names: Vec<&str> = members.iter().map(|(_, m)| m.name.as_str()).collect();
-        names.sort();
+        let names: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["Bar", "Baz"]);
-        assert!(members.iter().all(|(uri, _)| uri == "Test.Foo.cls"));
+        let uri = Some("Test.Foo.cls".to_string());
+        assert!(members.iter().all(|m| m.uri == uri));
 
         assert!(workspace.query_cls("NoSuchClass".to_string()).is_empty());
+    }
+
+    #[test]
+    fn query_mem_lists_the_inherited_members_with_their_classes() {
+        let method = |name: &str| bindings::MemberInfo {
+            doc: String::new(),
+            name: name.to_string(),
+            aliases: vec![],
+            deprecated: false,
+            final_: false,
+            kind: bindings::MemberKind::Method(bindings::Signature {
+                normal: vec![],
+                variadic: None,
+                t: None,
+                procedure_block: None,
+                sql: None,
+            }),
+            uri: None,
+            origin: None,
+        };
+        let workspace = mock_iris(None, Some(method("Save")));
+        workspace.open(
+            "Base.cls".to_string(),
+            "Class Demo.Base Extends Lib.Stored {\nMethod Open() {\n}\nMethod Close() {\n}\nParameter Close;\n}\n".to_string(),
+        );
+        workspace.open(
+            "Child.cls".to_string(),
+            "Class Demo.Child Extends Demo.Base {\nMethod Close() {\n}\n}\n".to_string(),
+        );
+        let found = |cls: &str, query: &str| -> Vec<String> {
+            (workspace
+                .query_mem(cls.to_string(), query.to_string())
+                .iter())
+            .map(|m| format!("{} {}", m.origin.as_deref().unwrap(), m.name))
+            .collect()
+        };
+        assert_eq!(
+            found("Demo.Child", ""),
+            [
+                "Demo.Child Close",
+                "Demo.Base Open",
+                "Demo.Base Close",
+                "Lib.Stored Save"
+            ]
+        );
+        assert_eq!(found("Demo.Child", "S"), ["Lib.Stored Save"]);
+        assert_eq!(found("Lib.Stored", ""), ["Lib.Stored Save"]);
+        let alone = Workspace::new();
+        assert!(
+            alone
+                .query_mem("Demo.Missing".to_string(), String::new())
+                .is_empty()
+        );
     }
 
     #[test]
@@ -3414,6 +3477,36 @@ SELECT 1
         assert!(style_messages(&workspace, &uri).is_empty());
     }
 
+    #[test]
+    fn setting_the_style_or_filter_in_force_stales_nothing() {
+        let style = || style::parse(r#"{"command": {"form": "long"}}"#).unwrap();
+        let workspace = Workspace::new();
+        let uri = "Same.mac".to_string();
+        workspace.open(
+            uri.clone(),
+            "ROUTINE Same\nf(x)\n s y=x\n Quit y\n".to_string(),
+        );
+        let tab = || Some("\t".to_string());
+        assert_eq!(workspace.set_style(None, tab()), Ok(vec![]));
+        assert_eq!(
+            workspace.set_style(Some(style()), tab()),
+            Ok(vec![uri.clone()])
+        );
+        workspace.diagnostics(uri.clone());
+        assert_eq!(workspace.set_style(Some(style()), tab()), Ok(vec![]));
+        assert_eq!(workspace.process_docs(0).processed, 1);
+        assert_eq!(
+            workspace.set_style(Some(style()), None),
+            Ok(vec![uri.clone()])
+        );
+
+        let filter = || vec!["off:hint".to_string(), "error:A6781".to_string()];
+        assert_eq!(workspace.set_diagnostics(vec![]), Ok(vec![]));
+        assert_eq!(workspace.set_diagnostics(filter()), Ok(vec![uri.clone()]));
+        assert_eq!(workspace.set_diagnostics(filter()), Ok(vec![]));
+        assert_eq!(workspace.set_diagnostics(vec![]), Ok(vec![uri]));
+    }
+
     fn styled(json: &str) -> Workspace {
         Workspace::native(None, Some(style::parse(json).unwrap()))
     }
@@ -3520,6 +3613,15 @@ SELECT 1
         assert!(found.iter().any(|d| d.code == "S4933"), "{found:?}");
         assert!(workspace.code_actions(uri.clone(), at).is_empty());
         assert_eq!(workspace.format(uri.clone()), Some(vec![]));
+        // Without a style there is nothing to format to; with one, what can't be formatted has no edits.
+        assert_eq!(Workspace::new().format(uri.clone()), None);
+        assert_eq!(workspace.format("NotOpen.cls".to_string()), Some(vec![]));
+        workspace.open(
+            "Broken.cls".to_string(),
+            "Class Test.Broken {\nMethod\n".to_string(),
+        );
+        assert_eq!(workspace.format("Broken.cls".to_string()), Some(vec![]));
+        assert!(!workspace.parses("Broken.cls") && workspace.parses(&uri));
         let style = r#"{"openBrace": {"newlineAfter": true}, "indent": {"unit": "    "}}"#;
         let style = style::parse(style).unwrap();
         workspace.set_style(Some(style), None).unwrap();
