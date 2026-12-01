@@ -742,6 +742,35 @@ mod tests {
         }
     }
 
+    // IRIS compiles no class whose superclass is missing, so no document shows this: a class may
+    // project a table when its first superclass is one nobody can see, not when another is.
+    #[test]
+    fn a_first_superclass_nobody_can_see_may_give_a_class_a_table() {
+        use crate::bindings::GuestWorkspace;
+        let workspace = crate::Workspace::native(None, None);
+        let noted = |header: &str| format!("Class {header} {{\nProperty Note As %String;\n}}\n");
+        let read = "Class Test.Use {\nClassMethod Read() {\n &sql(SELECT Note INTO :a FROM Test.Local)\n &sql(SELECT Note INTO :b FROM Test.Late)\n Write a, b\n}\n}\n";
+        for (uri, text) in [
+            ("Local.cls", noted("Test.Local Extends Lib.Record")),
+            ("Plain.cls", "Class Test.Plain {\n}\n".to_string()),
+            (
+                "Late.cls",
+                noted("Test.Late Extends (Test.Plain, Lib.Record)"),
+            ),
+            ("Use.cls", read.to_string()),
+        ] {
+            workspace.open(uri.to_string(), text);
+        }
+        let missing: Vec<String> = (workspace.diagnostics("Use.cls".to_string()).into_iter())
+            .filter(|diagnostic| diagnostic.code == "A3261")
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+        assert_eq!(
+            missing,
+            ["Table 'Test.Late' not found; the statement gets SQLCODE -30 when it runs"]
+        );
+    }
+
     fn names(occurrences: &[(String, bool)]) -> Vec<&str> {
         occurrences.iter().map(|(name, _)| name.as_str()).collect()
     }

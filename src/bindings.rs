@@ -376,7 +376,7 @@ impl From<&details::ClassDetails> for wit_bind::ClassInfo {
             // `exported.workspace.query-cls` already returns this class's real uri as its own
             // tuple element -- redundant to repeat it here.
             uri: None,
-            class_type: k.class_type,
+            class_type: k.class_type.flatten(),
             deprecated: k.deprecated,
             abstract_: k.abstract_,
             final_: k.final_,
