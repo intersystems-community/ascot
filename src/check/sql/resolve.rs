@@ -750,8 +750,7 @@ impl<'a> WorkspaceEnv<'a> {
 
     // IRIS 2026.2: of a method it does not declare, a class has the first declaration that is
     // not abstract, else the first, going up its superclasses in order and not above a class
-    // that declares the method. The class of that first one that is not abstract; `Some(None)`
-    // where one that may be it comes before, of which it is not known whether it is abstract.
+    // that declares the method. The class of that first one, `Some(None)` where it is not known.
     fn implemented(&self, cls: &str, method: &str) -> Option<Option<String>> {
         let is_abstract = |class: &Option<Class>| match class {
             Some(Class::Workspace(_, details)) => {

@@ -902,10 +902,9 @@ mod tests {
         }
     }
 
-    // What a class nobody can see declares is not known, so a declaration that comes after it on
-    // the way up the superclasses may not be the one the class has: it contests no other, and a
-    // call to its name is checked no further. Nor is a name that nothing claims reported as not
-    // found, since the class may inherit it there. IRIS refuses the class (ERROR #5373).
+    // What a class nobody can see declares is not known: a declaration after it on the way up the
+    // superclasses contests no other, a call to its name is checked no further, and a name that
+    // nothing claims is not reported as not found. IRIS refuses the class (ERROR #5373).
     #[test]
     fn a_declaration_after_a_superclass_nobody_can_see_claims_its_name_only_maybe() {
         use crate::bindings::GuestWorkspace;
