@@ -2300,8 +2300,7 @@ type_error_kinds! {
     /// allow. `s` breaks `{"form":"long"}`, and `SET` breaks `{"case":"pascal"}`. The `command`,
     /// `function` and `variable` rules apply to every keyword of their kind. A `commandSet`,
     /// `functionPiece` or `variableHorolog` rule applies to that one keyword. Write the spelling
-    /// the message gives. ascot offers no fix that would make a line longer than IRIS takes: 65,535
-    /// characters in a routine, 32,767 in a class.
+    /// the message gives.
     ///
     /// ```objectscript style={"command":{"form":"long","case":"pascal"},"function":{"form":"long","case":"pascal"},"variable":{"form":"long","case":"upper"}}
     /// Class Demo.KeywordStyle
@@ -2515,9 +2514,7 @@ type_error_kinds! {
     Undescribed { kind: String, commands: usize },
     /// Under `{"openBrace":{"newlineBefore":false}}`, a block's `{` on a line below its command is
     /// reported. Under `true`, one on the command's line is reported, as in `If x {`. Move the
-    /// brace onto the command's line or onto the line below it, as the message says. ascot offers
-    /// no fix that would make a line longer than IRIS takes: 65,535 characters in a routine, 32,767
-    /// in a class.
+    /// brace onto the command's line or onto the line below it, as the message says.
     ///
     /// ```objectscript style={"openBrace":{"newlineBefore":false}}
     /// Class Demo.OpenBraceBreak
@@ -2541,8 +2538,7 @@ type_error_kinds! {
     /// Under `{"openBrace":{"newlineAfter":true}}`, a block's first command on the line of its `{`
     /// is reported, as in `If x { Set y = 1`. Under `false`, one on a line below the `{` is
     /// reported. Move the first command onto the line below the brace or onto the brace's line, as
-    /// the message says. ascot offers no fix that would make a line longer than IRIS takes: 65,535
-    /// characters in a routine, 32,767 in a class.
+    /// the message says.
     ///
     /// ```objectscript style={"openBrace":{"newlineAfter":true}}
     /// Class Demo.BodyBreak
@@ -2563,8 +2559,7 @@ type_error_kinds! {
     /// Under `{"closeBrace":{"newlineBefore":true}}`, a block's `}` on the line of its last command
     /// is reported, as in `Set y = 1 }`. Under `false`, one on a line below the last command is
     /// reported. Move the brace onto the line below the last command or onto the last command's
-    /// line, as the message says. ascot offers no fix that would make a line longer than IRIS
-    /// takes: 65,535 characters in a routine, 32,767 in a class.
+    /// line, as the message says.
     ///
     /// ```objectscript style={"closeBrace":{"newlineBefore":true}}
     /// Class Demo.CloseBraceBreak
@@ -2586,8 +2581,7 @@ type_error_kinds! {
     /// Under `{"closeBrace":{"newlineAfter":false}}`, an `Else`, `ElseIf` or `Catch` on a line
     /// below the `}` it follows is reported. Under `true`, one on the brace's line is reported, as
     /// in `} Else {`. Move the keyword onto the brace's line or onto the line below it, as the
-    /// message says. ascot offers no fix that would make a line longer than IRIS takes: 65,535
-    /// characters in a routine, 32,767 in a class.
+    /// message says.
     ///
     /// ```objectscript style={"closeBrace":{"newlineAfter":false}}
     /// Class Demo.ChainBreak
@@ -2612,12 +2606,10 @@ type_error_kinds! {
         keyword: &'static str,
         wanted: Break,
     },
-    /// Under `{"indent":{"unit":"    "}}`, a command, `{` or `}` that begins its line and is not
+    /// Under `{"indent":{"unit":" "}}`, a command, `{` or `}` that begins its line and is not
     /// indented to its depth is reported. The `unit` is one level, given as spaces or a tab. A
     /// method body's or a label's commands sit one level in, and each `{ }` block adds a level. A
     /// brace that begins its line sits at its block's depth. Indent the line as the message says.
-    /// ascot offers no fix that would make a line longer than IRIS takes: 65,535 characters in a
-    /// routine, 32,767 in a class.
     ///
     /// ```objectscript style={"indent":{"unit":"    "}}
     /// Class Demo.Indentation
@@ -2639,11 +2631,10 @@ type_error_kinds! {
     Indentation { wanted: String, found: String },
     /// This comma in a list is not spaced as the `spaceAfterComma` option requires. Under
     /// `{"spaceAfterComma":true}`, a comma has one space after it and none before. Under `false`,
-    /// it has no space on either side. Only the blanks that touch the comma count: a comment
-    /// beside it stays where it is. A comma next to a line break, one beside an omitted item, and
-    /// one inside a macro call or written by a macro are not checked. Respace the comma as the
-    /// message says. ascot offers no fix that would make a line longer than IRIS takes: 65,535
-    /// characters in a routine, 32,767 in a class.
+    /// it has no space on either side. Only the blanks that touch the comma count: a comment beside
+    /// it stays where it is. A comma next to a line break, one beside an omitted item, and one
+    /// inside a macro call or written by a macro are not checked. Respace the comma as the message
+    /// says.
     ///
     /// ```objectscript style={"spaceAfterComma":true}
     /// Class Demo.CommaSpacing
