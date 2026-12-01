@@ -21,6 +21,7 @@ pub struct Log {
 #[serde(rename_all = "camelCase")]
 struct Run {
     tool: Tool,
+    column_kind: &'static str,
     results: Vec<Finding>,
 }
 
@@ -176,6 +177,7 @@ impl Default for Log {
                         rules: Vec::new(),
                     },
                 },
+                column_kind: "utf16CodeUnits",
                 results: Vec::new(),
             }],
         }
@@ -200,5 +202,16 @@ impl fmt::Display for Log {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let json = serde_json::to_string_pretty(self).map_err(|_| fmt::Error)?;
         f.write_str(&json)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_run_says_its_columns_count_utf16_code_units() {
+        let log: serde_json::Value = serde_json::from_str(&Log::default().to_string()).unwrap();
+        assert_eq!(log["runs"][0]["columnKind"], "utf16CodeUnits");
     }
 }

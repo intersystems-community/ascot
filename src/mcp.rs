@@ -17,7 +17,7 @@ use rmcp::{
         router::tool::ToolRouter,
         wrapper::{Json, Parameters},
     },
-    model::{ServerCapabilities, ServerConfig},
+    model::{Implementation, ServerCapabilities, ServerConfig},
     schemars, tool, tool_handler, tool_router,
 };
 use serde::{Deserialize, Serialize};
@@ -447,6 +447,7 @@ impl ServerHandler for Server {
         }
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(instructions)
+            .with_server_info(Implementation::new("ascot", env!("CARGO_PKG_VERSION")))
     }
 }
 
@@ -475,5 +476,14 @@ mod tests {
             "ROUTINE T\nTest() {\n If 1 { Write 1 }\n}\n"
         );
         assert_eq!(formatted.edits.len(), 1);
+    }
+
+    #[test]
+    fn the_server_names_itself_and_its_version() {
+        let info = Server::new(false).get_info().server_info;
+        assert_eq!(
+            (info.name.as_str(), info.version.as_str()),
+            ("ascot", env!("CARGO_PKG_VERSION"))
+        );
     }
 }
