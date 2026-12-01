@@ -364,8 +364,8 @@ impl AtelierContext {
             return Ok(Some((None, String::new())));
         };
         let field = |key| state.get(key).and_then(Value::as_str).unwrap_or_default();
-        // IRIS 2026.2: a class has its definition's `TimeChanged` only while a compile writes its
-        // members, and after a compile that failed, with its error.
+        // IRIS 2026.2: a class has its definition's `TimeChanged` only while a compile writes it,
+        // and after a compile that failed, with its error.
         if field("TimeChanged") == field("Defined") && field("ClassCompileError").is_empty() {
             return Ok(None);
         }
