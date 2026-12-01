@@ -2314,7 +2314,8 @@ type_error_kinds! {
     /// governs in a block, as in `If x { Set y = 1 }`. The legacy `If` sets `$TEST` and the legacy
     /// `Else` reads it, while the block forms do neither, so rewriting one by hand needs a look at
     /// whether `$TEST` is used afterwards. An argumentless `If` becomes `If $TEST { }`, and an
-    /// `Else` that follows no `If`, as after a timed `Lock`, becomes `If '$TEST { }`.
+    /// `Else` that follows no `If`, as after a timed `Lock`, becomes `If '$TEST { }`. A `For`
+    /// uses neither, and the formatter gives it its block.
     ///
     /// ```objectscript style={"allowBracelessControlFlow":false}
     /// Class Demo.BracelessControlFlow
@@ -2336,7 +2337,8 @@ type_error_kinds! {
     /// Under `{"allowQuitForReturn":false}`, this `Quit` stands in no loop, `Try` or `Catch` block,
     /// and an `If` block does not count as one. Such a `Quit` leaves the method, procedure or
     /// label, which is what `Return` does. Write `Return` instead. Keep `Quit` for leaving a loop,
-    /// `Try` or `Catch` block, where `Return` would leave the whole method.
+    /// `Try` or `Catch` block, where `Return` would leave the whole method. A `Quit` under a
+    /// label inside a loop's block leaves the loop, and is not reported.
     ///
     /// ```objectscript style={"allowQuitForReturn":false}
     /// Class Demo.QuitExits
@@ -2383,7 +2385,11 @@ type_error_kinds! {
     /// `commandGoto` or `commandXecute` sets the rule for that one command. A condition on an
     /// argument skips that argument alone, while one on the keyword, as in `Do:x ^R`, skips the
     /// whole command. Move the condition onto the keyword, and split a command with several
-    /// arguments into one command per argument.
+    /// arguments into one command per argument. IRIS evaluates what an argument passes before
+    /// the argument's postconditional, even when the condition is false, and a postconditional
+    /// on the keyword first: `Do Log(name):verbose` raises `<UNDEFINED>` for an undefined `name`
+    /// whatever `verbose` is. So the formatter moves the condition only where the argument
+    /// passes nothing but literals and names by reference.
     ///
     /// ```objectscript style={"command":{"allowPostconditionOnArgument":false}}
     /// Class Demo.ArgumentPostconditional
@@ -2412,7 +2418,9 @@ type_error_kinds! {
     /// condition, since `If a && b || c` is not `If a, b || c`. Both forms stop at the first false
     /// condition. ObjectScript evaluates operators left to right, so `If n >= low && n <= high`
     /// means `((n >= low) && n) <= high`. Join the conditions as the message says, with
-    /// parentheses around each condition that has operators of its own.
+    /// parentheses around each condition that has operators of its own. A condition that is an
+    /// indirection alone, as in `If @test, ready`, keeps its comma: it may hold several
+    /// conditions, and before `&&` IRIS would read it as a name.
     ///
     /// ```objectscript style={"conditionAnd":"double-ampersand"}
     /// Class Demo.AndOperator
@@ -2432,7 +2440,8 @@ type_error_kinds! {
     AndOperator { wanted: crate::bindings::AndOperator },
     /// Under `{"maxNewPerBlock":N}`, each `New` past the Nth in one method body, routine body,
     /// label body or `{ }` block is reported. A nested block counts its own `New` commands. Gather
-    /// the names into one `New a, b`.
+    /// the names into one `New a, b`, as the formatter does for a `New` that stands right behind
+    /// another.
     ///
     /// ```objectscript style={"maxNewPerBlock":1}
     /// ROUTINE Demo.NewPerBlock
@@ -2449,7 +2458,9 @@ type_error_kinds! {
     NewPerBlock { max: u32 },
     /// Under `{"maxCommandsPerLine":N}`, each command past the Nth on one line is reported. An
     /// `If`, `Else` or `For` without braces counts as one command together with the commands it
-    /// governs. Move the extra commands to lines of their own.
+    /// governs, a block among them included: IRIS wants such a block whole on its line. A
+    /// command behind a macro that IRIS computes at compile time is not counted, since what the
+    /// macro yields may take the rest of the line. Move the extra commands to lines of their own.
     ///
     /// ```objectscript style={"maxCommandsPerLine":1}
     /// Class Demo.CommandsPerLine

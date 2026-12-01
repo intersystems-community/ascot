@@ -27,7 +27,7 @@ Use it as a [**CLI** tool](#ascot-as-a-cli-tool), from **AI agents** via
 - **Inlay Hints**: inferred types, argument names, and parameter default
   values shown inline.
 - **Formatting**: code brought to the configured style, keyword spelling,
-  indentation and brace placement, from every host: `ascot format` on the CLI,
+  indentation, brace placement and code shape, from every host: `ascot format` on the CLI,
   `Workspace::format` in the library, the WIT `format` and `code-actions`
   exports, LSP formatting and code actions (a quick fix per style finding that
   has one), and the MCP `format` tool.
@@ -158,7 +158,12 @@ Rewrites every `.cls`/`.mac`/`.int` file under each `PATH` to the [style](#style
 command keywords take the form and case the `command` rules give them, a
 block's braces, its first command and an `Else`, `ElseIf` or `Catch` after it go
 on a line of their own or not as `openBrace` and `closeBrace` say, and each
-line sits at the depth `indent` gives it. Keywords and indentation are fixed
+line sits at the depth `indent` gives it. The other
+[code shape](STYLE.md#code-shape) rules are applied too: a `Quit` that leaves a
+method becomes `Return`, a command past the line's count gets a line of its
+own, an argument's postconditional moves to its command, a condition's comma or
+`&&` is exchanged, a `New` joins the `New` before it, and a brace-less `For`
+gets its block. A fix that keeps its line is made
 anywhere. A line is added or removed only where no `Label+offset` can reach: in
 a class, in a method that is a procedure block, unless a method that is none
 comes after it by name; in a routine, in a procedure that no label and no

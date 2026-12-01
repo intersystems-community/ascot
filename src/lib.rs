@@ -3140,6 +3140,21 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_fix_holds_every_edit_of_its_fix() {
+        let workspace = styled(r#"{"command": {"allowPostconditionOnArgument": false}}"#);
+        let uri = "Fix.mac".to_string();
+        let text = "ROUTINE Fix\nRun(x)\n do Step:x\n quit\nStep quit\n";
+        workspace.open(uri.clone(), text.to_string());
+        let actions = workspace.code_actions(uri.clone(), bindings::Range::point((2, 9).into()));
+        assert_eq!(actions.len(), 1, "{actions:?}");
+        let edits = &actions[0].edit.as_ref().unwrap().changes[0].1;
+        assert_eq!(edits.len(), 2, "{edits:?}");
+        let fixed = text.replace("do Step:x", "do:x Step");
+        assert_eq!(format::apply(text, edits), fixed);
+        assert_eq!(workspace.format(uri).as_ref(), Some(edits));
+    }
+
+    #[test]
     fn outside_a_procedure_block_a_keyword_has_a_quick_fix_and_a_brace_has_none() {
         let workspace =
             styled(r#"{"command": {"case": "pascal"}, "openBrace": {"newlineBefore": false}}"#);
