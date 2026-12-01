@@ -747,35 +747,40 @@ mod tests {
     }
 
     // A context that tells no SQL names leaves open what its classes project: a name one of
-    // them may claim is not contested. Either way a call to the name is checked no further.
+    // them may claim is not contested. Nor is that of a class method, which may be abstract or
+    // a generator's. Either way a call to the name is checked no further.
     #[test]
     fn a_class_outside_the_workspace_claims_a_name_only_when_sql_names_are_told() {
         use crate::bindings::{self, GuestWorkspace};
         struct Base(bool);
         impl crate::IrisContext for Base {
             fn get_cls(&self, cls: &str) -> Result<Option<bindings::ClassInfo>, String> {
-                let count = bindings::MemberInfo {
+                let sql_proc = bindings::Signature {
+                    normal: vec![],
+                    variadic: None,
+                    t: None,
+                    procedure_block: None,
+                    sql: Some(bindings::SqlProjection {
+                        procedure: true,
+                        ..Default::default()
+                    }),
+                };
+                let member = |name: &str, kind| bindings::MemberInfo {
                     doc: String::new(),
-                    name: "Count".to_string(),
+                    name: name.to_string(),
                     aliases: vec![],
                     deprecated: false,
                     final_: false,
-                    kind: bindings::MemberKind::ClassMethod(bindings::Signature {
-                        normal: vec![],
-                        variadic: None,
-                        t: None,
-                        procedure_block: None,
-                        sql: Some(bindings::SqlProjection {
-                            procedure: true,
-                            ..Default::default()
-                        }),
-                    }),
+                    kind,
                     uri: None,
                     origin: Some(cls.to_string()),
                 };
                 Ok((cls == "Test.Base").then(|| bindings::ClassInfo {
                     name: cls.to_string(),
-                    members: vec![count],
+                    members: vec![
+                        member("Rows", bindings::MemberKind::Query(sql_proc.clone())),
+                        member("Count", bindings::MemberKind::ClassMethod(sql_proc)),
+                    ],
                     ..Default::default()
                 }))
             }
@@ -789,29 +794,42 @@ mod tests {
                 self.0
             }
         }
-        for (told, expected) in [(false, vec![]), (true, vec!["A8823"])] {
+        let cases = [
+            (false, "Rows", vec![]),
+            (true, "Rows", vec!["A8823"]),
+            (true, "Count", vec![]),
+        ];
+        for (told, member, expected) in cases {
             let workspace = crate::Workspace::native(Some(Box::new(Base(told))), None);
             let uri = "Sub.cls".to_string();
-            workspace.open(
-                uri.clone(),
-                "Class Test.Sub Extends Test.Base {\nClassMethod Own(n) [ SqlName = Sub_Count, SqlProc ] {\n &sql(SELECT Test.Sub_Count(:n, 2) INTO :m)\n Write m\n}\n}\n"
-                    .to_string(),
+            let sub = format!(
+                "Class Test.Sub Extends Test.Base {{\nClassMethod Own(n) [ SqlName = Sub_{member}, SqlProc ] {{\n &sql(SELECT Test.Sub_{member}(:n, 2) INTO :m)\n Write m\n}}\n}}\n"
             );
+            workspace.open(uri.clone(), sub);
             let codes: Vec<String> = (workspace.diagnostics(uri).into_iter())
                 .map(|diagnostic| diagnostic.code)
                 .collect();
-            assert_eq!(codes, expected, "SQL names told: {told}");
+            assert_eq!(codes, expected, "SQL names told: {told}, {member}");
         }
-        // An abstract method of the first superclass gives way to the one outside the workspace.
-        let workspace = crate::Workspace::native(Some(Box::new(Base(true))), None);
+        // A workspace method after that class method may be the class's: found, and no more.
+        // After an abstract one of the workspace it is the class's, alone on the name.
+        let mix = "Class Test.Mix {\nClassMethod Count(n) [ SqlProc ] {\n Write n\n}\n}\n";
         let first = "Class Test.First {\nClassMethod Count() [ Abstract ] {\n}\n}\n";
-        workspace.open("First.cls".to_string(), first.to_string());
-        let sub = "Class Test.Sub Extends (Test.First, Test.Base) {\nClassMethod Own(n) [ SqlName = Sub_Count, SqlProc ] {\n Write n\n}\n}\n";
-        workspace.open("Sub.cls".to_string(), sub.to_string());
-        let codes: Vec<String> = (workspace.diagnostics("Sub.cls".to_string()).into_iter())
-            .map(|diagnostic| diagnostic.code)
-            .collect();
-        assert_eq!(codes, ["A8823"]);
+        for (other, extends, expected) in [
+            (mix, "Test.Base, Test.Mix", vec![]),
+            (first, "Test.First, Test.Base", vec!["A1935"]),
+        ] {
+            let workspace = crate::Workspace::native(Some(Box::new(Base(true))), None);
+            workspace.open("Other.cls".to_string(), other.to_string());
+            let sub = format!(
+                "Class Test.Sub Extends ({extends}) {{\nClassMethod Run() {{\n &sql(SELECT Test.Sub_Count(1) INTO :m)\n Write m\n}}\n}}\n"
+            );
+            workspace.open("Sub.cls".to_string(), sub);
+            let codes: Vec<String> = (workspace.diagnostics("Sub.cls".to_string()).into_iter())
+                .map(|diagnostic| diagnostic.code)
+                .collect();
+            assert_eq!(codes, expected, "{extends}");
+        }
     }
 
     #[test]

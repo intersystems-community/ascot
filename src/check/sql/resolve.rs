@@ -4,8 +4,8 @@
 //! stored procedure is a class method or class query with `SqlProc`, named `Class_Member` or by
 //! its `SqlName`. The workspace is asked first, then IRIS.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
 use crate::bindings::{self, Cardinality, CollectionKind, Location, MemberKind};
 use crate::check::env::{Class, CodeEnv, WorkspaceEnv};
@@ -97,8 +97,8 @@ struct SqlMember {
     is_query: bool,
     takes: usize,
     variadic: bool,
-    // Whether it is a stored procedure; `None` where that is not known: IRIS's declarations
-    // carry no SQL names, or a generator writes the method's code.
+    // Whether it is a stored procedure; `None` where that is not known: a generator writes the
+    // method's code, or IRIS's declarations leave open what `cls` has or what it projects.
     procedure: Option<bool>,
     // The member's name, in a workspace document.
     location: Option<Location>,
@@ -118,7 +118,7 @@ impl Claim for SqlMember {
 fn claimed(claims: &[SqlMember]) -> Lookup<Option<ProcInfo>> {
     match claims {
         [] => Lookup::Missing,
-        // A workspace generator's lone claim may be no procedure: found, and nothing more.
+        // A lone workspace claim that may be none, as a generator's: found, and nothing more.
         [only] if only.procedure.is_none() && only.location.is_some() => Lookup::Found(None),
         [only] => Lookup::Found(Some(ProcInfo {
             is_query: only.is_query,
@@ -560,6 +560,9 @@ impl<'a> WorkspaceEnv<'a> {
                 from.get().as_deref() == Some(origin) && from.insert(None).is_some()
             }
         };
+        // IRIS's declarations do not tell `Abstract`: after a method they give `cls`, a later
+        // declaration of the name may be the one it has.
+        let mut open = HashSet::new();
         let mut members = vec![];
         for (origin, class) in &classes {
             match class {
@@ -594,7 +597,9 @@ impl<'a> WorkspaceEnv<'a> {
                             } => (true, normal_args.len(), variadic_arg.is_some(), sql, true),
                             _ => continue,
                         };
-                        if !has((is_query, m.name.it.as_str()), origin, false)
+                        let key = (is_query, m.name.it.as_str());
+                        let maybe = open.contains(&key);
+                        if !(has(key, origin, false) || maybe)
                             || !sql.as_ref().is_some_and(|sql| sql.procedure)
                         {
                             continue;
@@ -607,7 +612,7 @@ impl<'a> WorkspaceEnv<'a> {
                             is_query,
                             takes,
                             variadic,
-                            procedure: certain.then_some(true),
+                            procedure: (certain && !maybe).then_some(true),
                             location: Some(Location::new(uri.clone(), m.name.range)),
                         });
                     }
@@ -625,9 +630,12 @@ impl<'a> WorkspaceEnv<'a> {
                             _ if declared => Some(sig.sql.as_ref().is_some_and(|s| s.procedure)),
                             _ => None,
                         };
-                        if !has((is_query, m.name.as_str()), origin, false)
-                            || procedure == Some(false)
-                        {
+                        let key = (is_query, m.name.as_str());
+                        let mine = has(key, origin, false) || open.contains(&key);
+                        if mine && !is_query {
+                            open.insert(key);
+                        }
+                        if !mine || procedure == Some(false) {
                             continue;
                         }
                         members.push(SqlMember {
@@ -638,7 +646,9 @@ impl<'a> WorkspaceEnv<'a> {
                             is_query,
                             takes: sig.normal.len(),
                             variadic: sig.variadic.is_some(),
-                            procedure,
+                            // A class method may be abstract or a generator's, which IRIS's
+                            // declarations do not tell.
+                            procedure: procedure.filter(|_| is_query),
                             location: None,
                         });
                     }
