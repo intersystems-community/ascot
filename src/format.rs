@@ -304,14 +304,16 @@ impl<'a> Pass<'a> {
     }
 
     fn routine_main(&mut self, main: &RoutineMain, ctx: Ctx) {
-        self.new_per_block(lines_of(main).flat_map(commands_of));
+        self.new_per_block(lines_of(main).flat_map(before_call));
         for line in lines_of(main) {
             self.command_line(line, ctx);
         }
     }
 
     fn procedure_body(&mut self, body: &ProcedureBody, ctx: Ctx) {
-        self.new_per_block(body_commands(&body.main).map(|(command, _)| command));
+        let line_n = body.main.line_n.iter().flat_map(|l| l.items.iter());
+        let line_1 = body.main.line_1.iter().flat_map(before_call);
+        self.new_per_block(line_1.chain(line_n.flat_map(before_call)));
         if let Some(line) = &body.main.line_1 {
             self.command_line(line, ctx);
         }
@@ -509,15 +511,18 @@ impl<'a> Pass<'a> {
             AndOperator::Comma => {
                 // A comma means what `&&` does only with nothing but `&&` behind it in its
                 // condition (measured: `a && b || c` and `a, b || c` differ).
-                let and = |op: &&Ranged<InfixOperation<cos::MGap>>| match &***op {
-                    InfixOperation::Other { op, .. } => matches!(&**op, Operator::LA(_)),
-                    InfixOperation::Match { .. } => false,
+                let and = |op: &Ranged<InfixOperation<cos::MGap>>| match &**op {
+                    InfixOperation::Other { op: operator, .. } => {
+                        let amp = op.start + operator.prefix.len();
+                        matches!(&**operator, Operator::LA(_)).then_some((op.start..op.end, amp))
+                    }
+                    InfixOperation::Match { .. } => None,
                 };
                 let conditions = [&first.ops]
                     .into_iter()
                     .chain(remaining.iter().map(|cnd| &cnd.ops));
-                for op in conditions.flat_map(|ops| ops.iter().rev().take_while(and)) {
-                    self.report(kind(), op.start..op.end, op.start..op.start + 1, None);
+                for (at, amp) in conditions.flat_map(|ops| ops.iter().rev().map_while(and)) {
+                    self.report(kind(), at, amp..amp + 1, None);
                 }
             }
         }
@@ -805,6 +810,11 @@ fn commands_of<S>(line: &cos::CommandLine<S>) -> impl Iterator<Item = &Ranged<Co
     line.commands
         .iter()
         .flat_map(|commands| commands.items.iter())
+}
+
+// A line's commands before a macro call left as written, which may govern the rest of the line.
+fn before_call<S>(line: &cos::CommandLine<S>) -> impl Iterator<Item = &Ranged<Command>> {
+    commands_of(line).take_while(|c| !matches!(***c, Command::CallMacro(_)))
 }
 
 fn lines_of(main: &RoutineMain) -> impl Iterator<Item = &cos::CommandLine<cos::SGap1>> {
