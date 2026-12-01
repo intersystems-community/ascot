@@ -785,7 +785,7 @@ impl WorkspaceStruct {
     // the matches, so only they pay for a full (tier B) parse.
     fn uris_with_prefix(&self, kind: DocKind, prefix: &str) -> Vec<String> {
         self.docs()
-            .filter(|&(_, k, cell)| k == kind && cell.borrow().name.it.starts_with(prefix))
+            .filter(|&(uri, k, cell)| k == kind && cell.borrow().name(uri).starts_with(prefix))
             .map(|(uri, ..)| uri.to_string())
             .collect()
     }
@@ -1427,7 +1427,8 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     // Members of `cls` whose name starts with `query`.
-    fn query_mem(&self, cls: String, query: String) -> Vec<(String, MemberInfo)> {
+    fn query_mem(&self, mut cls: String, query: String) -> Vec<(String, MemberInfo)> {
+        check::types::normalize_class_name(&mut cls);
         self.query_cls(cls.clone())
             .into_iter()
             .filter(|(_, info)| info.name == cls)
@@ -1991,7 +1992,7 @@ mod tests {
         use std::io::Write;
         let file = |version: &str| {
             format!(
-                r#"{{"version":"{version}","namespace":"%SYS","classes":{{"Demo.Base":{{"header":"Class Demo.Base","members":[{{"header":"ClassMethod Hello() As %String"}}]}}}},"includes":{{}},"routines":{{}}}}"#
+                r#"{{"version":"{version}","namespace":"%SYS","classes":{{"%Library.String":{{"header":"Class %String [ ClassType = datatype ]","members":[]}},"Demo.Base":{{"header":"Class Demo.Base","members":[{{"header":"ClassMethod Hello() As %String"}}]}}}},"includes":{{}},"routines":{{}}}}"#
             )
         };
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());

@@ -1151,7 +1151,8 @@ impl<'a> WorkspaceEnv<'a> {
         // A missing superclass is reported where it is named; the receiver's class is for here.
         if own && self.resolve(&receiver.name).is_none() {
             let cls = receiver.name.clone();
-            return Err(TypeErrorKind::CannotFindClass { cls }.into());
+            self.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
+            return Ok(Some(Member::undeclared(N::Ty::default())));
         }
         let found = self
             .ancestry(&receiver.name)
@@ -1524,16 +1525,10 @@ impl<'a> WorkspaceEnv<'a> {
         yes.or((!unknown).then_some(false))
     }
 
-    // With IRIS, a `%`-prefixed system class is trusted, a misspelled one (`%Sting`) included:
-    // IRIS lists them all, and the system ones are essentially never workspace files. Without
-    // IRIS nothing is, and a class outside the workspace is an error.
     // A class name written in a declaration: a reference to the class, or a report that there is
     // no such class.
     pub(crate) fn check_declared_class(&self, cls: &str, range: bindings::Range) {
         let has_iris = self.workspace.iris.is_some();
-        if cls.starts_with('%') && has_iris {
-            return;
-        }
         let diagnostic = match self.resolve(cls) {
             Some(class @ (Class::Workspace(..) | Class::Iris(_))) => {
                 if let Some(location) = location_of(&class) {
@@ -1636,36 +1631,29 @@ impl<'a> WorkspaceEnv<'a> {
 
     // `""` is also the null OREF (`$$$NULLOREF`), so it goes wherever an object is expected:
     // `Set`, `#Dim` defaults, arguments and return values alike. Any other incompatibility of a
-    // value assigned to or passed as `name`, or returned (none), is raised, except a downcast: a
-    // warning, reported softly so that checking goes on.
+    // value assigned to or passed as `name`, or returned (none), is reported softly, so that
+    // checking goes on.
     pub(crate) fn check_value(
         &self,
         source: &PowerTy,
         target: &Ty,
         range: bindings::Range,
         name: Option<String>,
-    ) -> Result<(), QuasiTypeError> {
+    ) {
         self.check_pattern(source, target, range, name.as_deref());
         if matches!(source, PowerTy::Const(Const::String(s)) if s.is_empty())
             && matches!(target, Ty::OREF(_))
         {
-            return Ok(());
+            return;
         }
         let source = source
             .to_maybe_ty(self)
             .maybe_defined()
             .cloned()
             .unwrap_or_default();
-        let Err(incompatible) = self.assert_compatible(source, target) else {
-            return Ok(());
-        };
-        let downcast = incompatible.downcast;
-        let err = incompatible.error(name);
-        if downcast {
-            self.add_soft_error(err, range);
-            return Ok(());
+        if let Err(incompatible) = self.assert_compatible(source, target) {
+            self.add_soft_error(incompatible.error(name), range);
         }
-        Err(err)
     }
 
     // A constant held to the PATTERN of the type it is assigned to or passed as `name`, or
@@ -1715,7 +1703,16 @@ impl<'a> WorkspaceEnv<'a> {
 
     fn is_subclass(&self, source: &ClassTy, target: &ClassTy) -> bool {
         let merged = self.merge_class(Cow::Borrowed(source), Cow::Borrowed(target));
-        merged.name == target.name && self.generics_fit(source, target)
+        (merged.name == target.name || self.may_extend(&source.name, &target.name))
+            && self.generics_fit(source, target)
+    }
+
+    // An unseen class that `ancestor` extends is not below it: IRIS refuses a loop (ERROR #5316).
+    fn may_extend(&self, cls: &str, ancestor: &str) -> bool {
+        let above: HashSet<String> = self.ancestry(ancestor).map(|(cls, _)| cls).collect();
+        self.ancestry(cls).any(|(cls, resolved)| {
+            matches!(resolved, None | Some(Class::Unknown(_))) && !above.contains(&cls)
+        })
     }
 
     // A generic class's own value binds no instance: %ListOfObjects has "%RegisteredObject".
@@ -1735,13 +1732,13 @@ impl<'a> WorkspaceEnv<'a> {
 
     // Whether `has` names `declares`'s class or a subclass of it, type parameters aside: the test
     // IRIS applies to an override's formal argument and return class (ERROR #5478). `None` when
-    // either is no class.
+    // either is no class, or the answer lies past a class nobody can see.
     pub(crate) fn is_class_or_subclass(&self, has: &Ty, declares: &Ty) -> Option<bool> {
         match (has, declares) {
-            (Ty::OREF(ClsOrIns::Ins(has)), Ty::OREF(ClsOrIns::Ins(declares))) => Some(
-                self.ancestry(&has.name)
-                    .any(|(cls, _)| cls == declares.name),
-            ),
+            (Ty::OREF(ClsOrIns::Ins(has)), Ty::OREF(ClsOrIns::Ins(declares))) => {
+                let found = (self.ancestry(&has.name)).any(|(cls, _)| cls == declares.name);
+                (found || !self.may_extend(&has.name, &declares.name)).then_some(found)
+            }
             _ => None,
         }
     }
