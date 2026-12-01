@@ -336,6 +336,10 @@ test("a request that fails leaves what it was for taken on trust, saying why", a
   const fresh = await createWorkspace(new DeadAtelier(), { command: { form: "long" } });
   await fresh.open(uri, text.replace("Set", "s"));
   assert.equal((await fresh.format(uri)).length, 1);
+  // No list only for no style: the host then formats its own way.
+  assert.deepEqual(await fresh.format("NotOpen.cls"), []);
+  assert.deepEqual(await fresh.setStyle(undefined), [uri]);
+  assert.equal(await fresh.format(uri), undefined);
 });
 
 // Sources are asked in order, the first that holds a document answering for it; a declaration file

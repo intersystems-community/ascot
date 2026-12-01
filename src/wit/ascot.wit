@@ -774,8 +774,8 @@ interface exported {
         // The edits of the style findings `diagnostics` reports for `uri`, as `ascot format`
         // writes them: what `set-diagnostics` or an `@ascot:` line switches off is left as
         // written. The document is checked first: the style reads it with its macros expanded.
-        // None when `uri` is not open or doesn't parse; empty with no style or for a routine IRIS
-        // generated.
+        // None exactly when no style is in force, for a host to format its own way; empty when
+        // `uri` is not open, doesn't parse or is a routine IRIS generated.
         format: func(uri: string) -> option<list<text-edit>>;
         // A quick fix for each style finding in `range` that has one (an empty range picks the
         // finding at its position), also where another finding's fix covers the same text: the

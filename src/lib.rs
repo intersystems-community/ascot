@@ -1177,6 +1177,12 @@ impl Workspace {
         }
     }
 
+    /// Whether `uri` is open and parses, as of its last check: what `format` has edits for.
+    pub fn parses(&self, uri: &str) -> bool {
+        let this = self.borrow();
+        this.doc(uri).is_some() && this.ensure_details(uri).is_ok()
+    }
+
     /// Every document's uri.
     pub fn uris(&self) -> Vec<String> {
         self.borrow().doc_cache.keys().cloned().collect()
@@ -1286,14 +1292,16 @@ impl bindings::GuestWorkspace for Workspace {
     fn format(&self, uri: String) -> Option<Vec<bindings::TextEdit>> {
         self.begin_request();
         let this = self.borrow();
-        let text = this.doc_text(&uri)?;
-        if this.generated(&uri) || this.style.is_none() {
+        this.style.as_ref()?;
+        let Some(text) = this.doc_text(&uri).filter(|_| !this.generated(&uri)) else {
             return Some(vec![]);
-        }
+        };
         let olc = OLC::new(&text);
         let fixes = this.reported(&uri).fixes;
         // After the check, which validates the includes the expansion took from the server.
-        this.ensure_details(&uri).ok()?;
+        if this.ensure_details(&uri).is_err() {
+            return Some(vec![]);
+        }
         let mut edits: Vec<_> = fixes.iter().map(|(_, edit)| edit).collect();
         // Of two edits that overlap, one run makes the first.
         edits.dedup_by(|next, kept| next.start < kept.end);
@@ -3601,6 +3609,15 @@ SELECT 1
         assert!(found.iter().any(|d| d.code == "S4933"), "{found:?}");
         assert!(workspace.code_actions(uri.clone(), at).is_empty());
         assert_eq!(workspace.format(uri.clone()), Some(vec![]));
+        // Without a style there is nothing to format to; with one, what can't be formatted has no edits.
+        assert_eq!(Workspace::new().format(uri.clone()), None);
+        assert_eq!(workspace.format("NotOpen.cls".to_string()), Some(vec![]));
+        workspace.open(
+            "Broken.cls".to_string(),
+            "Class Test.Broken {\nMethod\n".to_string(),
+        );
+        assert_eq!(workspace.format("Broken.cls".to_string()), Some(vec![]));
+        assert!(!workspace.parses("Broken.cls") && workspace.parses(&uri));
         let style = r#"{"openBrace": {"newlineAfter": true}, "indent": {"unit": "    "}}"#;
         let style = style::parse(style).unwrap();
         workspace.set_style(Some(style), None).unwrap();
