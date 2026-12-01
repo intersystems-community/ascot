@@ -115,9 +115,13 @@ function serialize(instance: RawWorkspace): Workspace {
 			if (typeof value !== "function") return value;
 			return async (...args: unknown[]) => {
 				if (prop === "setEnv") args = [envsOf((args[0] as Env | Env[] | undefined) ?? "latest")];
-				if (prop === "setStyle") refuseRenamed(args[0] as Style | undefined);
 				try {
-					return await queued(() => value.apply(target, args));
+					return await queued(async () => {
+						// jco's own lowering takes a wrong value for a default: a count that is a word reads as 0.
+						if (prop === "setStyle" && args[0] != null)
+							args[0] = (await wasm).exported.parseStyle(JSON.stringify(args[0]));
+						return value.apply(target, args);
+					});
 				} finally {
 					// Left in, a disposed workspace would take a turn only to throw.
 					if (prop === Symbol.dispose) unchecked.delete(target);
@@ -128,15 +132,6 @@ function serialize(instance: RawWorkspace): Workspace {
 			};
 		},
 	}) as unknown as Workspace;
-}
-
-// jco reads a count that is left out as 0, which asks every method for a description: the key
-// that format "0.1.0" renamed must not pass as a style without the new one.
-function refuseRenamed(style?: Style): void {
-	if (style?.requireDescription && "minBodyLines" in style.requireDescription)
-		throw new Error(
-			'`requireDescription.minBodyLines` was renamed `requireDescription.minBodyCommands` in format "0.1.0": the count is in commands',
-		);
 }
 
 /** A workspace whose calls run one at a time, resolving what it doesn't contain through `iris`.
