@@ -3850,13 +3850,8 @@ fn check_call<'a, 'b>(
     args: impl Iterator<Item = &'b Ranged<Option<cos::MthArg>>>,
     range: bindings::Range,
 ) -> Result<Option<Ty>, QuasiTypeError> {
-    match base {
-        // Unknown callee shape: conservatively assume it might read any public variable.
-        // An unknown callee may read or write any public variable.
-        TyProcedureOrAny::Any => {
-            flow.read_write_publics()?;
-            Ok(Some(builtins::check_args_any(env, flow, args)?))
-        }
+    let out = match base {
+        TyProcedureOrAny::Any => Some(builtins::check_args_any(env, flow, args)?),
         TyProcedureOrAny::Procedure(base) => {
             // `f()` parses as one empty argument; it means no argument at all.
             let mut args: Vec<_> = args.collect();
@@ -3905,35 +3900,29 @@ fn check_call<'a, 'b>(
                     declared_at,
                 ));
             }
-            match &base.procedure_block {
-                Some(names) => {
-                    hint_public_list(env, names, range.end);
-                    // A procedure block only ever sees exactly its own declared public names —
-                    // it's otherwise isolated from the caller's other locals.
-                    // A name never bound here isn't shadowed: the callee reaches the outer one.
-                    // A name the callee receives as a parameter comes from the call itself.
-                    for name in names {
-                        if flow::is_percent_variable(name)
-                            || !flow.has_binding(name)?
-                            || base.normal_args.iter().any(|par| par.name == *name)
-                        {
-                            continue;
+            if let Some(names) = &base.procedure_block {
+                hint_public_list(env, names, range.end);
+                // A name never bound here isn't shadowed: the callee reaches the outer one.
+                // A name the callee receives as a parameter comes from the call itself.
+                for name in names {
+                    if !flow::is_percent_variable(name)
+                        && flow.has_binding(name)?
+                        && !base.normal_args.iter().any(|par| par.name == *name)
+                        && !flow.is_public(name)?
+                    {
+                        return Err(TypeErrorKind::RequirePrivateVariable {
+                            name: name.to_string(),
                         }
-                        if flow.is_public(name)? {
-                            flow.invalidate(Local::bare(name.to_string()), Ty::Any.into())?;
-                        } else {
-                            return Err(TypeErrorKind::RequirePrivateVariable {
-                                name: name.to_string(),
-                            }
-                            .into());
-                        }
+                        .into());
                     }
                 }
-                None => flow.read_write_publics()?,
             }
-            Ok(base.out.clone())
+            base.out.clone()
         }
-    }
+    };
+    // Whatever the callee's public list names, the code it calls reaches every public variable.
+    flow.read_write_publics()?;
+    Ok(out)
 }
 
 impl CheckExprInner for MacroCallStruct {
@@ -5193,6 +5182,7 @@ impl CheckExprInner for cos::Indirection {
         for subscript in (self.subscript_indirection.iter()).flat_map(|s| s.items.iter()) {
             let _ = subscript.to_ty(env, flow)?;
         }
+        flow.read_write_publics()?;
         Ok(Ty::Any.into())
     }
 }

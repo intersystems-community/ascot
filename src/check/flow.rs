@@ -1029,7 +1029,11 @@ impl<'a> Flow<'a> {
         name: String,
         ty: WithRange<Ty>,
     ) -> Result<(), QuasiTypeError> {
-        self.lookup(name)?.declared = Some(ty);
+        let binding = self.lookup(name)?;
+        if !binding.private && binding.assigned == Ty::Any.into() {
+            binding.assigned = ty.it.clone().into();
+        }
+        binding.declared = Some(ty);
         Ok(())
     }
 

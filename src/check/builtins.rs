@@ -675,7 +675,9 @@ impl CheckExprInner for cos::FunctionCall {
             } => {
                 classname.check(env, flow)?;
                 let _ = method.to_ty(env, flow)?;
-                Ok(check_args_any(env, flow, each_arg(args))?.into())
+                let ty = check_args_any(env, flow, each_arg(args))?;
+                flow.read_write_publics()?;
+                Ok(ty.into())
             }
             FunctionCall::Name {
                 args: NameArgs {
@@ -828,6 +830,7 @@ impl CheckExprInner for cos::FunctionCall {
                         }
                     }
                 }
+                flow.read_write_publics()?;
                 Ok(Ty::Any.into())
             }
             FunctionCall::Compile { args, .. } => check_compile(env, flow, args),
