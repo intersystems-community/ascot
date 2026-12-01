@@ -86,7 +86,7 @@ pub type SGap1 = Raw<Vec1<SGapUnit>>;
 #[derive(Grammar, Clone)]
 pub struct LineComment {
     pub start: LineCommentStart,
-    content: StringOf<IsNotNL>,
+    pub content: StringOf<IsNotNL>,
 }
 
 #[derive(Grammar)]
