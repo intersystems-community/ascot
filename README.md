@@ -324,6 +324,17 @@ ascot declare --iris http://user:password@localhost:8080/iris --iris-namespace U
 
 Without the file argument it writes `~/.ascot/<host>-<port>[-<prefix>]-<namespace>.ascot.decls`.
 
+Given a release as `analyze --iris` takes it, it downloads that release's
+pre-built file instead:
+
+```sh
+ascot declare --iris latest .ascot/iris.ascot.decls
+ascot declare --iris irishealth-community:latest:HSLIB hslib.ascot.decls
+```
+
+Without the file argument that is `~/.ascot/<image>-<tag>[.<namespace>].ascot.decls`,
+as `~/.ascot/iris-community-2026.2.ascot.decls`.
+
 ### Style
 
 `style` is a JSON object (for `--style`, a file holding it) saying how code

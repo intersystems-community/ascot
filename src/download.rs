@@ -32,16 +32,99 @@ fn sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// `ascot declare --iris <release>`: saves the release's declaration file, gzipped as released,
+/// to `out`, or under its own name in `~/.ascot`, and returns where. `None` for a live instance's
+/// URL, which is not this function's to declare.
+pub fn declare_release(
+    iris: &str,
+    namespace: Option<&str>,
+    out: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    let own = format!("{RELEASES}/v{}", env!("CARGO_PKG_VERSION"));
+    let bases = [own.as_str(), &format!("{RELEASES}/declarations")];
+    declare_release_from(iris, namespace, out, &bases, std::env::home_dir())
+}
+
+fn declare_release_from(
+    iris: &str,
+    namespace: Option<&str>,
+    out: Option<&Path>,
+    bases: &[&str],
+    home: Option<PathBuf>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(release) = Release::parse(iris) else {
+        if iris.contains("://") && !iris.starts_with("file://") {
+            return Ok(None);
+        }
+        return Err(format!(
+            "--iris {iris}: declare takes an instance (http://user:password@host:port) or a \
+             release (latest, 2026.2, irishealth-community:latest:HSLIB)"
+        ));
+    };
+    if let Some(namespace) = namespace {
+        return Err(format!(
+            "--iris-namespace is for an instance; a release names its namespace after its tag: \
+             {}:{}:{namespace}",
+            release.image, release.tag
+        ));
+    }
+    let out = match out {
+        Some(out) => out.to_path_buf(),
+        None => {
+            let dir = home
+                .ok_or("cannot find the home directory; give the file to write")?
+                .join(".ascot");
+            let path = dir.join(release.asset());
+            eprintln!("declare: no file given; writing to {}", path.display());
+            path
+        }
+    };
+    let (_, body) = download(&release, bases, &out)?;
+    if let Some(dir) = out.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    fs::write(&out, &body).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+    eprintln!(
+        "namespace {} of {}:{} written to {}",
+        release.namespace(),
+        release.image,
+        release.tag,
+        out.display()
+    );
+    Ok(Some(out))
+}
+
 pub(crate) fn fetch_into(
     release: &Release<'_>,
     bases: &[&str],
     dir: &Path,
 ) -> Result<PathBuf, String> {
-    let asset = release.asset();
-    let path = dir.join(&asset);
+    let path = dir.join(release.asset());
     if path.exists() {
         return Ok(path);
     }
+    let (url, body) = download(release, bases, dir)?;
+    let mut text = Vec::new();
+    flate2::read::GzDecoder::new(&body[..])
+        .read_to_end(&mut text)
+        .map_err(|e| format!("{url} is not a gzip file: {e}"))?;
+    fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    // Written whole under a name of this thread's own, then renamed: no run loads another's half file.
+    let id = format!("{}-{:?}", std::process::id(), std::thread::current().id());
+    let part = path.with_extension(format!("{id}.part"));
+    fs::write(&part, &text).map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+    fs::rename(&part, &path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    eprintln!(
+        "--iris {release}: saved {} ({} MB)",
+        path.display(),
+        text.len() / 1_000_000
+    );
+    Ok(path)
+}
+
+/// The release's gzipped declaration file, checksum verified, and the URL it came from.
+fn download(release: &Release<'_>, bases: &[&str], to: &Path) -> Result<(String, Vec<u8>), String> {
+    let asset = release.asset();
     let tls = ureq::tls::TlsConfig::builder()
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
@@ -55,7 +138,7 @@ pub(crate) fn fetch_into(
     let (mut url, mut body) = (String::new(), Err(String::new()));
     for base in bases {
         url = format!("{}/{asset}", base.trim_end_matches('/'));
-        eprintln!("--iris {release}: downloading {url} into {}", dir.display());
+        eprintln!("--iris {release}: downloading {url} into {}", to.display());
         body = get(&agent, &url);
         if body.is_ok() {
             break;
@@ -73,22 +156,7 @@ pub(crate) fn fetch_into(
             "{url} does not match its checksum ({digest} rather than {expected}); nothing saved"
         ));
     }
-    let mut text = Vec::new();
-    flate2::read::GzDecoder::new(&body[..])
-        .read_to_end(&mut text)
-        .map_err(|e| format!("{url} is not a gzip file: {e}"))?;
-    fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    // Written whole under a name of this thread's own, then renamed: no run loads another's half file.
-    let id = format!("{}-{:?}", std::process::id(), std::thread::current().id());
-    let part = path.with_extension(format!("{id}.part"));
-    fs::write(&part, &text).map_err(|e| format!("cannot write {}: {e}", part.display()))?;
-    fs::rename(&part, &path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    eprintln!(
-        "--iris {release}: saved {} ({} MB)",
-        path.display(),
-        text.len() / 1_000_000
-    );
-    Ok(path)
+    Ok((url, body))
 }
 
 fn get(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
@@ -218,5 +286,51 @@ mod tests {
         assert_eq!(*empty_hits.lock().unwrap(), 1);
         assert_eq!(*hits.lock().unwrap(), 2);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn declare_saves_a_release_gzipped_to_the_file_or_under_its_name_in_the_home() {
+        let (url, _) = serving("2026.2:USER");
+        let home = temp_dir("declare");
+        let file = home.join("given/x.ascot.decls");
+        let declare = |iris, namespace, out| {
+            declare_release_from(iris, namespace, out, &[&url], Some(home.clone()))
+        };
+        assert_eq!(
+            declare("2026.2:USER", None, Some(&file)).unwrap(),
+            Some(file.clone())
+        );
+        let default = home.join(".ascot/iris-community-2026.2.USER.ascot.decls");
+        assert_eq!(
+            declare("iris-community:2026.2:USER", None, None).unwrap(),
+            Some(default.clone())
+        );
+        for path in [&file, &default] {
+            assert_eq!(fs::read(path).unwrap()[..2], [0x1f, 0x8b], "gzipped");
+            assert!(crate::iris::open(path.to_str().unwrap(), None).is_ok());
+        }
+        fs::remove_dir_all(&home).unwrap();
+
+        let err = declare("2026.2", Some("USER"), Some(&file)).unwrap_err();
+        assert!(err.ends_with("iris-community:2026.2:USER"), "{err}");
+        for not_declared in ["none", "x.ascot.decls", "file:///x.ascot.decls"] {
+            let err = declare(not_declared, None, Some(&file)).unwrap_err();
+            assert!(err.contains("declare takes"), "{err}");
+        }
+        assert_eq!(declare("http://localhost:52773", None, None), Ok(None));
+        assert!(!home.exists(), "nothing is written for a refused --iris");
+    }
+
+    #[test]
+    fn declare_saves_nothing_for_a_bad_checksum() {
+        let asset = release("2026.1").asset();
+        let (url, _) = server(vec![
+            (format!("/{asset}"), gzipped("{}")),
+            (format!("/{asset}.sha256"), b"0000 wrong\n".to_vec()),
+        ]);
+        let home = temp_dir("declare-bad");
+        let err = declare_release_from("2026.1", None, None, &[&url], Some(home.clone()));
+        assert!(err.unwrap_err().contains("checksum"));
+        assert!(!home.exists());
     }
 }
