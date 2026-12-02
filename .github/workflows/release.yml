@@ -121,7 +121,8 @@ jobs:
           sha256sum $NAME > $NAME.sha256
       - uses: actions/upload-artifact@v7
         with:
-          name: declarations-${{ matrix.image }}-${{ matrix.namespace }}
+          # No namespace in the name: download-artifact fails on a name with `%`.
+          name: declarations-${{ strategy.job-index }}
           path: '*.ascot.decls*'
           if-no-files-found: error
 
