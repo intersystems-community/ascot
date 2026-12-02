@@ -344,7 +344,9 @@ warning: R.mac:4:2-8 - Use `Return` to leave a method or procedure; `Quit` is fo
 method body's or a label's commands sit one level in, each `{ }` block adds
 one, and a brace on a line of its own sits at its block's depth, as does a
 comment line of its own at the depth of the code around it. A line on which a
-command continues sits one level deeper than the command. Lines of embedded
+command continues sits one level deeper than the command, or than the line
+that opened the parentheses or JSON literal it is in; one that starts with the
+closing bracket sits level with the line that opened it. Lines of embedded
 SQL, HTML or Python, `#;` comments, a `///` comment at column 0 and the lines
 of a longer `/* */` comment are left as written.
 A fix that adds a line needs

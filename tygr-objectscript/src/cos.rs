@@ -157,25 +157,101 @@ impl<G> Deref for Continues<G> {
     }
 }
 
+/// A line break inside a command.
+pub struct Continuation {
+    pub gap: Range<usize>,
+    /// The line that opened the innermost bracket still open here, as the start of the gap that
+    /// began it; a start that is no gap's of the command means a line at the command's depth.
+    pub within: Option<usize>,
+    /// Likewise for the outermost bracket that the next line closes before anything else.
+    pub closes: Option<usize>,
+}
+
+#[derive(Default)]
+struct Continued {
+    found: Vec<Continuation>,
+    // For each open bracket, the line that opened it.
+    open: Vec<usize>,
+    line: usize,
+    // The length printed when only closing brackets have followed the last line break.
+    lead: Option<usize>,
+}
+
 thread_local! {
-    // The gaps with a line break printed so far, while `continuations` prints.
-    static CONTINUED: RefCell<Option<Vec<Range<usize>>>> = const { RefCell::new(None) };
+    static CONTINUED: RefCell<Option<Continued>> = const { RefCell::new(None) };
+}
+
+fn continued(f: impl FnOnce(&mut Continued)) {
+    CONTINUED.with_borrow_mut(|c| {
+        if let Some(c) = c {
+            f(c);
+        }
+    });
 }
 
 impl<G> Print for Continues<G> {
     fn print_to(&self, buf: &mut String) {
+        let before = buf.len();
         self.0.print_to(buf);
-        if self.0.contains('\n') {
-            CONTINUED.with_borrow_mut(|gaps| gaps.iter_mut().for_each(|g| g.push(self.0.range())));
-        }
+        continued(|c| {
+            if self.0.contains('\n') {
+                c.found.push(Continuation {
+                    gap: self.0.range(),
+                    within: c.open.last().copied(),
+                    closes: None,
+                });
+                c.line = self.0.start;
+                c.lead = Some(buf.len());
+            } else if c.lead == Some(before) {
+                c.lead = Some(buf.len());
+            }
+        });
+    }
+}
+
+/// A bracket whose lines nest: a line inside it sits one level deeper than the line that opened it.
+#[derive(Parse)]
+#[tygr(inline)]
+pub struct Opens<T>(T);
+
+/// The bracket that closes an [`Opens`].
+#[derive(Parse)]
+#[tygr(inline)]
+pub struct Closes<T>(T);
+
+type LParen = Opens<StringEq!("(")>;
+type RParen = Closes<StringEq!(")")>;
+type LBrace = Opens<StringEq!("{")>;
+type RBrace = Closes<StringEq!("}")>;
+type LBracket = Opens<StringEq!("[")>;
+type RBracket = Closes<StringEq!("]")>;
+
+impl<T: Print> Print for Opens<T> {
+    fn print_to(&self, buf: &mut String) {
+        self.0.print_to(buf);
+        continued(|c| c.open.push(c.line));
+    }
+}
+
+impl<T: Print> Print for Closes<T> {
+    fn print_to(&self, buf: &mut String) {
+        let before = buf.len();
+        self.0.print_to(buf);
+        continued(|c| {
+            let line = c.open.pop();
+            if c.lead == Some(before) {
+                c.found.last_mut().expect("a line break set `lead`").closes = line;
+                c.lead = Some(buf.len());
+            }
+        });
     }
 }
 
 /// Where `node` continues on a next line: its gaps that hold a line break, as they are printed.
-pub fn continuations(node: &impl Print) -> Vec<Range<usize>> {
-    CONTINUED.set(Some(vec![]));
+pub fn continuations(node: &impl Print) -> Vec<Continuation> {
+    CONTINUED.set(Some(Continued::default()));
     node.print_to(&mut String::new());
-    CONTINUED.take().unwrap_or_default()
+    CONTINUED.take().map_or(vec![], |c| c.found)
 }
 
 #[derive(Grammar)]
@@ -323,7 +399,7 @@ impl<T> Deref for SGap1X<T> {
     }
 }
 
-pub type Paren<T> = Wrap<StringEq!("("), T, StringEq!(")")>;
+pub type Paren<T> = Wrap<LParen, T, RParen>;
 
 pub type Brace<T> = Wrap<StringEq!("{"), T, StringEq!("}")>;
 
@@ -752,14 +828,14 @@ pub enum AllowIndirection<T> {
 #[derive(Grammar)]
 pub enum DAO {
     Obj {
-        open: StringEq!("{"),
+        open: LBrace,
         content: MGapXMGap<Option<VecSep<DAOBind, CommaSep<MGap>>>>,
-        close: StringEq!("}"),
+        close: RBrace,
     },
     Arr {
-        open: StringEq!("["),
+        open: LBracket,
         content: MGapXMGap<Option<VecSep<Ranged<DAOElem>, CommaSep<MGap>>>>,
-        close: StringEq!("]"),
+        close: RBracket,
     },
 }
 
@@ -772,9 +848,9 @@ pub enum DAOElem {
     Str(JSONString),
     Num(Option<StringEq!("-")>, Number),
     OS {
-        open: StringEq!("("),
+        open: LParen,
         content: MGapXMGap<Ranged<Expr>>,
-        close: StringEq!(")"),
+        close: RParen,
     },
 }
 
@@ -1003,9 +1079,9 @@ pub enum InfixOperation<BetweenInfix> {
 
 #[derive(Grammar)]
 pub struct MultiSetTarget {
-    pub open: StringEq!("("),
+    pub open: LParen,
     pub targets: MGapXMGap<VecSep<SetTarget, CommaSep<SGap, MGap>>>,
-    pub close: StringEq!(")"),
+    pub close: RParen,
 }
 
 #[derive(Grammar)]
@@ -1303,10 +1379,10 @@ pub enum DoTarget {
 pub struct DoCase {
     pub dollar: StringEq!("$"),
     pub kw: Ranged<FnCase>,
-    pub open: StringEq!("("),
+    pub open: LParen,
     pub target: ArgOf<Expr>,
     pub arms: Vec<More<ArgOf<DoCaseArm>>>,
-    pub close: StringEq!(")"),
+    pub close: RParen,
 }
 
 #[derive(Grammar)]
@@ -1441,7 +1517,8 @@ char_class!(pub IsMacroArgSafe, "any but comma or paren", |ch| !matches!(
     ',' | '(' | ')' | '"'
 ));
 
-pub type MacroArgList = Paren<VecSep<Ranged<MacroArg>, StringEq!(",")>>;
+pub type MacroArgList =
+    Wrap<StringEq!("("), VecSep<Ranged<MacroArg>, StringEq!(",")>, StringEq!(")")>;
 pub type MacroArg = Vec<MacroArgUnit>;
 
 #[derive(Grammar, Clone)]
@@ -1729,11 +1806,20 @@ pub struct LockNameType {
 }
 
 // A braced block after a command, `Gap` the whitespace the command allows before the `{`.
-#[derive(Grammar)]
+#[derive(Parse)]
 pub struct CurryBlock<Gap = BGap> {
     // It starts where the command's own text ended.
     pub gap: Ranged<Gap>,
     pub block: Box<Ranged<Brace<Box<ProcedureBody>>>>,
+}
+
+impl<Gap: Print> Print for CurryBlock<Gap> {
+    fn print_to(&self, buf: &mut String) {
+        self.gap.print_to(buf);
+        self.block.print_to(buf);
+        // What follows the block is on a line of the command's own depth.
+        continued(|c| c.line = 0);
+    }
 }
 
 impl<Gap> Deref for CurryBlock<Gap> {
@@ -4296,9 +4382,9 @@ pub enum ParenedExpr<BeforeFirst = ()> {
 #[derive(Grammar)]
 pub struct DText {
     pub kw: Ranged<FnText>,
-    lp: StringEq!("("),
+    lp: LParen,
     pub arg: DTextArg,
-    end: StringEq!(")"),
+    end: RParen,
 }
 
 #[derive(Grammar)]
@@ -4830,9 +4916,9 @@ macro_rules! fun_call {
         #[derive(Parse)]
         pub struct $name {
             pub kw: $kw,
-            pub lp: StringEq!("("),
+            pub lp: LParen,
             pub args: $args,
-            pub rp: StringEq!(")"),
+            pub rp: RParen,
         }
 
         impl Print for $name {
@@ -4971,10 +5057,10 @@ fun_call! {
 #[derive(Grammar)]
 pub struct ListBuildForSet {
     pub kw: Ranged<FnListBuild>,
-    pub lp: StringEq!("("),
+    pub lp: LParen,
     pub first: ArgOf<Option<GetTarget>>,
     pub rest: Vec<More<ArgOf<Option<GetTarget>>>>,
-    pub rp: StringEq!(")"),
+    pub rp: RParen,
 }
 
 // `SET $LISTGET(var1,var2,...)=list`: any number of variables, a placeholder comma for one to
@@ -4982,10 +5068,10 @@ pub struct ListBuildForSet {
 #[derive(Grammar)]
 pub struct ListGetForSet {
     pub kw: Ranged<FnListGet>,
-    pub lp: StringEq!("("),
+    pub lp: LParen,
     pub first: ArgOf<Option<GetTarget>>,
     pub rest: Vec<More<ArgOf<Option<GetTarget>>>>,
-    pub rp: StringEq!(")"),
+    pub rp: RParen,
 }
 
 fun_args!("$LENGTH" LengthArgs {
@@ -5224,342 +5310,342 @@ pub enum FunctionCall {
     DText(DText),
     Length {
         kw: Ranged<FnLength>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: LengthArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Data {
         kw: Ranged<FnData>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: DataArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Order {
         kw: Ranged<FnOrder>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: OrderArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Get {
         kw: Ranged<FnGet>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: GetArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Case {
         kw: Ranged<FnCase>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: CaseArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Bit(BitCall),
     BitCount {
         kw: Ranged<FnBitCount>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: BitCountArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     BitFind {
         kw: Ranged<FnBitFind>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: BitFindArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     BitLogic {
         kw: Ranged<FnBitLogic>,
-        lp: StringEq!("("),
+        lp: LParen,
         expr: ArgOf<BitLogicExpr>,
         length: Option<More<ArgOf<Expr>>>,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Change {
         kw: Ranged<FnChange>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ChangeArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Char {
         kw: Ranged<FnChar>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: CharArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ClassName {
         kw: Either<Ranged<FnClassName>, Ranged<FnZObjClass>>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ClassNameArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Decimal {
         kw: Ranged<FnDecimal>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: DecimalArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Double {
         kw: Ranged<FnDouble>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: DoubleArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Extract(ExtractCall),
     FNumber {
         kw: Ranged<FnFNumber>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: FNumberArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     IsObject {
         kw: Ranged<FnIsObject>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: IsObjectArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     // The "I" case is dangerous
     Increment {
         kw: Either<Ranged<FnIncrement>, Ranged<FnZIncrement>>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: IncrementArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ListPlain(ListPlainCall),
     ListRange(ListRangeCall),
     ListBuild(ListBuild),
     ListData {
         kw: Ranged<FnListData>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ListDataArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ListGet(ListGetCall),
     ListNext {
         kw: Ranged<FnListNext>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ListNextArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ListUpdate {
         kw: Ranged<FnListUpdate>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ListUpdateArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Locate {
         kw: Ranged<FnLocate>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: LocateArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     MV(MVCall),
     Method {
         kw: Either<Ranged<FnMethod>, Ranged<FnZObjMethod>>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: MethodArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Name {
         kw: Ranged<FnName>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: NameArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Parameter {
         kw: Ranged<FnParameter>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ParameterArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Piece(PieceCall),
     PrefetchOff {
         kw: Ranged<FnPrefetchOff>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: PrefetchOffArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     PrefetchOn {
         kw: Ranged<FnPrefetchOn>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: PrefetchOnArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Property(PropertyCall),
     Query {
         kw: Ranged<FnQuery>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: QueryArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Select {
         kw: Ranged<FnSelect>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: SelectArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Sequence(SequenceCall),
     SortBegin {
         kw: Ranged<FnSortBegin>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: SortBeginArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     SortEnd {
         kw: Ranged<FnSortEnd>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: SortEndArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Vector(VectorCall),
     VectorDefined {
         kw: Ranged<FnVectorDefined>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: VectorDefinedArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     VectorOp {
         kw: Ranged<FnVectorOp>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: VectorOpArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     WChar {
         kw: Ranged<FnWChar>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: WCharArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     WExtract(WExtractCall),
     Xecute {
         kw: Ranged<FnXecute>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: XecuteArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ClassMethod {
         kw: Either<Ranged<FnClassMethod>, Ranged<FnZObjClassMethod>>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ClassMethodArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Compile {
         kw: Ranged<FnCompile>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: CompileArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     // Legacy `$ZPREVIOUS(glvn)`/`$ZP`: the last subscript at that level, a one-argument reverse
     // `$ORDER`. Modeled on its own rather than folded into `Order`.
     ZP {
         kw: Ranged<FnZPrevious>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ZPArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     // Legacy `$ZORDER(glvn)`/`$ZO` and `$NEXT(glvn)`/`$N`: the next node/subscript, like `$ORDER`.
     ZOrder {
         kw: Ranged<FnZOrder>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ZOrderArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     Next {
         kw: Ranged<FnNext>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: NextArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     // Internal: the object's underlying storage handle, used by system collection classes.
     ZObjRef {
         kw: Ranged<FnZObjRef>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ZObjRefArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ZStrip {
         kw: Ranged<FnZStrip>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ZStripArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ZDateTime {
         // The `H` forms first: `ZDATETIME` and `ZDT` are prefixes of them.
         kw: Either<Ranged<FnZDateTimeH>, Ranged<FnZDateTime>>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ZDateTimeArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ZDate {
         kw: Either<Ranged<FnZDateH>, Ranged<FnZDate>>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ZDateArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ZTime {
         kw: Either<Ranged<FnZTimeH>, Ranged<FnZTime>>,
-        lp: StringEq!("("),
+        lp: LParen,
         args: ZTimeArgs,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     // `$ZF(-n, …)` callouts, per selector. `-100` precedes `-1` because
     // `StringEq` matches without a word boundary, so `-1` prefixes `-100`.
     ZFm100 {
         kw: Ranged<FnZF>,
-        lp: StringEq!("("),
+        lp: LParen,
         selector: Wrap<SGap, StringEq!("-100"), SGap>,
         flags: More<ArgOf<Expr>>,
         program: More<ArgOf<Expr>>,
         args: Vec<More<ArgOf<Option<MthArg<Ellipsis>>>>>,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ZFm1 {
         kw: Ranged<FnZF>,
-        lp: StringEq!("("),
+        lp: LParen,
         selector: Wrap<SGap, StringEq!("-1"), SGap>,
         program: Option<More<ArgOf<Expr>>>,
         // Undocumented, but IRIS takes them.
         extra: Vec<More<ArgOf<Expr>>>,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ZFm2 {
         kw: Ranged<FnZF>,
-        lp: StringEq!("("),
+        lp: LParen,
         selector: Wrap<SGap, StringEq!("-2"), SGap>,
         program: Option<More<ArgOf<Expr>>>,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ZFm3 {
         kw: Ranged<FnZF>,
-        lp: StringEq!("("),
+        lp: LParen,
         selector: Wrap<SGap, StringEq!("-3"), SGap>,
         dll: More<ArgOf<Expr>>,
         args: Vec<More<ArgOf<Option<MthArg>>>>,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ZFm4 {
         kw: Ranged<FnZF>,
-        lp: StringEq!("("),
+        lp: LParen,
         selector: Wrap<SGap, StringEq!("-4"), SGap>,
         n: More<ArgOf<Expr>>,
         // `$ZF(-4,2)` unloads every DLL: no third argument.
         third: Option<More<ArgOf<Expr>>>,
         fourth: Option<More<ArgOf<Expr>>>,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ZFm5 {
         kw: Ranged<FnZF>,
-        lp: StringEq!("("),
+        lp: LParen,
         selector: Wrap<SGap, StringEq!("-5"), SGap>,
         dll_id: More<ArgOf<Expr>>,
         func_id: More<ArgOf<Expr>>,
         args: Vec<More<ArgOf<Option<MthArg>>>>,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ZFm6 {
         kw: Ranged<FnZF>,
-        lp: StringEq!("("),
+        lp: LParen,
         selector: Wrap<SGap, StringEq!("-6"), SGap>,
         dll_index: More<ArgOf<Expr>>,
         args: Vec<More<ArgOf<Option<MthArg>>>>,
-        rp: StringEq!(")"),
+        rp: RParen,
     },
     ZU {
         kw: Ranged<FnZUtil>,

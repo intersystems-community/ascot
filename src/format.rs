@@ -217,7 +217,7 @@ struct Pass<'a> {
     // Where the edits found so far start a new line.
     breaks: Vec<usize>,
     // Inside a command: its gaps that hold a line break and that no command inside it has placed.
-    continued: Option<Vec<Span>>,
+    continued: Option<Vec<cos::Continuation>>,
 }
 
 #[derive(Clone, Copy)]
@@ -492,11 +492,12 @@ impl<'a> Pass<'a> {
             self.continued = Some(cos::continuations(&**command));
         }
         self.parts(command, ctx);
-        let within = |gap: &Span| command.start <= gap.start && gap.end <= command.end;
+        let within =
+            |c: &cos::Continuation| command.start <= c.gap.start && c.gap.end <= command.end;
         let gaps = self.continued.take().unwrap_or_default();
         let (own, outer) = gaps.into_iter().partition(within);
         self.continued = (!outermost).then_some(outer);
-        self.continuation(command, own, ctx.depth + 1);
+        self.continuation(command, own, ctx.depth);
         for kw in command.keywords(command.start) {
             let Some(expected) = self.style.keywords.expected(&kw) else {
                 continue;
@@ -507,23 +508,38 @@ impl<'a> Pass<'a> {
         }
     }
 
-    // The `indent` rule for the lines `command` continues on, each behind one of `gaps`: all at
-    // `depth`, the line of a closing parenthesis too. The text of embedded SQL, HTML and
-    // JavaScript is its own.
-    fn continuation(&mut self, command: &Command, gaps: Vec<Span>, depth: usize) {
+    // The `indent` rule for the lines `command`, at `depth`, continues on, each behind one of
+    // `gaps`: a line inside a bracket is a level deeper than the line that opened it, a line that
+    // starts by closing brackets is level with the line that opened the outermost, and any other
+    // is a level deeper than the command. The text of embedded SQL, HTML and JavaScript is its own.
+    fn continuation(&mut self, command: &Command, gaps: Vec<cos::Continuation>, depth: usize) {
         if matches!(
             command,
             Command::ESQL(..) | Command::HTML(..) | Command::JS(_)
         ) {
             return;
         }
-        for gap in gaps {
+        let mut lines: Vec<(usize, usize)> = vec![];
+        for cos::Continuation {
+            gap,
+            within,
+            closes,
+        } in gaps
+        {
+            let of = |line| {
+                let at = lines.binary_search_by_key(&line, |l| l.0);
+                at.map_or(depth, |i| lines[i].1)
+            };
+            let inside = within.map_or(depth, of) + 1;
+            let code = closes.map_or(inside, of);
+            lines.push((gap.start, code));
             let units = cos::gap_units(self.slice(gap.start..self.text.len() - self.base));
             let comments = (0..units.len()).filter(|&i| comment_line(&units, i));
             let comments = comments.map(|i| gap.start + units[i].start..gap.start + units[i].end);
             let first = self.text[self.base + gap.end..].chars().next();
-            let code = gap.end..gap.end + first.map_or(0, char::len_utf8);
-            for at in comments.chain([code]).collect::<Vec<_>>() {
+            let line = gap.end..gap.end + first.map_or(0, char::len_utf8);
+            let comments = comments.map(|at| (at, inside));
+            for (at, depth) in comments.chain([(line, code)]).collect::<Vec<_>>() {
                 // Measured: IRIS refuses a continuation line that starts in column 1, but for a
                 // `;` comment, `{` or `}`, so indenting one would make the document compile.
                 let column_1 = self.lead(at.start).is_some_and(|lead| lead.is_empty());
