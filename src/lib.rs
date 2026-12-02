@@ -120,6 +120,10 @@ pub enum DocKind {
 // A header name qualified by kind: `#include X` and `$$^X` are different lookups.
 pub(crate) type Name = (DocKind, String);
 
+// The `Cls` name of every table and procedure the workspace projects, what a suggestion is drawn
+// from: a class document that opens, changes or closes stales who took it.
+pub(crate) const SQL_NAMES: &str = "SQL NAMES";
+
 // The `Cls` name a lookup by SQL name goes under: its space keeps it from being a class's.
 pub(crate) fn sql_key(kind: &str, schema: &str, name: &str) -> String {
     format!("{kind} {schema}.{name}").to_ascii_uppercase()
@@ -427,6 +431,9 @@ impl WorkspaceStruct {
             (None, None) => vec![],
         };
         affected.extend(self.invalidate(&uri));
+        if kind == DocKind::Cls {
+            affected.extend(self.invalidate_name(&(kind, SQL_NAMES.to_string())));
+        }
         affected.sort();
         affected.dedup();
         affected
@@ -436,10 +443,11 @@ impl WorkspaceStruct {
         if DocKind::from_uri(uri) == Some(DocKind::Inc) {
             self.forget_include_definitions();
         }
+        let mut affected = self.invalidate(uri);
         if DocKind::from_uri(uri) == Some(DocKind::Cls) {
             self.sql_index.take();
+            affected.extend(self.invalidate_name(&(DocKind::Cls, SQL_NAMES.to_string())));
         }
-        let mut affected = self.invalidate(uri);
         if let Some(Ok(cell)) = self.doc_cache.remove(uri) {
             let name = cell.into_inner().name(uri);
             let kind = DocKind::from_uri(uri)
@@ -4118,6 +4126,36 @@ SELECT 1
         assert_eq!(found(), [false, true]);
         workspace.close("B.cls".to_string());
         assert_eq!(found(), [true, false]);
+    }
+
+    #[test]
+    fn a_suggested_sql_name_follows_the_classes_of_the_workspace() {
+        let workspace = Workspace::new();
+        let ask = "Class Demo.Ask {\nClassMethod M() {\n &sql(SELECT Name INTO :n FROM Demo.Persn)\n &sql(CALL Demo.Persn_Find())\n Write n\n}\n}\n";
+        let person = "Class Demo.Person Extends %Persistent {\nProperty Name As %String;\nClassMethod Find() [ SqlProc ] {\n}\n}\n";
+        let (ask_uri, person_uri) = ("Ask.cls".to_string(), "Person.cls".to_string());
+        workspace.open(ask_uri.clone(), ask.to_string());
+        let suggested = || {
+            let diagnostics = workspace.diagnostics(ask_uri.clone());
+            let of = |code: &str| {
+                let found = diagnostics.iter().find(|d| d.code == code).unwrap();
+                found
+                    .message
+                    .split_once("did you mean: ")
+                    .map(|(_, names)| names.to_string())
+            };
+            [of("A3261"), of("A2957")]
+        };
+        assert_eq!(suggested(), [None, None]);
+        assert!(
+            workspace
+                .open(person_uri.clone(), person.to_string())
+                .contains(&ask_uri)
+        );
+        let names = ["Demo.Person?", "Demo.Person_Find?"].map(|name| Some(name.to_string()));
+        assert_eq!(suggested(), names);
+        assert!(workspace.close(person_uri).contains(&ask_uri));
+        assert_eq!(suggested(), [None, None]);
     }
 
     #[test]
