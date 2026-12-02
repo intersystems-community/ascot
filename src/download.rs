@@ -26,6 +26,12 @@ pub(crate) fn fetch(release: &Release<'_>) -> Result<PathBuf, String> {
     )
 }
 
+fn sha256(bytes: &[u8]) -> String {
+    (Sha256::digest(bytes).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 pub(crate) fn fetch_into(
     release: &Release<'_>,
     bases: &[&str],
@@ -61,7 +67,7 @@ pub(crate) fn fetch_into(
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let digest = format!("{:x}", Sha256::digest(&body));
+    let digest = sha256(&body);
     if digest != expected {
         return Err(format!(
             "{url} does not match its checksum ({digest} rather than {expected}); nothing saved"
@@ -160,7 +166,7 @@ mod tests {
         };
         let gz = gzipped(&serde_json::to_string(&declarations).unwrap());
         let asset = release(iris).asset();
-        let sum = format!("{:x}  {asset}\n", Sha256::digest(&gz));
+        let sum = format!("{}  {asset}\n", sha256(&gz));
         server(vec![
             (format!("/{asset}"), gz),
             (format!("/{asset}.sha256"), sum.into_bytes()),
