@@ -4,7 +4,8 @@
 //! node; `ascot`'s `details.rs`, `macro_expand.rs` and `check/` all pattern match on these types.
 //! Embedded `&sql(...)` hands off to `sql.rs`.
 
-use std::ops::Deref;
+use std::cell::RefCell;
+use std::ops::{Deref, Range};
 
 use either::Either;
 // Make key types public for use in corpus tests
@@ -139,7 +140,43 @@ pub fn gap_units(text: &str) -> Vec<Ranged<GapUnit>> {
     Vec::parse_prefix(text).map_or(vec![], |(units, _)| units)
 }
 
-pub type MGap = Raw<Vec<MGapUnit>>;
+pub type MGap = Continues<Vec<MGapUnit>>;
+
+/// A gap inside a command's own text: where it holds a line break, the command continues on the
+/// next line. A gap before a block's `{`, or before the `Else`, `ElseIf`, `Catch` or `While` that
+/// follows a block's `}`, is none: that line is the brace's or the keyword's.
+#[derive(Parse)]
+#[tygr(inline)]
+pub struct Continues<G: 'static>(Ranged<Raw<G>>);
+
+impl<G> Deref for Continues<G> {
+    type Target = Ranged<Raw<G>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+thread_local! {
+    // The gaps with a line break printed so far, while `continuations` prints.
+    static CONTINUED: RefCell<Option<Vec<Range<usize>>>> = const { RefCell::new(None) };
+}
+
+impl<G> Print for Continues<G> {
+    fn print_to(&self, buf: &mut String) {
+        self.0.print_to(buf);
+        if self.0.contains('\n') {
+            CONTINUED.with_borrow_mut(|gaps| gaps.iter_mut().for_each(|g| g.push(self.0.range())));
+        }
+    }
+}
+
+/// Where `node` continues on a next line: its gaps that hold a line break, as they are printed.
+pub fn continuations(node: &impl Print) -> Vec<Range<usize>> {
+    CONTINUED.set(Some(vec![]));
+    node.print_to(&mut String::new());
+    CONTINUED.take().unwrap_or_default()
+}
 
 #[derive(Grammar)]
 #[tygr(inline)]
@@ -165,7 +202,7 @@ pub enum LGap1Enum<Label = Option<SubroutineHeader>> {
     Inline(SGap1),
 }
 
-pub type LGap1 = Raw<LGap1Enum>;
+pub type LGap1 = Continues<LGap1Enum>;
 
 pub type LGap = Option<LGap1>;
 
@@ -270,7 +307,7 @@ pub fn commas_of<T: Print, B: Print, A: Print>(list: &VecSep<T, CommaSep<B, A>>)
         .collect()
 }
 
-type LGapX<T> = Prefix<LGap, T>;
+type LGapX<T> = Prefix<Option<Raw<LGap1Enum>>, T>;
 
 #[derive(Grammar)]
 #[tygr(inline)]
@@ -3692,8 +3729,8 @@ pub struct WhileConditions {
 pub struct DoWhileCommand {
     pub kw: KwDo,
     // Not a `Block`: the body must have braces.
-    pub iter: CurryBlock<MGap>,
-    gap: MGap,
+    pub iter: CurryBlock<Raw<Vec<MGapUnit>>>,
+    gap: Raw<Vec<MGapUnit>>,
     pub kw_while: Ranged<KwWhile>,
     pub cnds: Option<WhileConditions>,
 }
@@ -3746,7 +3783,7 @@ pub struct TryCommand {
     pub kw_try: KwTry,
     pub b1: Ranged<Block>,
     pub dims: Option<TryDims>,
-    gap: MGap,
+    gap: Raw<Vec<MGapUnit>>,
     pub kw_catch: Ranged<KwCatch>,
     pub catch_target: Option<Prefix<SGap, CatchTarget>>,
     // IRIS refuses a command in place of a `Catch`'s block (ERROR #1045).

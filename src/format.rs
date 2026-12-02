@@ -216,6 +216,8 @@ struct Pass<'a> {
     call: usize,
     // Where the edits found so far start a new line.
     breaks: Vec<usize>,
+    // Inside a command: its gaps that hold a line break and that no command inside it has placed.
+    continued: Option<Vec<Span>>,
 }
 
 #[derive(Clone, Copy)]
@@ -251,6 +253,7 @@ impl<'a> Pass<'a> {
             findings: vec![],
             call: usize::MAX,
             breaks: vec![],
+            continued: None,
         }
     }
 
@@ -484,7 +487,16 @@ impl<'a> Pass<'a> {
     }
 
     fn command(&mut self, command: &Ranged<Command>, ctx: Ctx) {
+        let outermost = self.continued.is_none();
+        if outermost {
+            self.continued = Some(cos::continuations(&**command));
+        }
         self.parts(command, ctx);
+        let within = |gap: &Span| command.start <= gap.start && gap.end <= command.end;
+        let gaps = self.continued.take().unwrap_or_default();
+        let (own, outer) = gaps.into_iter().partition(within);
+        self.continued = (!outermost).then_some(outer);
+        self.continuation(command, own, ctx.depth + 1);
         for kw in command.keywords(command.start) {
             let Some(expected) = self.style.keywords.expected(&kw) else {
                 continue;
@@ -492,6 +504,23 @@ impl<'a> Pass<'a> {
             let at = kw.start..kw.start + kw.text.len();
             let kind = keyword_style(&kw, &expected);
             self.report(kind, at.clone(), at, Some(expected));
+        }
+    }
+
+    // The `indent` rule for the lines `command` continues on, each behind one of `gaps`: all at
+    // `depth`, the line of a closing parenthesis too. The text of embedded SQL, HTML and
+    // JavaScript is its own.
+    fn continuation(&mut self, command: &Command, gaps: Vec<Span>, depth: usize) {
+        if matches!(
+            command,
+            Command::ESQL(..) | Command::HTML(..) | Command::JS(_)
+        ) {
+            return;
+        }
+        for gap in gaps {
+            self.comments(gap.start, depth);
+            let first = self.text[self.base + gap.end..].chars().next();
+            self.indentation(gap.end..gap.end + first.map_or(0, char::len_utf8), depth);
         }
     }
 
@@ -533,8 +562,15 @@ impl<'a> Pass<'a> {
                 }
                 self.curry(bdy, in_loop);
             }
-            Command::DoWhile(cos::DoWhileCommand { iter, cnds, .. }) => {
+            Command::DoWhile(cos::DoWhileCommand {
+                iter,
+                kw_while,
+                cnds,
+                ..
+            }) => {
                 self.curry(iter, in_loop);
+                self.comments(iter.block.end, ctx.depth);
+                self.indentation(kw_while.start..kw_while.end, ctx.depth);
                 if let Some(cnds) = cnds {
                     self.conditions(&cnds.first, &cnds.remaining);
                 }

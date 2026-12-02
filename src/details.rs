@@ -355,7 +355,7 @@ pub struct BraceDefault {
 }
 
 pub enum DefaultValue {
-    Expr(Ranged<cos::Expr>),
+    Expr(Box<Ranged<cos::Expr>>),
     // The braces' text when it isn't an expression, or `…`, a default that is no value.
     Braces(WithRange<String>),
     // No literal and no braces: the expression's text, for the checker to report.
@@ -1043,7 +1043,7 @@ fn method_kind(
             let default = formal.default?.prefixed;
             let at = olc.range(&default);
             let value = match default.into_inner() {
-                cos::FormalDefaultValue::Brace { expr, .. } => DefaultValue::Expr(expr),
+                cos::FormalDefaultValue::Brace { expr, .. } => DefaultValue::Expr(Box::new(expr)),
                 cos::FormalDefaultValue::Braces { content, .. } => {
                     let range = olc.range(&content);
                     DefaultValue::Braces(WithRange::new(content.print(), range))

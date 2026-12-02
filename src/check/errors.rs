@@ -2650,7 +2650,8 @@ type_error_kinds! {
     /// Under `{"indent":{"unit":" "}}`, a command, `{` or `}` that begins its line and is not
     /// indented to its depth is reported. The `unit` is one level, given as spaces or a tab. A
     /// method body's or a label's commands sit one level in, and each `{ }` block adds a level. A
-    /// brace that begins its line sits at its block's depth. Indent the line as the message says.
+    /// brace that begins its line sits at its block's depth. A line on which a command continues
+    /// sits one level deeper than the command. Indent the line as the message says.
     ///
     /// ```objectscript style={"indent":{"unit":"    "}}
     /// Class Demo.Indentation
