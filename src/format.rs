@@ -518,9 +518,19 @@ impl<'a> Pass<'a> {
             return;
         }
         for gap in gaps {
-            self.comments(gap.start, depth);
+            let units = cos::gap_units(self.slice(gap.start..self.text.len() - self.base));
+            let comments = (0..units.len()).filter(|&i| comment_line(&units, i));
+            let comments = comments.map(|i| gap.start + units[i].start..gap.start + units[i].end);
             let first = self.text[self.base + gap.end..].chars().next();
-            self.indentation(gap.end..gap.end + first.map_or(0, char::len_utf8), depth);
+            let code = gap.end..gap.end + first.map_or(0, char::len_utf8);
+            for at in comments.chain([code]).collect::<Vec<_>>() {
+                // Measured: IRIS refuses a continuation line that starts in column 1, but for a
+                // `;` comment, `{` or `}`, so indenting one would make the document compile.
+                let column_1 = self.lead(at.start).is_some_and(|lead| lead.is_empty());
+                if !column_1 || self.slice(at.clone()).starts_with([';', '{', '}']) {
+                    self.indentation(at, depth);
+                }
+            }
         }
     }
 
