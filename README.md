@@ -272,13 +272,13 @@ three settings everywhere; the `ascot-lsp` plugin asks for them when enabled.
 How inlay hints are spelled is a fourth, for the servers and the binding;
 `analyze` shows none.
 
-| | [IRIS](#documents-on-iris) | [Style](#style) | [Diagnostics](#diagnostics-filter) | [Inlay hints](#inlay-hints) |
+| | [IRIS](#documents-on-iris-and-declaration-files) | [Style](#style) | [Diagnostics](#diagnostics-filter) | [Inlay hints](#inlay-hints) |
 | --- | --- | --- | --- | --- |
 | [CLI](#ascot-as-a-cli-tool), [LSP](#ascot-as-an-lsp-server) | `--iris`, `--iris-namespace` | `--style FILE` | `-d VERB:TARGETS` | |
 | [MCP](#ascot-as-an-mcp-server) (`create_workspace`), [LSP](#ascot-as-an-lsp-server) (`initializationOptions` and `workspace/didChangeConfiguration`) | `iris`, `iris_namespace` | `style` | `diagnostics` | `inlay_hints` |
 | [TS/JS](#typescriptjavascript-npm) (`createWorkspace`) | `env` | `style` | `diagnostics` | `setInlayHints(options)` |
 
-### Documents on IRIS
+### Documents on IRIS and Declaration Files
 
 Classes, routines and include files outside the workspace are resolved against
 IRIS; `iris` says which:
