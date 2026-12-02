@@ -46,7 +46,7 @@
   "devDependencies": {
     "@bytecodealliance/jco": "^1.37.0",
     "@types/node": "^26.6.5",
-    "prettier": "3.9.10",
+    "prettier": "3.10.1",
     "typescript": "^7.0.2"
   }
 }
