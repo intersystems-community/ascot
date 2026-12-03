@@ -57,8 +57,7 @@ pub struct MacroDefinition {
 }
 
 impl MacroDefinition {
-    // `##safeexpression`/`##expression`/`##function` run ObjectScript at compile time;
-    // `check::mod` knows the common ones (`$$$ERROR`, ...) by name instead.
+    // `##safeexpression`/`##expression`/`##function` run ObjectScript at compile time.
     fn is_compile_time(&self) -> bool {
         ["##safeexpression", "##expression", "##function"]
             .iter()
@@ -69,6 +68,17 @@ impl MacroDefinition {
     // often as not (`"%s"="*"`), so they need not be expressions.
     pub(crate) fn splices_text(&self) -> bool {
         self.body.contains("##function")
+    }
+
+    // What IRIS computes continues the text before it (`^Log("a"##expression(...))`): no
+    // expression or command of its own.
+    fn is_spliced(&self) -> bool {
+        let joined = |c: char| c.is_alphanumeric() || matches!(c, '"' | ')' | '%');
+        let pieces = self.body.match_indices("##");
+        self.is_compile_time()
+            && pieces
+                .into_iter()
+                .any(|(at, _)| self.body[..at].ends_with(joined))
     }
 }
 
@@ -233,7 +243,8 @@ pub struct SourceMap {
     // "what did the call at this source position expand to?" See `macro_expansion_at_position`.
     // A `##lit(...)`'s and a `##beginlit ... ##endlit`'s span too: no style edit goes inside one.
     invocations: Vec<std::ops::Range<usize>>,
-    // Where each macro call left as written ends in the expanded text.
+    // Where each macro call left as written ends in the expanded text, and one past where what
+    // stands for one that IRIS computes starts.
     pub(crate) kept: Vec<usize>,
     // From where the expanded text may not be what IRIS compiles: the first macro call without a
     // definition, or whatever else did not resolve.
@@ -789,6 +800,7 @@ impl WorkspaceStruct {
                                 &origin,
                             );
                         }
+                        let literal = "%literalargs".to_string();
                         let items = match def {
                             Some(_)
                                 if origin.depth >= MAX_MACRO_DEPTH
@@ -805,7 +817,7 @@ impl WorkspaceStruct {
                                     Vec::new()
                                 })
                             }
-                            Some(def) if def.is_compile_time() => None,
+                            Some(def) if def.splices_text() || def.is_spliced() => None,
                             Some(_) if substitutions > MAX_LINE_MACROS => {
                                 dones.push(&format!("$$${}", name.print()), &origin, false);
                                 let args = <Vec<MacroedUnit>>::parse(&args.print())?.into_iter();
@@ -855,13 +867,13 @@ impl WorkspaceStruct {
                                     }
                                     _ => origin.clone(),
                                 };
-                                let literal = "%literalargs".to_string();
                                 let param_map: Vec<(&String, String, Origin, bool)> = pars
                                     .iter()
                                     .chain(std::iter::once(&literal))
                                     .map(|par| (par, text.clone(), arg_origin.clone(), precise))
                                     .collect();
-                                Some(substitute_macro_body(body, &param_map, &origin.deeper())?)
+                                let body = list_literal_args(body, &literal);
+                                Some(substitute_macro_body(&body, &param_map, &origin.deeper())?)
                             }
                             Some(MacroDefinition {
                                 params: Some(pars), ..
@@ -891,17 +903,39 @@ impl WorkspaceStruct {
                                         (par, arg.print(), arg_origin, precise)
                                     })
                                     .collect();
+                                if let (Some(first), Some(last)) =
+                                    (args.items.first(), args.items.last())
+                                    && body.contains(literal.as_str())
+                                {
+                                    let text = unit.print();
+                                    let span = first.start - unit_start..last.end - unit_start;
+                                    let all =
+                                        origin.narrowed(precise, at(first.start)..at(last.end));
+                                    param_map.push((
+                                        &literal,
+                                        text[span].to_string(),
+                                        all,
+                                        precise,
+                                    ));
+                                }
                                 param_map.sort_by(|(k1, ..), (k2, ..)| k2.cmp(k1));
-                                Some(substitute_macro_body(body, &param_map, &origin.deeper())?)
+                                let body = list_literal_args(body, &literal);
+                                Some(substitute_macro_body(&body, &param_map, &origin.deeper())?)
                             }
                             _ => None,
+                        };
+                        let items = match items {
+                            Some(items) if compile_time => {
+                                dones.kept.push(dones.text.len() + 1);
+                                Some(self.with_error_codes(definitions, items)?)
+                            }
+                            items => items,
                         };
                         substitutions += usize::from(items.is_some());
                         let kept = items.is_none();
                         // Not substituted -- `name` either isn't a `#define`d macro at all, is
-                        // compile-time evaluated (e.g. `$$$ERROR`, resolved by `check::mod`
-                        // instead) or its arity didn't match. Left as literal text, but its own
-                        // arguments (e.g. `$$$GeneralError` inside `$$$ERROR(...)`) still expand.
+                        // a `##function` one or its arity didn't match. Left as literal text, but
+                        // its own arguments still expand.
                         match items {
                             Some(items) => todos.push_items(items),
                             None => match args.as_deref() {
@@ -1002,8 +1036,6 @@ impl WorkspaceStruct {
     // otherwise didn't resolve as a `#define`d macro (see `MacroRedex::DDD`); given the `origin`
     // `text` sits at, what stays literal is mapped to its place. Always terminates: it only ever
     // recurses on strictly smaller, nested argument text.
-    // An argument of a compile-time macro (`$$$ERROR(...)`): IRIS resolves the error names in it
-    // against %occErrors whether or not the file includes it, so those count as defined here.
     fn expand_arg(
         &self,
         definitions: &mut Definitions<'_>,
@@ -1014,12 +1046,7 @@ impl WorkspaceStruct {
         if !compile_time || !text.contains("$$$") {
             return self.expand_text(definitions, text, origin);
         }
-        if self.error_names.borrow().is_none() {
-            let (names, _, _) = self.resolve_class_includes(&["%occErrors"]);
-            *self.error_names.borrow_mut() = Some(names);
-        }
-        let error_names = self.error_names.borrow();
-        let error_names = error_names.as_ref().unwrap();
+        let error_names = self.error_names();
         let mut added = Vec::new();
         for rest in text.split("$$$").skip(1) {
             let name: String = rest
@@ -1038,6 +1065,39 @@ impl WorkspaceStruct {
             definitions.remove(&name);
         }
         expanded
+    }
+
+    // IRIS resolves the error names in a compile-time macro (`$$$ERROR(...)`) against
+    // %occErrors whether or not the file includes it.
+    fn error_names(&self) -> std::cell::Ref<'_, MacroDefinitions> {
+        if self.error_names.borrow().is_none() {
+            let (names, _, _) = self.resolve_class_includes(&["%occErrors"]);
+            *self.error_names.borrow_mut() = Some(names);
+        }
+        std::cell::Ref::map(self.error_names.borrow(), |names| names.as_ref().unwrap())
+    }
+
+    fn with_error_codes<'a>(
+        &self,
+        definitions: &Definitions<'_>,
+        items: Vec<TodoItem<'a>>,
+    ) -> Result<Vec<TodoItem<'a>>, tygr::Error> {
+        let error_names = self.error_names();
+        let mut coded = Vec::with_capacity(items.len());
+        for (unit, origin, precise) in items {
+            match unit.as_ref() {
+                MacroedUnit::Redex(MacroRedex::DDD(call))
+                    if call.args.is_none()
+                        && !definitions.contains_key(&call.name.print())
+                        && let Some(def) = error_names.get(&call.name.print()) =>
+                {
+                    let code = <Vec<MacroedUnit>>::parse(&def.body)?.into_iter();
+                    coded.extend(code.map(|unit| (Cow::Owned(unit), origin.clone(), false)));
+                }
+                _ => coded.push((unit, origin, precise)),
+            }
+        }
+        Ok(coded)
     }
 
     fn expand_text(
@@ -1275,6 +1335,29 @@ impl WorkspaceStruct {
             Err(error) => Err(map.relocate_error(error, uri, SyntaxScope::MethodBody)),
         }
     }
+}
+
+// `%literalargs` is the list of the call's arguments: a helper label is handed them as they
+// stand, since the common ones paste them back, and any other code a `$lb` of them.
+fn list_literal_args<'a>(body: &'a str, literal: &str) -> Cow<'a, str> {
+    if !body.contains(literal) {
+        return Cow::Borrowed(body);
+    }
+    let mut pieces = body.split(literal);
+    let mut listed = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        let name = |c: char| c.is_alphanumeric() || "%^.".contains(c);
+        let callee = listed
+            .strip_suffix('(')
+            .map(|call| call.trim_end_matches(name));
+        if callee.is_some_and(|call| call.ends_with("$$")) {
+            listed += literal;
+        } else {
+            listed = listed + "$lb(" + literal + ")";
+        }
+        listed += piece;
+    }
+    Cow::Owned(listed)
 }
 
 // Rebuilds `body` with every `%N`-style parameter in `param_map` replaced by its argument text
@@ -1759,9 +1842,9 @@ mod tests {
     fn a_call_left_as_written_is_kept_and_one_without_a_definition_ends_what_is_known() {
         let map =
             expand("ROUTINE X\n#define Now ##expression($h)\n Set a = $$$Now\n Set b = $$$Nope\n");
-        let now = map.expanded_text.find("$$$Now").unwrap();
+        let now = map.expanded_text.find("##expression($h)").unwrap();
         let nope = map.expanded_text.find("$$$Nope").unwrap();
-        assert_eq!(map.kept, [now + 6, nope + 7]);
+        assert_eq!(map.kept, [now + 1, nope + 7]);
         assert_eq!(map.uncertain, Some(nope));
     }
 

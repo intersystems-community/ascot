@@ -273,6 +273,13 @@ impl<'a> Pass<'a> {
         }
     }
 
+    // Whether what stands at `command` is a macro call that IRIS computes.
+    fn computed(&self, command: usize) -> bool {
+        (self.map.kept)
+            .binary_search(&(self.base + command + 1))
+            .is_ok()
+    }
+
     fn behind_call(&self, at: usize) -> bool {
         self.call < at && self.map.source_line(self.call) == self.map.source_line(at)
     }
@@ -639,7 +646,9 @@ impl<'a> Pass<'a> {
                 let (at, first) = (command.start..command.end, command.start..command.start + 1);
                 self.report(TypeErrorKind::QuitExits, at, first, None);
             }
-            Command::CallMacro(_) if !self.behind_call(self.base + command.start) => {
+            _ if (matches!(**command, Command::CallMacro(_)) || self.computed(command.start))
+                && !self.behind_call(self.base + command.start) =>
+            {
                 self.call = self.base + command.start
             }
             _ => {}

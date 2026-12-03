@@ -882,7 +882,7 @@ char_class!(pub IsNotDQOrBSOrNL, "not_doublequote_backslash_or_newline", |ch| !m
 #[tygr(inline)]
 pub enum AllowMacro<T> {
     Plain(T),
-    Macro(Box<MacroCall>),
+    Macro(Box<OpaqueCall>),
 }
 
 #[derive(Grammar)]
@@ -1372,7 +1372,7 @@ pub enum DoTarget {
     // and then `..M()` is asked for a value it doesn't return.
     Case(DoCase),
     Plain(Ranged<EntryRefAndArgs>),
-    Macro(Ranged<MacroCall>),
+    Macro(Ranged<OpaqueCall>),
 }
 
 #[derive(Grammar)]
@@ -1503,6 +1503,16 @@ pub struct LabelOffsetRoutine {
 }
 
 pub type MacroCall = Prefix<StringEq!("$$$"), MacroCallStruct>;
+
+// Evaluated by the compiler; its value is spliced into the source as text.
+#[derive(Grammar)]
+pub struct CompileTime {
+    pub kw: Ranged<Either<StringEqCI!("##safeexpression"), StringEqCI!("##expression")>>,
+    pub code: MacroArgList,
+}
+
+// A macro call left as written, or what stands for one that IRIS computes.
+pub type OpaqueCall = Either<MacroCall, CompileTime>;
 
 // `$$$Name (args)` is tolerated: a parameterless macro that keeps its argument list hands them
 // on to its body, and a body defined with a trailing space puts one there.
@@ -3949,7 +3959,7 @@ pub enum Command {
     MVP(MVPCommand),
     MVC(MVCCommand),
 
-    CallMacro(MacroCall),
+    CallMacro(OpaqueCall),
 
     ESQL(
         Either<StringEqCI!("&sql("), StringEqCI!("##sql(")>,
@@ -6742,11 +6752,6 @@ pub enum AtomicExpr {
     QuoteExpression {
         kw: StringEqCI!("##quoteExp"),
         cls: Paren<Expr>,
-    },
-    // Evaluated by the compiler; its value is spliced into the source as text.
-    CompileTime {
-        kw: Either<StringEqCI!("##safeexpression"), StringEqCI!("##expression")>,
-        expr: Paren<Expr>,
     },
     QuoteString {
         kw: StringEqCI!("##quote"),

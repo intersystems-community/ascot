@@ -48,6 +48,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A6418](A6418.md) | '{name}' is a {actual}, which cannot serve as a {used}; the statement fails when it runs |
 | [A6442](A6442.md) | Method '{name}' has the name of a label in include file '{include}', which IRIS refuses (`<LABELREDEF>`) |
 | [A6587](A6587.md) | Invalid macro argument: {reason} |
+| [A6592](A6592.md) | IRIS evaluates the {argument} of '$$$Text' while compiling, when the variable '{name}' of the running code does not exist |
 | [A6734](A6734.md) | Index option '{option}' is out of order: they go PAD_INDEX, FILLFACTOR, IGNORE_DUP_KEY, DROP_EXISTING, STATISTICS_NORECOMPUTE, each once |
 | [A6781](A6781.md) | Returns nothing where '{wanted}' is declared |
 | [A6851](A6851.md) | Cannot find label '{label}' in {routine} |

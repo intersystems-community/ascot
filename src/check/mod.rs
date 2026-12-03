@@ -939,11 +939,51 @@ impl<Start> CheckCommand for cos::CommandLine<Start> {
             return Ok(());
         }
         for command in commands_of(self) {
-            command.check(env, flow)?;
+            check_command(command, env, flow)?;
             flow.step_traps().with_range(|| env.range(command))?;
         }
         Ok(())
     }
+}
+
+// A macro that IRIS computes and that stands as a conditional `Set`, as the class dictionary's
+// `$$$comMemberKeyGetLO`, leaves its variable set by what its condition reads, a `$Data` under a
+// `$Select`: the condition is read for the variables it names, and says nothing.
+fn check_command<'a>(
+    command: &Ranged<Command>,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<(), TypeError> {
+    if !env.computed(command.start) {
+        return command.check(env, flow);
+    }
+    env.unstyle(command.start);
+    let Command::Set(cos::SetCommand {
+        pc: Some(_),
+        assignments,
+        ..
+    }) = command.deref()
+    else {
+        return command.check(env, flow);
+    };
+    let before = flow.split();
+    let suppressed = env.suppress_soft_diagnostics();
+    let checked = env.with_hints_suppressed(|| command.check(env, flow));
+    env.restore_soft_diagnostics(suppressed);
+    checked?;
+    let at = |err: QuasiTypeError| err.into_error(|| env.range(command));
+    flow.merge(before).map_err(at)?;
+    for assignment in assignments.items.iter() {
+        if let cos::AllowIndirection::Plain(assignment) = assignment.deref()
+            && let cos::AssignTarget::Single(target) = assignment.target.deref()
+            && let Some(variable) = target.as_variable()
+            && let Left(local) = variable.as_local(env, flow).map_err(at)?
+            && local.subs.is_empty()
+        {
+            flow.invalidate_output(local, Ty::Any.into()).map_err(at)?;
+        }
+    }
+    Ok(())
 }
 
 fn commands_of<S>(line: &CommandLine<S>) -> impl Iterator<Item = &Ranged<Command>> {
@@ -1276,7 +1316,7 @@ impl CheckCommandInner for cos::Block {
         match self {
             cos::Block::Command(block) => {
                 let mut commands = block.items.iter();
-                let walked = commands.try_for_each(|command| command.check(env, flow));
+                let walked = commands.try_for_each(|command| check_command(command, env, flow));
                 Ok(flow.dead_end(walked).map(drop)?)
             }
             cos::Block::Curry(block) => Ok(block.check(env, flow)?),
@@ -1358,7 +1398,9 @@ impl CheckCommandInner for cos::Command {
                         check_pc(&arg.pc, env, flow, |flow| match &arg.entry_ref {
                             cos::DoTarget::Plain(entry_ref) => Ok(entry_ref.check(env, flow)?),
                             cos::DoTarget::Case(case) => check_do_case(env, flow, case),
-                            cos::DoTarget::Macro(call) => check_macro_call(call, env, flow),
+                            cos::DoTarget::Macro(call) => {
+                                call.deref().to_power_ty(env, flow).map(drop)
+                            }
                         })?;
                     }
                     Ok(())
@@ -1950,7 +1992,11 @@ impl CheckCommandInner for cos::Command {
                     Ok(())
                 })
             }
-            cos::Command::CallMacro(x) => {
+            cos::Command::CallMacro(Right(x)) => {
+                env.unstyle(x.kw.start);
+                check_compile_time(x, true, env, flow).map(drop)
+            }
+            cos::Command::CallMacro(Left(x)) => {
                 env.unstyle(x.name.0.start);
                 // Its body is not read, and may set a variable it is given.
                 for arg in x.args.iter().flat_map(|args| args.items.iter()) {
@@ -2765,7 +2811,6 @@ impl TypeUnclear for AtomicExpr {
             AtomicExpr::CallSubroutine { .. }
             | AtomicExpr::FunctionCall(..)
             | AtomicExpr::Super(..)
-            | AtomicExpr::CompileTime { .. }
             | AtomicExpr::Indirection(..) => true,
             AtomicExpr::Member { args, .. } => args.is_some(),
         }
@@ -3978,6 +4023,19 @@ impl CheckExprInner for MacroCallStruct {
     }
 }
 
+impl CheckExprInner for cos::OpaqueCall {
+    fn to_power_ty<'a>(
+        &self,
+        env: &CodeEnv<'a>,
+        flow: &mut Flow<'a>,
+    ) -> Result<PowerTy, QuasiTypeError> {
+        match self {
+            Left(call) => call.to_power_ty(env, flow),
+            Right(x) => check_compile_time(x, false, env, flow),
+        }
+    }
+}
+
 fn check_macro_call<'a>(
     call: &MacroCallStruct,
     env: &CodeEnv<'a>,
@@ -3997,6 +4055,150 @@ fn check_macro_call<'a>(
         }
         .into()),
     }
+}
+
+// The inner expression runs in the compiler and its text becomes the code. Measured on IRIS
+// 2026.2: the error and message helpers paste their arguments back as written, but the text and
+// the domain of `macroText`, which it evaluates and whose fourth argument it drops;
+// `macroERRORCODE` is its argument alone. As a `command`, the text may set a variable it is given.
+fn check_compile_time<'a>(
+    computed: &cos::CompileTime,
+    command: bool,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<PowerTy, QuasiTypeError> {
+    let invalid = || {
+        QuasiTypeError::from(TypeErrorKind::InvalidMacroArgument {
+            reason: "expected an expression".into(),
+        })
+    };
+    let [code] = computed.code.items.as_slice() else {
+        return Err(invalid());
+    };
+    let inner = ExprEntry::parse(&code.print()).map_err(|_| invalid())?;
+    let (inner, env) = (inner.into_inner().into_inner(), &env.shifted(code.start));
+    let call = match inner.as_atomic() {
+        Some(AtomicExpr::CallSubroutine {
+            label,
+            routine,
+            args: Some(args),
+            ..
+        }) => Some((label.print() + &routine.print(), args.items.as_slice())),
+        _ => None,
+    };
+    let helper = call.as_ref().map(|(helper, args)| (helper.as_str(), *args));
+    let run_time = |flow: &mut Flow<'a>, args: &[Ranged<Option<cos::MthArg>>]| {
+        builtins::check_args_any(env, flow, args.iter()).map(drop)
+    };
+    // Read for the variables it names, and says nothing.
+    let quiet = |flow: &mut Flow<'a>, read: &dyn Fn(&mut Flow<'a>)| {
+        let suppressed = env.suppress_soft_diagnostics();
+        env.with_hints_suppressed(|| read(flow));
+        env.restore_soft_diagnostics(suppressed);
+    };
+    match helper {
+        Some(("macroERROR^%occMsgXML", args)) if args.first().is_none_or(|x| x.is_none()) => {
+            Err(TypeErrorKind::InvalidMacroArgument {
+                reason: "the error code is missing".into(),
+            }
+            .into())
+        }
+        Some(("macroERROR^%occMsgXML" | "macroEMBEDERROR^%occMsgXML", args)) => {
+            run_time(flow, args)?;
+            Ok("%Status".into())
+        }
+        Some(("macroERRORCODE^%occMsgXML", [arg])) => match arg.deref() {
+            Some(cos::MthArg::Expr { expr, expand: None }) => Ok(expr.to_power_ty(env, flow)?),
+            _ => Ok(run_time(flow, std::slice::from_ref(arg)).map(|()| Ty::Any.into())?),
+        },
+        Some(("macroGetSimpleMessage^%occMsgXML", args)) => {
+            run_time(flow, args)?;
+            Ok("%String".into())
+        }
+        Some(("macroGetMessage^%occMsgXML", [args @ .., default])) => {
+            run_time(flow, args)?;
+            match default.deref() {
+                Some(cos::MthArg::Expr { expr, expand: None }) => {
+                    builtins::stored_or(env, "%String", expr.to_ty(env, flow)?)
+                }
+                _ => Ok(run_time(flow, std::slice::from_ref(default)).map(|()| Ty::Any.into())?),
+            }
+        }
+        Some(("macroText^%occMessages", args)) => {
+            for (at, arg) in args.iter().enumerate().filter(|(at, _)| *at != 2) {
+                quiet(flow, &|flow| {
+                    drop(run_time(flow, std::slice::from_ref(arg)))
+                });
+                match (arg.deref(), ["text", "domain"].get(at)) {
+                    (Some(cos::MthArg::Expr { expr, .. }), Some(argument)) => {
+                        if let Some((at, name)) = surely_read(expr) {
+                            let kind = TypeErrorKind::CompileTimeVariable { argument, name };
+                            env.soft_diagnostic(kind.at(env.range(at)));
+                        }
+                    }
+                    (None, Some(&"text")) => {
+                        return Err(TypeErrorKind::InvalidMacroArgument {
+                            reason: "the text is missing".into(),
+                        }
+                        .into());
+                    }
+                    _ => {}
+                }
+            }
+            run_time(flow, args.get(2..3).unwrap_or_default())?;
+            Ok("%String".into())
+        }
+        _ => {
+            quiet(flow, &|flow| match helper {
+                Some((_, args)) => drop(run_time(flow, args)),
+                None => drop(inner.to_ty(env, flow)),
+            });
+            for arg in helper.iter().flat_map(|(_, args)| args.iter()) {
+                if let Some(cos::MthArg::Expr { expr, .. }) = arg.deref()
+                    && let Some(variable) = expr.as_variable().filter(|_| command)
+                    && let Left(local) = variable.as_local(env, flow)?
+                    && local.subs.is_empty()
+                {
+                    flow.invalidate_output(local, Ty::Any.into())?;
+                }
+            }
+            Ok(Ty::Any.into())
+        }
+    }
+}
+
+// The first variable of the running code that `expr` reads whatever its value: under operators
+// and parentheses, before a `&&` or `||`. A `%` variable may be the compiler's own.
+fn surely_read(expr: &GenericExpr) -> Option<(&Ranged<AtomicExpr>, String)> {
+    fn operand(expr: &OpsExpr) -> Option<(&Ranged<AtomicExpr>, String)> {
+        let mut ops = match expr {
+            OpsExpr::Base(ops) => ops,
+            OpsExpr::Prefixed { remaining, .. } => return operand(remaining),
+        };
+        while let ExprOps::Then { base, .. } = ops {
+            ops = base;
+        }
+        let ExprOps::Base(base) = ops else {
+            return None;
+        };
+        match base.deref() {
+            ParenedExpr::Paren(inner) => surely_read(&inner.wrapped.wrapped),
+            ParenedExpr::Normal(atom) => match atom.deref().deref() {
+                AtomicExpr::Variable(Variable {
+                    base: AllowMacro::Plain(VariableBase::Local(name)),
+                    ..
+                }) if !name.print().starts_with('%') => Some((atom.deref(), name.print())),
+                _ => None,
+            },
+        }
+    }
+    let eager = expr.ops.iter().map_while(|op| match op.deref() {
+        InfixOperation::Other { op, rhs } => {
+            (!matches!(op.wrapped, Operator::LO(_) | Operator::LA(_))).then_some(rhs)
+        }
+        InfixOperation::Match { .. } => None,
+    });
+    operand(&expr.base).or_else(|| eager.into_iter().find_map(|rhs| operand(rhs)))
 }
 
 // A macro argument is raw text (it is also substituted verbatim into a `#define` body), so it
@@ -4164,8 +4366,6 @@ impl CheckExprInner for AtomicExpr {
             )?),
             AtomicExpr::CacheDirectCallback(..) => Err(TypeErrorKind::CacheDirectCallback.into()),
             AtomicExpr::QuoteExpression { .. } => Err(unimplemented("'##quoteExp(...)'")),
-            // The inner expression runs in the compiler, not here, and its text becomes the code.
-            AtomicExpr::CompileTime { .. } => Ok(Ty::Any.into()),
         }
     }
 }

@@ -2247,9 +2247,11 @@ type_error_kinds! {
         suggestions: Suggestions,
     },
     /// This argument to a macro whose body uses `##expression` or `##safeexpression`, as `$$$ERROR`
-    /// does, is not an expression. Most often the argument is a message that lost its quotes. IRIS
-    /// refuses to compile the method (`ERROR #1010: Missing right parenthesis` in the example).
-    /// Quote the text, or pass an expression.
+    /// does, is not an expression, or one the macro needs is missing: the error code of `$$$ERROR`,
+    /// the text of `$$$Text`. Most often the argument is a message that lost its quotes. IRIS
+    /// refuses to compile the method (`ERROR #1010: Missing right parenthesis` in the example); it
+    /// compiles `$$$ERROR()` and raises `<UNDEFINED>` when that runs. Quote the text, or pass an
+    /// expression.
     ///
     /// ```objectscript
     /// Class Demo.InvalidMacroArgument
@@ -2266,6 +2268,37 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Invalid macro argument: {reason}"]
     InvalidMacroArgument { reason: String },
+    /// IRIS works out the text and the domain of `$$$Text`, and of a macro built on it such as
+    /// `$$$TextHTML`, while it compiles the class, to store the message. A variable of the running
+    /// code is not there then: IRIS refuses to compile the method (`<UNDEFINED>` in the
+    /// `##expression`), or takes a variable of its own that happens to have the name. Write the
+    /// text as a literal with a placeholder, and put the changing part in when the code runs.
+    ///
+    /// ```objectscript
+    /// Class Demo.CompileTimeVariable
+    /// {
+    ///
+    /// Parameter DOMAIN = "Demo";
+    ///
+    /// ClassMethod Greet(person As %String) As %String
+    /// {
+    ///     Quit $$$Text("Hello "_person) //! A6592
+    /// }
+    ///
+    /// ClassMethod GreetWell(person As %String) As %String
+    /// {
+    ///     Quit $$$FormatText($$$Text("Hello %1"), person)
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A6592"]
+    #[severity = Error]
+    #[message = "IRIS evaluates the {argument} of '$$$Text' while compiling, when the variable '{name}' of the running code does not exist"]
+    CompileTimeVariable {
+        argument: &'static str,
+        name: String,
+    },
     /// This constant action is not one `$ZSTRIP` accepts. An action starts with `*` or with any of
     /// `<`, `>` and `=`, then lists mask codes from `A C E L N P U W`. A `'` before a code negates
     /// it, and negated codes follow the plain ones. IRIS compiles the call and raises `<FUNCTION>`

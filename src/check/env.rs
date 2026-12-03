@@ -2418,6 +2418,12 @@ impl<'a> CodeEnv<'a> {
         self.base.findings.borrow_mut().extend(found);
     }
 
+    // Whether what stands at `at` is a macro call that IRIS computes.
+    pub(crate) fn computed(&self, at: usize) -> bool {
+        let at = self.offset + at + 1;
+        (self.base.source_map).is_some_and(|map| map.kept.binary_search(&at).is_ok())
+    }
+
     // Leaves the text from `from` to the end of its source line unstyled; gives what held before.
     pub(crate) fn unstyle(&self, from: usize) -> usize {
         self.base.unstyled.replace(self.offset + from)
