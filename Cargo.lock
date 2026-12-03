@@ -66,7 +66,7 @@ checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
 name = "ascot"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "base64",
  "clap",
@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "tygr-objectscript"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "either",
  "tygr",
@@ -1654,7 +1654,7 @@ dependencies = [
 
 [[package]]
 name = "tygr-objectscript-macros"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "proc-macro2",
  "quote",
