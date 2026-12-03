@@ -946,9 +946,9 @@ impl<Start> CheckCommand for cos::CommandLine<Start> {
     }
 }
 
-// A macro that IRIS computes and that stands as a conditional `Set`, as the class dictionary's
-// `$$$comMemberKeyGetLO`, leaves its variable set by what its condition reads, a `$Data` under a
-// `$Select`: the condition is read for the variables it names, and says nothing.
+// The class dictionary's `$$$comMemberKeyGetLO` and its like are a `Set` of the default IRIS
+// computes, under a condition whose `$Data` sets the same variable and reads one only once it
+// is set. The helper is handed the macro's arguments: a variable among them may be set.
 fn check_command<'a>(
     command: &Ranged<Command>,
     env: &CodeEnv<'a>,
@@ -958,29 +958,21 @@ fn check_command<'a>(
         return command.check(env, flow);
     }
     env.unstyle(command.start);
-    let Command::Set(cos::SetCommand {
-        pc: Some(_),
-        assignments,
-        ..
-    }) = command.deref()
-    else {
-        return command.check(env, flow);
+    let mark = env.soft_diagnostics_mark();
+    command.check(env, flow)?;
+    let text = command.print();
+    let Some((_, given)) = text.split_once("##safeexpression($$lookupdef(") else {
+        return Ok(());
     };
-    let before = flow.split();
-    let suppressed = env.suppress_soft_diagnostics();
-    let checked = env.with_hints_suppressed(|| command.check(env, flow));
-    env.restore_soft_diagnostics(suppressed);
-    checked?;
-    let at = |err: QuasiTypeError| err.into_error(|| env.range(command));
-    flow.merge(before).map_err(at)?;
-    for assignment in assignments.items.iter() {
-        if let cos::AllowIndirection::Plain(assignment) = assignment.deref()
-            && let cos::AssignTarget::Single(target) = assignment.target.deref()
-            && let Some(variable) = target.as_variable()
-            && let Left(local) = variable.as_local(env, flow).map_err(at)?
-            && local.subs.is_empty()
+    let found = env.soft_diagnostics_since(mark).into_iter();
+    (found.filter(|diagnostic| diagnostic.code != "A6826"))
+        .for_each(|diagnostic| env.add_soft_diagnostic(diagnostic));
+    for name in given.split(',').map(str::trim) {
+        if name.chars().all(|c| c.is_alphanumeric() || c == '%')
+            && name.starts_with(|c: char| !c.is_numeric())
         {
-            flow.invalidate_output(local, Ty::Any.into()).map_err(at)?;
+            flow.invalidate_output(Local::bare(name.to_string()), Ty::Any.into())
+                .map_err(|err| err.into_error(|| env.range(command)))?;
         }
     }
     Ok(())
@@ -4060,7 +4052,8 @@ fn check_macro_call<'a>(
 // The inner expression runs in the compiler and its text becomes the code. Measured on IRIS
 // 2026.2: the error and message helpers paste their arguments back as written, but the text and
 // the domain of `macroText`, which it evaluates and whose fourth argument it drops;
-// `macroERRORCODE` is its argument alone. As a `command`, the text may set a variable it is given.
+// `macroERRORCODE` is its argument alone. Another label's arguments count as pasted too. As a
+// `command`, the text may set a variable it is given.
 fn check_compile_time<'a>(
     computed: &cos::CompileTime,
     command: bool,
@@ -4091,17 +4084,21 @@ fn check_compile_time<'a>(
         builtins::check_args_any(env, flow, args.iter()).map(drop)
     };
     // Read for the variables it names, and says nothing.
-    let quiet = |flow: &mut Flow<'a>, read: &dyn Fn(&mut Flow<'a>)| {
+    let quiet = |flow: &mut Flow<'a>, args: &[Ranged<Option<cos::MthArg>>]| {
         let suppressed = env.suppress_soft_diagnostics();
-        env.with_hints_suppressed(|| read(flow));
+        drop(run_time(flow, args));
         env.restore_soft_diagnostics(suppressed);
     };
+    let missing = |what: &str| {
+        QuasiTypeError::from(TypeErrorKind::InvalidMacroArgument {
+            reason: format!("the {what} is missing"),
+        })
+    };
     match helper {
-        Some(("macroERROR^%occMsgXML", args)) if args.first().is_none_or(|x| x.is_none()) => {
-            Err(TypeErrorKind::InvalidMacroArgument {
-                reason: "the error code is missing".into(),
-            }
-            .into())
+        Some(("macroERROR^%occMsgXML" | "macroERRORCODE^%occMsgXML", args))
+            if args.first().is_none_or(|x| x.is_none()) =>
+        {
+            Err(missing("error code"))
         }
         Some(("macroERROR^%occMsgXML" | "macroEMBEDERROR^%occMsgXML", args)) => {
             run_time(flow, args)?;
@@ -4126,9 +4123,7 @@ fn check_compile_time<'a>(
         }
         Some(("macroText^%occMessages", args)) => {
             for (at, arg) in args.iter().enumerate().filter(|(at, _)| *at != 2) {
-                quiet(flow, &|flow| {
-                    drop(run_time(flow, std::slice::from_ref(arg)))
-                });
+                quiet(flow, std::slice::from_ref(arg));
                 match (arg.deref(), ["text", "domain"].get(at)) {
                     (Some(cos::MthArg::Expr { expr, .. }), Some(argument)) => {
                         if let Some((at, name)) = surely_read(expr) {
@@ -4136,32 +4131,36 @@ fn check_compile_time<'a>(
                             env.soft_diagnostic(kind.at(env.range(at)));
                         }
                     }
-                    (None, Some(&"text")) => {
-                        return Err(TypeErrorKind::InvalidMacroArgument {
-                            reason: "the text is missing".into(),
-                        }
-                        .into());
-                    }
+                    (None, Some(&"text")) => return Err(missing("text")),
                     _ => {}
                 }
             }
             run_time(flow, args.get(2..3).unwrap_or_default())?;
             Ok("%String".into())
         }
-        _ => {
-            quiet(flow, &|flow| match helper {
-                Some((_, args)) => drop(run_time(flow, args)),
-                None => drop(inner.to_ty(env, flow)),
-            });
-            for arg in helper.iter().flat_map(|(_, args)| args.iter()) {
-                if let Some(cos::MthArg::Expr { expr, .. }) = arg.deref()
-                    && let Some(variable) = expr.as_variable().filter(|_| command)
-                    && let Left(local) = variable.as_local(env, flow)?
-                    && local.subs.is_empty()
-                {
-                    flow.invalidate_output(local, Ty::Any.into())?;
+        // The dictionary's keyword default: IRIS looks the constant keys up and runs nothing.
+        Some(("lookupdef", args)) => {
+            quiet(flow, args);
+            Ok(Ty::Any.into())
+        }
+        Some((_, args)) => {
+            for arg in args {
+                match arg.deref() {
+                    Some(cos::MthArg::Expr { expr, .. })
+                        if let Some(variable) = expr.as_variable().filter(|_| command)
+                            && let Left(local) = variable.as_local(env, flow)?
+                            && local.subs.is_empty() =>
+                    {
+                        flow.invalidate_output(local, Ty::Any.into())?
+                    }
+                    _ => run_time(flow, std::slice::from_ref(arg))?,
                 }
             }
+            Ok(Ty::Any.into())
+        }
+        // Code for the compiler: no style.
+        None => {
+            env.with_hints_suppressed(|| inner.to_ty(env, flow))?;
             Ok(Ty::Any.into())
         }
     }

@@ -70,16 +70,48 @@ impl MacroDefinition {
         self.body.contains("##function")
     }
 
-    // What IRIS computes continues the text before it (`^Log("a"##expression(...))`): no
-    // expression or command of its own.
-    fn is_spliced(&self) -> bool {
-        let joined = |c: char| c.is_alphanumeric() || matches!(c, '"' | ')' | '%');
-        let pieces = self.body.match_indices("##");
+    // What IRIS computes is text that cannot be read here: it continues the text around it
+    // (`^Log("a"##expression(...))`, `..##expression("Name")`), or is built from an argument's
+    // text, one named inside a string or `%literalargs` anywhere but as a label's arguments.
+    fn is_unreadable(&self) -> bool {
+        let body = self.body.as_str();
+        let apart = |c: char| c.is_whitespace() || "=:,_+-*/\\#'<>[]&|!?".contains(c);
+        let glued = |(at, _): (usize, &str)| {
+            let before = &body[..at];
+            let after = (body[at..].find('(')).and_then(|open| closing(&body[at + open..]));
+            before.ends_with(|c| !apart(c) && c != '(')
+                || after.is_some_and(|rest| rest.starts_with(|c| !apart(c) && c != ')'))
+        };
+        let label = |(at, _): (usize, &str)| {
+            let name = |c: char| c.is_alphanumeric() || "%^.".contains(c);
+            let callee = body[..at].strip_suffix('(');
+            callee.is_some_and(|call| call.trim_end_matches(name).ends_with("$$"))
+        };
+        let mut formals = self.params.iter().flatten();
+        let strings = body.split('"').skip(1).step_by(2);
         self.is_compile_time()
-            && pieces
-                .into_iter()
-                .any(|(at, _)| self.body[..at].ends_with(joined))
+            && (body.match_indices("##expression").any(glued)
+                || body.match_indices("##safeexpression").any(glued)
+                || !body.match_indices("%literalargs").all(label)
+                || formals.any(|formal| strings.clone().any(|text| text.contains(formal.as_str()))))
     }
+}
+
+// What follows the parenthesis that closes the one `text` opens with.
+fn closing(text: &str) -> Option<&str> {
+    let (mut depth, mut quoted) = (0, false);
+    for (at, c) in text.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(&text[at + 1..]);
+        }
+    }
+    None
 }
 
 pub(crate) type MacroDefinitions = HashMap<String, MacroDefinition>;
@@ -817,7 +849,7 @@ impl WorkspaceStruct {
                                     Vec::new()
                                 })
                             }
-                            Some(def) if def.splices_text() || def.is_spliced() => None,
+                            Some(def) if def.splices_text() || def.is_unreadable() => None,
                             Some(_) if substitutions > MAX_LINE_MACROS => {
                                 dones.push(&format!("$$${}", name.print()), &origin, false);
                                 let args = <Vec<MacroedUnit>>::parse(&args.print())?.into_iter();
@@ -872,8 +904,7 @@ impl WorkspaceStruct {
                                     .chain(std::iter::once(&literal))
                                     .map(|par| (par, text.clone(), arg_origin.clone(), precise))
                                     .collect();
-                                let body = list_literal_args(body, &literal);
-                                Some(substitute_macro_body(&body, &param_map, &origin.deeper())?)
+                                Some(substitute_macro_body(body, &param_map, &origin.deeper())?)
                             }
                             Some(MacroDefinition {
                                 params: Some(pars), ..
@@ -919,8 +950,7 @@ impl WorkspaceStruct {
                                     ));
                                 }
                                 param_map.sort_by(|(k1, ..), (k2, ..)| k2.cmp(k1));
-                                let body = list_literal_args(body, &literal);
-                                Some(substitute_macro_body(&body, &param_map, &origin.deeper())?)
+                                Some(substitute_macro_body(body, &param_map, &origin.deeper())?)
                             }
                             _ => None,
                         };
@@ -1335,29 +1365,6 @@ impl WorkspaceStruct {
             Err(error) => Err(map.relocate_error(error, uri, SyntaxScope::MethodBody)),
         }
     }
-}
-
-// `%literalargs` is the list of the call's arguments: a helper label is handed them as they
-// stand, since the common ones paste them back, and any other code a `$lb` of them.
-fn list_literal_args<'a>(body: &'a str, literal: &str) -> Cow<'a, str> {
-    if !body.contains(literal) {
-        return Cow::Borrowed(body);
-    }
-    let mut pieces = body.split(literal);
-    let mut listed = pieces.next().unwrap_or_default().to_string();
-    for piece in pieces {
-        let name = |c: char| c.is_alphanumeric() || "%^.".contains(c);
-        let callee = listed
-            .strip_suffix('(')
-            .map(|call| call.trim_end_matches(name));
-        if callee.is_some_and(|call| call.ends_with("$$")) {
-            listed += literal;
-        } else {
-            listed = listed + "$lb(" + literal + ")";
-        }
-        listed += piece;
-    }
-    Cow::Owned(listed)
 }
 
 // Rebuilds `body` with every `%N`-style parameter in `param_map` replaced by its argument text
