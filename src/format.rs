@@ -840,7 +840,10 @@ impl<'a> Pass<'a> {
                     if !cnd.ops.is_empty() {
                         fix.push(self.edit(expr.start..expr.start, "(".to_string()));
                         fix.push(self.edit(expr.end..expr.end, ")".to_string()));
-                        fix.retain(|_| !self.behind_kept(expr.end));
+                        // Parentheses around a condition of several lines would set its lines a
+                        // level deeper for the `indent` rule.
+                        let lines = self.slice(expr.clone()).contains('\n');
+                        fix.retain(|_| !lines && !self.behind_kept(expr.end));
                     }
                     self.report_fix(kind(), expr, comma..comma + 1, fix);
                 }
