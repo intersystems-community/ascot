@@ -1414,57 +1414,61 @@ impl CheckCommandInner for cos::Command {
                         .as_ref()
                         .ok_or_else(|| unimplemented("Goto without arguments"))?
                         .deref();
-                    let [GoToArg { location, pc }] = args.items(env).as_slice() else {
-                        return Err(unimplemented("Only goto with exactly one arg is supported"));
-                    };
-                    check_pc(pc, env, flow, |flow| match location {
-                        AllowCase::Plain(cos::Location(location)) => {
-                            // A block's Goto must name a line the compiler can place: a label of
-                            // the block, or another routine's entry. An indirect name or an
-                            // offset is known only when the line runs.
-                            let indirect = ("An indirect GOTO", "ERROR #1049");
-                            match location {
-                                AllowIndirection::Plain(location) => {
-                                    if let LegacyEntryRef::Label(lor) = location.deref()
-                                        && lor.routine.is_none()
-                                    {
-                                        let refused = match (lor.label.deref(), &lor.offset) {
-                                            (AllowIndirection::Indirection(_), _) => Some(indirect),
-                                            (_, Some(_)) => {
-                                                Some(("A GOTO with a line offset", "<NOLINE>"))
-                                            }
-                                            _ => None,
-                                        };
-                                        if let Some((what, iris)) = refused {
-                                            refused_in_block(env, what, iris, flow.range());
-                                        }
-                                        let label = lor.label.print();
-                                        if env.goto_leaves_block(&label) {
-                                            return Err(
-                                                TypeErrorKind::GotoOutOfBlock { label }.into()
-                                            );
-                                        }
-                                        // A nested label reached by Goto returns for the body.
-                                        if let Some(entry) = env.label_entry(&label)
-                                            && entry.nested
+                    // Measured: IRIS takes the arguments one by one, each under its own condition.
+                    (args.items(env).into_iter()).try_for_each(|GoToArg { location, pc }| {
+                        check_pc(pc, env, flow, |flow| match location {
+                            AllowCase::Plain(cos::Location(location)) => {
+                                // A block's Goto must name a line the compiler can place: a label of
+                                // the block, or another routine's entry. An indirect name or an
+                                // offset is known only when the line runs.
+                                let indirect = ("An indirect GOTO", "ERROR #1049");
+                                match location {
+                                    AllowIndirection::Plain(location) => {
+                                        if let LegacyEntryRef::Label(lor) = location.deref()
+                                            && lor.routine.is_none()
                                         {
-                                            flow.share_output(&entry.output);
+                                            let refused = match (lor.label.deref(), &lor.offset) {
+                                                (AllowIndirection::Indirection(_), _) => {
+                                                    Some(indirect)
+                                                }
+                                                (_, Some(_)) => {
+                                                    Some(("A GOTO with a line offset", "<NOLINE>"))
+                                                }
+                                                _ => None,
+                                            };
+                                            if let Some((what, iris)) = refused {
+                                                refused_in_block(env, what, iris, flow.range());
+                                            }
+                                            let label = lor.label.print();
+                                            if env.goto_leaves_block(&label) {
+                                                return Err(TypeErrorKind::GotoOutOfBlock {
+                                                    label,
+                                                }
+                                                .into());
+                                            }
+                                            // A nested label reached by Goto returns for the body.
+                                            if let Some(entry) = env.label_entry(&label)
+                                                && entry.nested
+                                            {
+                                                flow.share_output(&entry.output);
+                                            }
                                         }
+                                        let _ =
+                                            check_legacy_label_call(env, flow, location, &None)?;
                                     }
-                                    let _ = check_legacy_label_call(env, flow, location, &None)?;
+                                    AllowIndirection::Indirection(indir) => {
+                                        let (what, iris) = indirect;
+                                        refused_in_block(env, what, iris, flow.range());
+                                        let _ = indir.to_ty(env, flow)?;
+                                    }
                                 }
-                                AllowIndirection::Indirection(indir) => {
-                                    let (what, iris) = indirect;
-                                    refused_in_block(env, what, iris, flow.range());
-                                    let _ = indir.to_ty(env, flow)?;
-                                }
+                                Ok(flow.handle_void()?)
                             }
-                            Ok(flow.handle_void()?)
-                        }
-                        AllowCase::Case(_, kw, cases) => {
-                            report_style(env, [kw.spelled()], &[]);
-                            check_goto_case(env, flow, cases)
-                        }
+                            AllowCase::Case(_, kw, cases) => {
+                                report_style(env, [kw.spelled()], &[]);
+                                check_goto_case(env, flow, cases)
+                            }
+                        })
                     })
                 })
             }
