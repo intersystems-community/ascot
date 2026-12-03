@@ -1217,7 +1217,19 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     fn close(&self, uri: String) -> Vec<String> {
-        self.borrow_mut().remove_uri(&uri)
+        let mut this = self.borrow_mut();
+        let directory = format!("{}/", uri.trim_end_matches('/'));
+        let under: Vec<String> = (this.doc_cache.keys())
+            .filter(|doc| doc.starts_with(&directory))
+            .cloned()
+            .collect();
+        let mut affected = this.remove_uri(&uri);
+        for doc in under {
+            affected.extend(this.remove_uri(&doc));
+        }
+        affected.sort();
+        affected.dedup();
+        affected
     }
 
     fn set_env(&self, env: Vec<bindings::Env>) -> Result<Vec<String>, String> {
@@ -2200,6 +2212,20 @@ mod tests {
             "this is not ObjectScript at all {{{".to_string(),
         );
         assert!(workspace.diagnostics(uri).is_empty());
+    }
+
+    #[test]
+    fn close_removes_every_document_under_a_directory() {
+        let workspace = Workspace::new();
+        let class = |name: &str| format!("Class {name} {{\nClassMethod M() {{\n quit\n}}\n}}\n");
+        workspace.open("file:///w/a/One.cls".to_string(), class("a.One"));
+        workspace.open("file:///w/a/b/Two.cls".to_string(), class("a.b.Two"));
+        workspace.open("file:///w/ab/Three.cls".to_string(), class("ab.Three"));
+        let affected = workspace.close("file:///w/a".to_string());
+        assert!(affected.contains(&"file:///w/a/b/Two.cls".to_string()));
+        assert_eq!(workspace.uris(), ["file:///w/ab/Three.cls"]);
+        workspace.close("file:///w/ab/".to_string());
+        assert!(workspace.uris().is_empty());
     }
 
     #[test]

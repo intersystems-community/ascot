@@ -157,8 +157,8 @@ refused with the same message: a key that `Style` doesn't declare is `` unknown 
 and a value of the wrong type is `invalid type: string "one", expected u32`.
 
 Load every file of a project into one `Workspace` so cross-file references resolve, and
-call `open` again on each edit. `close(uri)` removes a document; a closed editor tab is
-usually not a removal, so keep the on-disk text open instead.
+call `open` again on each edit. `close(uri)` removes a document, or every document under a
+directory; a closed editor tab is usually not a removal, so keep the on-disk text open instead.
 
 ## API
 
