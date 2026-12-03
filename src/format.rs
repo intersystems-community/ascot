@@ -837,7 +837,8 @@ impl<'a> Pass<'a> {
                         _ => "&&",
                     };
                     let mut fix = vec![self.edit(comma..comma + 1, and.to_string())];
-                    if !cnd.ops.is_empty() {
+                    let and = |op: &Ranged<InfixOperation<cos::MGap>>| matches!(&**op, InfixOperation::Other { op, .. } if matches!(**op, Operator::LA(_)));
+                    if !cnd.ops.iter().all(and) {
                         fix.push(self.edit(expr.start..expr.start, "(".to_string()));
                         fix.push(self.edit(expr.end..expr.end, ")".to_string()));
                         // Parentheses around a condition of several lines would set its lines a
