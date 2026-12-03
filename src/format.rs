@@ -511,7 +511,9 @@ impl<'a> Pass<'a> {
     // The `indent` rule for the lines `command`, at `depth`, continues on, each behind one of
     // `gaps`: a line inside a bracket is a level deeper than the line that opened it, a line that
     // starts by closing brackets is level with the line that opened the outermost, and any other
-    // is a level deeper than the command. The text of embedded SQL, HTML and JavaScript is its own.
+    // is a level deeper than the command. The command's first line counts at `depth` also behind
+    // its block's `{`, where a brace rule puts it in the same run. The text of embedded SQL, HTML
+    // and JavaScript is its own.
     fn continuation(&mut self, command: &Command, gaps: Vec<cos::Continuation>, depth: usize) {
         if matches!(
             command,
