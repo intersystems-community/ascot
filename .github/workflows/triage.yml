@@ -3,8 +3,9 @@ name: Triage
 on:
   issues:
     types: [opened]
-  # Base-repo context: write access on fork PRs too. Never checks out PR code.
-  pull_request_target:
+  # GitHub blocks `pull_request_target` on public repositories since 2026-12-02; a fork's pull
+  # request has a read-only token here, so its review is requested by hand.
+  pull_request:
     types: [opened, ready_for_review]
 
 permissions:
@@ -23,8 +24,9 @@ jobs:
 
   request-manager-review:
     if: >-
-      github.event_name == 'pull_request_target'
+      github.event_name == 'pull_request'
       && !github.event.pull_request.draft
+      && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.login != 'isc-bsaviano'
     runs-on: ubuntu-latest
     steps:
