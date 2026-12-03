@@ -506,7 +506,7 @@ impl CheckExprInner for cos::FunctionCall {
             FunctionCall::ClassName {
                 args: ClassNameArgs { oref, .. },
                 ..
-            } => check_read_args(env, flow, [oref.as_deref()], "%String"),
+            } => check_read_args(env, flow, [oref.wrapped.as_ref()], "%String"),
             FunctionCall::Decimal {
                 args: DecimalArgs { num, digits, .. },
                 ..

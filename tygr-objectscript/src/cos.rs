@@ -5126,7 +5126,7 @@ fun_args!("$CHAR" CharArgs {
 });
 
 fun_args!("$CLASSNAME" ClassNameArgs {
-    oref: Option<ArgOf<Expr>>,
+    oref: OptArgOf<Expr>,
 });
 
 fun_args!("$DECIMAL" DecimalArgs {
