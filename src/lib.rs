@@ -1219,7 +1219,8 @@ impl bindings::GuestWorkspace for Workspace {
     fn close(&self, uri: String) -> Vec<String> {
         let mut this = self.borrow_mut();
         // As `uri_path`: a file path has no query or fragment, so its `?` and `#` are its own.
-        let scheme = |(scheme, _): (&str, _)| scheme.len() > 1 && !scheme.contains(['/', '\\']);
+        let scheme =
+            |(scheme, _): (&str, _)| scheme.len() > 1 && !scheme.contains(['/', '\\', '?', '#']);
         let path = match uri.split_once(':').is_some_and(scheme) {
             true => uri.split(['?', '#']).next().unwrap_or(&uri),
             false => &uri,
