@@ -26,7 +26,7 @@ Use it as a [**CLI** tool](#ascot-as-a-cli-tool), from **AI agents** via
   hover.
 - **Inlay Hints**: inferred types, argument names, and parameter default
   values shown inline.
-- **Formatting**: code brought to the configured style, keyword spelling,
+- **Formatting**: code brought to the configured style, spelling, commas,
   indentation, brace placement and code shape, from every host: `ascot format` on the CLI,
   `Workspace::format` in the library, the WIT `format` and `code-actions`
   exports, LSP formatting and code actions (a quick fix per style finding that
@@ -38,6 +38,8 @@ Use it as a [**CLI** tool](#ascot-as-a-cli-tool), from **AI agents** via
 
 Prebuilt `ascot` binaries for Linux, macOS and Windows are attached to each
 [GitHub release](https://github.com/intersystems-community/ascot/releases).
+The Linux `-musl` builds are statically linked: they run on Alpine, and on a glibc
+distribution too old for the `-gnu` builds.
 
 On macOS, Gatekeeper refuses to run the unsigned binary once a browser download
 has quarantined it. [Homebrew](#homebrew-macos-and-linux) avoids this; otherwise
@@ -96,7 +98,7 @@ The CLI can be built from the same list: `cargo install ascot --no-default-featu
 analyze` is an `ascot` with the `analyze` subcommand alone and no network code.
 
 With no flag, the checker reads a workspace, a declaration file, a release whose file is already
-in `~/.ascot`, and a live instance the host connects to itself by implementing the `Atelier` trait
+in `~/.ascot/<ascot version>`, and a live instance the host connects to itself by implementing the `Atelier` trait
 over its own transport, as the VS Code extension's server does. Such a host can also carry a
 release's declaration asset itself, `BUNDLED_DECLARATIONS` with its feature or one it fetched, read
 it once with `Declarations::from_bytes` and ask it before its instance with `Chain`, so the system
@@ -155,8 +157,10 @@ ascot format --style <FILE> [--iris ...] [--root DIR] [-d VERB:TARGETS]... [--ch
 ```
 
 Rewrites every `.cls`/`.mac`/`.int` file under each `PATH` to the [style](#style):
-command keywords take the form and case the `command` rules give them, a
-block's braces, its first command and an `Else`, `ElseIf` or `Catch` after it go
+command keywords, function names and system variables take the form and case
+the `command`, `function` and `variable` rules give them, a list's commas take
+the spacing of `spaceAfterComma`, a block's braces, its first command and
+an `Else`, `ElseIf` or `Catch` after it go
 on a line of their own or not as `openBrace` and `closeBrace` say, and each
 line sits at the depth `indent` gives it. The other
 [code shape](STYLE.md#code-shape) rules are applied too: a `Quit` that leaves a
@@ -170,7 +174,8 @@ comes after it by name; in a routine, in a procedure that no label, command
 line or comment line outside a procedure follows (a `#;` or `##;` comment, a
 `///` at column 0 and an include file's `;` or `//` comment leave no line and do
 not count). A line is added only under a style with an `indent` unit, which
-indents it. What `-d` or an `@ascot:` line
+indents it. No fix makes a line longer than IRIS takes: 65,535 characters in a
+routine, 32,767 in a class. What `-d` or an `@ascot:` line
 [switches off](#diagnostics-filter) is not reported and so not fixed.
 `--check` writes nothing and exits non-zero listing the files that would change.
 
@@ -272,27 +277,28 @@ three settings everywhere; the `ascot-lsp` plugin asks for them when enabled.
 How inlay hints are spelled is a fourth, for the servers and the binding;
 `analyze` shows none.
 
-| | [IRIS](#documents-on-iris) | [Style](#style) | [Diagnostics](#diagnostics-filter) | [Inlay hints](#inlay-hints) |
+| | [IRIS](#documents-on-iris-and-declaration-files) | [Style](#style) | [Diagnostics](#diagnostics-filter) | [Inlay hints](#inlay-hints) |
 | --- | --- | --- | --- | --- |
 | [CLI](#ascot-as-a-cli-tool), [LSP](#ascot-as-an-lsp-server) | `--iris`, `--iris-namespace` | `--style FILE` | `-d VERB:TARGETS` | |
 | [MCP](#ascot-as-an-mcp-server) (`create_workspace`), [LSP](#ascot-as-an-lsp-server) (`initializationOptions` and `workspace/didChangeConfiguration`) | `iris`, `iris_namespace` | `style` | `diagnostics` | `inlay_hints` |
 | [TS/JS](#typescriptjavascript-npm) (`createWorkspace`) | `env` | `style` | `diagnostics` | `setInlayHints(options)` |
 
-### Documents on IRIS
+### Documents on IRIS and Declaration Files
 
 Classes, routines and include files outside the workspace are resolved against
 IRIS; `iris` says which:
 
 - `--iris latest` (default): the newest declaration-only snapshot of IRIS this
-  ascot knows, downloaded once (4 MB) from this ascot's own
+  ascot knows, downloaded once (4 MB, 22 MB on disk) from this ascot's own
   [release](https://github.com/intersystems-community/ascot/releases) into
-  `~/.ascot`.
+  `~/.ascot/<ascot version>`.
 - `--iris <release>`: the snapshot of that IRIS release, the tag of its
   `iris-community` image; `--iris irishealth-community:<release>:HSLIB` that of
   IRIS for Health's `HS` and `Ens` classes (6 MB), the namespace after the tag
   and `%SYS` when left out; `latest` serves as the tag there too.
 - `--iris http://user:password@host:port[/prefix]` with `--iris-namespace`
   (default `%SYS`): a live connection to IRIS through the Atelier REST API.
+  `ascot lsp` and `ascot mcp` hold what it answers for an hour.
 - `--iris path/to/declarations.ascot.decls`: a declaration file, a released
   one or one you [built yourself](#build-your-own-declaration-files). No REST
   requests, and no instance needed.
@@ -323,6 +329,17 @@ ascot declare --iris http://user:password@localhost:8080/iris --iris-namespace U
 
 Without the file argument it writes `~/.ascot/<host>-<port>[-<prefix>]-<namespace>.ascot.decls`.
 
+Given a release as `analyze --iris` takes it, it downloads that release's
+pre-built file instead:
+
+```sh
+ascot declare --iris latest .ascot/iris.ascot.decls
+ascot declare --iris irishealth-community:latest:HSLIB hslib.ascot.decls
+```
+
+Without the file argument that is `~/.ascot/<image>-<tag>[.<namespace>].ascot.decls`,
+as `~/.ascot/iris-community-2026.2.ascot.decls`.
+
 ### Style
 
 `style` is a JSON object (for `--style`, a file holding it) saying how code
@@ -342,9 +359,12 @@ warning: R.mac:4:2-8 - Use `Return` to leave a method or procedure; `Quit` is fo
 `{ "indent": { "unit": "    " } }` for four spaces or `"\t"` for a tab: a
 method body's or a label's commands sit one level in, each `{ }` block adds
 one, and a brace on a line of its own sits at its block's depth, as does a
-comment line of its own at the depth of the code around it. Lines of embedded
-SQL, HTML or Python, `#;` comments, a `///` comment at column 0, the lines of a
-longer `/* */` comment and a command's continuation lines are left as written.
+comment line of its own at the depth of the code around it. A line on which a
+command continues sits one level deeper than the command, or than the line
+that opened the parentheses or JSON literal it is in; one that starts with the
+closing bracket sits level with the line that opened it. Lines of embedded
+SQL, HTML or Python, `#;` comments, a `///` comment at column 0 and the lines
+of a longer `/* */` comment are left as written.
 A fix that adds a line needs
 the unit, which indents it; where the style states none, a host such as an
 editor may give its own with the style (`indent_unit` of the MCP
@@ -353,9 +373,9 @@ indents those lines and nothing else.
 
 Every rule is described in [STYLE.md](STYLE.md). [`style.json`](style.json) is
 the recommended style, commands long and lowercase, functions and system
-variables long and uppercase; copy it into a folder as `.ascot/style.json` and
-edit it from there. It ships with the npm package (`lib/style.json`), with each
-release, and with each release's
+variables long and uppercase, one tab per level of indentation; copy it into a
+folder as `.ascot/style.json` and edit it from there. It ships with the npm
+package (`lib/style.json`), with each release, and with each release's
 [diagnostics reference](https://intersystems-community.github.io/ascot/).
 
 ### Diagnostics Filter

@@ -17,7 +17,7 @@ use rmcp::{
         router::tool::ToolRouter,
         wrapper::{Json, Parameters},
     },
-    model::{ServerCapabilities, ServerConfig},
+    model::{Implementation, ServerCapabilities, ServerConfig},
     schemars, tool, tool_handler, tool_router,
 };
 use serde::{Deserialize, Serialize};
@@ -257,7 +257,7 @@ impl Server {
         Parameters(InsertRequest { workspace, files }): Parameters<InsertRequest>,
     ) -> Result<Json<InsertResult>, String> {
         let workspace = self.get_workspace(&workspace).await?;
-        let mut affected = std::collections::HashSet::new();
+        let mut affected = std::collections::BTreeSet::new();
         for FileToInsert { uri, src } in files {
             affected.extend(match src {
                 Some(src) => workspace.open(uri, src),
@@ -386,9 +386,10 @@ impl Server {
     /// Format a previously-inserted document to the workspace's style (the `style` given to
     /// `create_workspace`), as `ascot format` does: command keywords take the style's spelling, and
     /// a block's braces, its first command and an `Else`, `ElseIf` or `Catch` after it go on a line
-    /// of their own or not, where no `Label+offset` can reach, every line is indented to its
-    /// depth, and the other code-shape rules of the style are applied (`Return` for a `Quit` that
-    /// leaves a method, one command per line, a block for a brace-less `For`, and so on).
+    /// of their own or not, where no `Label+offset` can reach; function names, system variables
+    /// and a list's commas take the style's spelling and spacing, every line is indented to
+    /// its depth, and the other code-shape rules of the style are applied (`Return` for a `Quit`
+    /// that leaves a method, one command per line, a block for a brace-less `For`, and so on).
     /// Findings the workspace's `diagnostics` switch off are left as written. The code is
     /// read with its macros expanded, as check() reads it, so
     /// insert the include files first: what a macro generates and a macro call's arguments are
@@ -415,9 +416,9 @@ impl Server {
         if workspace.generated(&uri) {
             return Err(format!("{uri}: a routine IRIS generated is not formatted"));
         }
-        (workspace.style.as_ref())
-            .ok_or("the workspace has no style: give create_workspace one to format to")?;
-        let edits = edits.ok_or_else(unparsed)?;
+        let edits =
+            edits.ok_or("the workspace has no style: give create_workspace one to format to")?;
+        workspace.ensure_details(&uri).map_err(|_| unparsed())?;
         let text = format::apply(&text, &edits);
         Ok(Json(FormatResult { text, edits }))
     }
@@ -448,6 +449,7 @@ impl ServerHandler for Server {
         }
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(instructions)
+            .with_server_info(Implementation::new("ascot", env!("CARGO_PKG_VERSION")))
     }
 }
 
@@ -476,5 +478,14 @@ mod tests {
             "ROUTINE T\nTest() {\n If 1 { Write 1 }\n}\n"
         );
         assert_eq!(formatted.edits.len(), 1);
+    }
+
+    #[test]
+    fn the_server_names_itself_and_its_version() {
+        let info = Server::new(false).get_info().server_info;
+        assert_eq!(
+            (info.name.as_str(), info.version.as_str()),
+            ("ascot", env!("CARGO_PKG_VERSION"))
+        );
     }
 }

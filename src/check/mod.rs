@@ -214,8 +214,9 @@ impl Shifter<'_> {
 }
 
 // A method's own text goes by this uri while it is checked. A location under it is relocated as
-// `relocate_diagnostics` does; one under the document's, a member's declaration, is not.
-const METHOD_LOCAL: &str = "";
+// `relocate_diagnostics` does; one under the document's, a member's declaration, is not. No host
+// answers this uri, as one may an empty one, for an include file say.
+const METHOD_LOCAL: &str = "\0";
 
 fn relocate_local(
     range: &mut bindings::Range,
@@ -242,7 +243,11 @@ fn relocate_local(
     for mut info in std::mem::take(related_information) {
         let hop = if info.location.uri == METHOD_LOCAL {
             info.location.uri = uri.to_string();
-            expand(&mut info.location.range).and_then(|(_, hop)| hop)
+            // Not in the document: text an `#include` in the body supplied.
+            let Some((_, hop)) = expand(&mut info.location.range) else {
+                continue;
+            };
+            hop
         } else {
             None
         };
@@ -374,7 +379,6 @@ impl MethodDetails {
             None => vec![],
         };
         let local_out = WithRange::new(Some(out), shifter.unrange(self.out.range));
-        let mut in_doc_coordinates = (Vec::new(), Vec::new());
         // `?` is deferred until after relocation below, so an early return doesn't skip
         // relocating diagnostics/references/hints already recorded before the error.
         let code_env = method_env.for_member(
@@ -400,10 +404,8 @@ impl MethodDetails {
                     mode,
                     body: WithRange::new(&expanded[header_len..], self.body.range),
                 };
-                // Checked against the class document itself, in argument order, before the body;
-                // their diagnostics need no relocation, so they're set aside until that's done.
-                let marks = (env.base.soft_diagnostics_mark(), env.base.references_mark());
-                let default_env = env.for_member(
+                // In argument order, before the body.
+                let header_env = method_env.for_member(
                     0,
                     cls,
                     !self.is_class_method,
@@ -412,31 +414,32 @@ impl MethodDetails {
                     self.procedure_block.is_some(),
                 );
                 for default in &self.brace_defaults {
-                    let range = match &default.value {
-                        DefaultValue::Expr(expr) => default_env.range(expr),
-                        DefaultValue::Braces(text) | DefaultValue::Unbraced(text) => text.range,
-                    };
+                    let (DefaultValue::Braces(text) | DefaultValue::Unbraced(text)) =
+                        &default.value;
+                    let range = shifter.unrange(text.range);
                     flow.with_range(range, |flow| {
                         let ty = match &default.value {
-                            DefaultValue::Expr(expr) => {
-                                expr.to_power_ty(&default_env, flow).unwrap_or_else(|err| {
-                                    default_env.soft_diagnostic(err);
-                                    Ty::Any.into()
-                                })
-                            }
-                            DefaultValue::Braces(text) => {
-                                if let Err(err) = Expr::parse(&text.it) {
-                                    default_env.soft_diagnostic(TypeError::syntax_error(
+                            DefaultValue::Braces(text) => match <Ranged<Expr>>::parse(&text.it) {
+                                Ok(expr) => {
+                                    let at = shifter.body_olc.offset(range.start);
+                                    let env = header_env.shifted(at);
+                                    expr.to_power_ty(&env, flow).unwrap_or_else(|err| {
+                                        env.soft_diagnostic(err);
+                                        Ty::Any.into()
+                                    })
+                                }
+                                Err(err) => {
+                                    header_env.soft_diagnostic(TypeError::syntax_error(
                                         range,
                                         &err,
                                         &text.it,
                                         SyntaxScope::ArgumentDefault,
                                     ));
+                                    Ty::Any.into()
                                 }
-                                Ty::Any.into()
-                            }
+                            },
                             DefaultValue::Unbraced(text) => {
-                                default_env.soft_diagnostic(
+                                header_env.soft_diagnostic(
                                     TypeErrorKind::UnbracedDefaultExpression {
                                         default: text.it.clone(),
                                     }
@@ -458,9 +461,6 @@ impl MethodDetails {
                         }
                     });
                 }
-                let aside = &mut in_doc_coordinates;
-                aside.0.extend(env.base.soft_diagnostics_since(marks.0));
-                aside.1.extend(env.base.references_since(marks.1));
                 body.check(&code_env, flow)
             },
             true,
@@ -470,11 +470,7 @@ impl MethodDetails {
             relocate_local(range, related, &source_map, env.uri(), &shifter)
         };
         for mut diagnostic in env.base.soft_diagnostics_since(diagnostics_mark) {
-            let fidelity = relocate(&mut diagnostic.range, &mut diagnostic.related_information);
-            // A style finding in a macro's own text is its spelling, not the document's.
-            if fidelity == Some(Fidelity::Inexact) && diagnostic.code.starts_with('S') {
-                continue;
-            }
+            relocate(&mut diagnostic.range, &mut diagnostic.related_information);
             env.base.add_soft_diagnostic(diagnostic);
         }
         for (source, mut target) in relocate_method_ranged(
@@ -510,13 +506,6 @@ impl MethodDetails {
         let found = method_env.findings.into_inner().into_iter();
         let shifted = found.map(|finding| finding.shifted(self.header_start));
         env.findings.borrow_mut().extend(shifted);
-        let (diagnostics, references) = in_doc_coordinates;
-        for diagnostic in diagnostics {
-            env.base.add_soft_diagnostic(diagnostic);
-        }
-        for (source, target) in references {
-            env.base.reference(source, target);
-        }
         let creates = result.map_err(|mut err| {
             relocate(&mut err.range, &mut err.related_information);
             err
@@ -643,6 +632,7 @@ fn check_block_body<'a>(
         .collect();
     if !is_body {
         for (_, details) in &subroutines {
+            flow.mark_label_in_block();
             let name = &details.name;
             env.soft_diagnostic(
                 TypeErrorKind::LabelInBlock {
@@ -806,9 +796,16 @@ fn walk_command<'b>(
     visit: &mut dyn FnMut(Either<&'b Ranged<Command>, &'b ProcedureBody>),
 ) {
     visit(Left(command));
+    walk_nested(command, visit);
+}
+
+fn walk_nested<'b>(
+    command: &'b Command,
+    visit: &mut dyn FnMut(Either<&'b Ranged<Command>, &'b ProcedureBody>),
+) {
     let mut blocks: Vec<&'b cos::Block> = vec![];
     let mut bodies: Vec<&'b ProcedureBody> = vec![];
-    match &**command {
+    match command {
         Command::If(cos::IfCommand {
             branches: Some(branches),
             ..
@@ -955,7 +952,8 @@ fn commands_of<S>(line: &CommandLine<S>) -> impl Iterator<Item = &Ranged<Command
 
 impl<Gap> CheckCommand for CurryBlock<Gap> {
     fn check<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<(), TypeError> {
-        self.block.check(env, flow)
+        let walked = self.block.check(env, flow);
+        flow.dead_end(walked).map(drop)
     }
 }
 
@@ -965,7 +963,7 @@ pub(crate) trait CommaList<T> {
     fn items(&self, env: &CodeEnv<'_>) -> std::slice::Iter<'_, T>;
 }
 
-impl<T, B, A> CommaList<T> for VecSep<T, CommaSep<B, A>> {
+impl<T: Print, B: Print, A: Print> CommaList<T> for VecSep<T, CommaSep<B, A>> {
     fn check_commas(&self, env: &CodeEnv<'_>) {
         report_style(env, std::iter::empty(), &cos::commas_of(self));
     }
@@ -1083,6 +1081,8 @@ fn check_override(
     };
     // A value of `from` serves as one of `to`.
     let serves = |from: &Ty, to: &Ty| env.base.assert_compatible(from.clone(), to).is_ok();
+    // IRIS holds an override to its own declaration, which the mask's may narrow or widen.
+    let masked = crate::mask::declared(origin, name, MemberNs::Method).is_some();
     // `args` ends with the `args...` entry, which has a default: a caller holding the superclass
     // fills what it declares, so the override may drop nothing and require nothing past it.
     let (normal, variadic) = (method.normal_args.len(), method.variadic_arg.is_some());
@@ -1125,6 +1125,7 @@ fn check_override(
                     }
                     Some(true)
                         if arg.it.mode == Some(RefMode::Output) && serves(&has, &declares) => {}
+                    Some(true) if masked => {}
                     Some(true) if !(serves(&declares, &has) && serves(&has, &declares)) => {
                         let difference = OverrideDifference::Narrower {
                             arg: arg_name,
@@ -1146,10 +1147,12 @@ fn check_override(
             None => false,
         };
         if !kept {
-            refuse(
-                OverrideDifference::Return { has, declares },
-                method.out.range,
-            );
+            let difference = OverrideDifference::Return {
+                has,
+                declares,
+                masked,
+            };
+            refuse(difference, method.out.range);
         }
     }
 }
@@ -1271,10 +1274,11 @@ impl CheckCommandInner for cos::Block {
         flow: &mut Flow<'a>,
     ) -> Result<(), QuasiTypeError> {
         match self {
-            cos::Block::Command(block) => Ok(block
-                .items
-                .iter()
-                .try_for_each(|command| command.check(env, flow))?),
+            cos::Block::Command(block) => {
+                let mut commands = block.items.iter();
+                let walked = commands.try_for_each(|command| command.check(env, flow));
+                Ok(flow.dead_end(walked).map(drop)?)
+            }
             cos::Block::Curry(block) => Ok(block.check(env, flow)?),
         }
     }
@@ -1304,28 +1308,21 @@ pub(crate) fn report_style(
     };
     for kw in keywords {
         if let Some(expected) = style.keywords.expected(&kw) {
-            let range = env.span(kw.start, kw.start + kw.text.len());
-            env.soft_diagnostic(keyword_style(&kw, &expected).at(range));
+            let at = kw.start..kw.start + kw.text.len();
+            env.finding(keyword_style(&kw, &expected), at.clone(), at, &expected);
         }
     }
-    // One space after and none before, or none on either side; a comma whose whitespace holds a
-    // line break is layout, not spacing.
+    // One space after and none before, or none on either side.
     let Some(space_after) = style.rules.space_after_comma else {
         return;
     };
     for comma in commas {
-        let (start, end) = (comma.start - comma.before, comma.start + 1 + comma.after);
-        if env.position(start).line != env.position(end).line {
-            continue;
-        }
         if comma.before != 0 || comma.after != usize::from(space_after) {
-            let range = env.span(comma.start, comma.start + 1);
-            env.soft_diagnostic(
-                TypeErrorKind::CommaSpacing {
-                    wanted: CommaSpace(space_after),
-                }
-                .at(range),
-            );
+            let at = comma.start..comma.start + 1;
+            let spot = comma.start - comma.before..comma.start + 1 + comma.after;
+            let wanted = CommaSpace(space_after);
+            let fix = if space_after { ", " } else { "," };
+            env.finding(TypeErrorKind::CommaSpacing { wanted }, at, spot, fix);
         }
     }
 }
@@ -1336,6 +1333,16 @@ impl CheckCommandInner for cos::Command {
         env: &CodeEnv<'a>,
         flow: &mut Flow<'a>,
     ) -> Result<(), QuasiTypeError> {
+        if let Command::For(_) | Command::While(_) | Command::DoWhile(_) = self {
+            let mut label = false;
+            walk_nested(self, &mut |it| {
+                label |= it.is_right_and(|body| body.subroutines.is_some())
+            });
+            if label {
+                flow.add_soft_diagnostic(TypeErrorKind::LabelInLoop.into());
+                return flow.forget_all();
+            }
+        }
         match self {
             cos::Command::Do(cos::DoCommand { pc, args, .. }) => {
                 // The current IRIS reference no longer describes an argumentless `Do` and its
@@ -1661,11 +1668,11 @@ impl CheckCommandInner for cos::Command {
                         let clears_stack = |value: String, range| {
                             env.soft_diagnostic(TypeErrorKind::ZQuitArgument { value }.at(range));
                         };
-                        match exp.to_power_ty(env, flow)? {
+                        match exp.to_power_ty(env, flow)?.as_const() {
                             // Truncated: 1.5 unwinds like 1; 0, 0.5, a negative or a non-number
                             // act as a bare ZQUIT (measured).
-                            PowerTy::Const(c) => {
-                                let n = match &c {
+                            Some(c) => {
+                                let n = match c {
                                     Const::Integer(n) => f64::from(*n),
                                     Const::String(s) => numeric_prefix(s).parse().unwrap_or(0.0),
                                 };
@@ -1912,7 +1919,7 @@ impl CheckCommandInner for cos::Command {
                                     }
                                 }
                             }
-                            flow.read_write_publics()
+                            flow.read_write_publics(true)
                         })?;
                     }
                     Ok(())
@@ -1943,7 +1950,19 @@ impl CheckCommandInner for cos::Command {
                     Ok(())
                 })
             }
-            cos::Command::CallMacro(x) => check_macro_call(x, env, flow),
+            cos::Command::CallMacro(x) => {
+                env.unstyle(x.name.0.start);
+                // Its body is not read, and may set a variable it is given.
+                for arg in x.args.iter().flat_map(|args| args.items.iter()) {
+                    let name = arg.print().trim().to_string();
+                    if name.chars().all(|c| c.is_alphanumeric() || c == '%')
+                        && name.starts_with(|c: char| !c.is_numeric())
+                    {
+                        flow.invalidate_output(Local::bare(name), Ty::Any.into())?;
+                    }
+                }
+                check_macro_call(x, env, flow)
+            }
             cos::Command::ESQL(_, statement, _) => check_embedded_sql(env, flow, statement),
             cos::Command::HTML(_, html, _) => check_embedded_expressions(flow, &html.print()),
             cos::Command::JS(cos::JSCommand { content, .. }) => {
@@ -2021,8 +2040,8 @@ fn exit_value<'a>(
         .map_err(Into::into)
 }
 
-// One `if`/`elseif`/`else` branch's own checking failure (e.g. genuinely unreachable code, per
-// `Flow::bindings`) shouldn't abort checking of its siblings -- they're independent control-flow
+// One `if`/`elseif`/`else` branch's own checking failure (e.g. a `Quit` with a value inside a
+// loop) shouldn't abort checking of its siblings -- they're independent control-flow
 // paths. Downgraded to a soft diagnostic; the branch carries on with its bindings as of the
 // failure -- treating it as dead made everything after an `if` whose every branch failed
 // "unreachable".
@@ -2054,7 +2073,12 @@ fn check_if<'a>(
             check_branch(env, flow, thn);
             let mut flow = if_false;
             for eif in eifs {
-                if_false = check_and(&eif.cnds.first, &eif.cnds.remaining, env, &mut flow, true)?;
+                // An `ElseIf` no path reaches tests nothing.
+                if_false = if flow.is_live() {
+                    check_and(&eif.cnds.first, &eif.cnds.remaining, env, &mut flow, true)?
+                } else {
+                    flow.split()
+                };
                 check_branch(env, &mut flow, &eif.thn);
                 others.push(flow);
                 flow = if_false;
@@ -2104,8 +2128,7 @@ fn check_try<'a>(
     if let Some(target) = catch_target
         && let Left(local) = target.deref().as_local(env, flow)?
     {
-        // `CatchTarget` carries no range of its own; anchor on the catch block instead.
-        let range = env.range(catch_block);
+        let range = env.range(target.deref());
         // What is caught is an exception whatever was thrown: IRIS raises <ILLEGAL VALUE> for a
         // value and <METHOD DOES NOT EXIST> for an object of another class, both
         // %Exception.SystemException (measured on 2026.3). A `#dim` naming a subclass stands.
@@ -2133,23 +2156,14 @@ fn check_while<'a>(
     range: bindings::Range,
     block: &impl CheckCommand,
 ) -> Result<(), QuasiTypeError> {
-    // The condition is re-evaluated every iteration, so it's part of each loop pass: the first
-    // (throwaway) pass primes whatever it writes (e.g. a `$LISTNEXT` by-ref pointer), and the
-    // second re-applies its refinement to the state the body left behind. The loop is left where
-    // the pass after the last would find it false: quietly, not `primed`, so `while 1` has no exit.
+    // The condition is re-evaluated every iteration, so it heads each loop pass. The loop is left
+    // where the last pass, which starts from every iteration's state, finds it false, so
+    // `while 1` has no exit.
     let if_false = std::cell::RefCell::new(None);
-    let condition = |flow: &mut Flow<'a>| check_and(&cnds.first, &cnds.remaining, env, flow, false);
     flow.with_loop(range, false, true, env, |flow| {
-        let mut next = flow.split();
-        condition(flow)?;
-        block.check(env, flow)?;
-        flow.merge_continues(range)?;
-        next.merge(flow.split()).with_range(|| range)?;
-        let mark = env.soft_diagnostics_mark();
-        let exit = env.with_hints_suppressed(|| condition(&mut next));
-        env.soft_diagnostics_since(mark);
-        if_false.replace(Some(exit?));
-        Ok(())
+        let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
+        if_false.replace(Some(exit));
+        block.check(env, flow)
     })?;
     match if_false.into_inner() {
         Some(if_false) => flow.merge_loop_exit(if_false),
@@ -2168,8 +2182,9 @@ fn check_do_while<'a>(
     flow.with_loop(range, false, true, env, |flow| {
         block.check(env, flow)?;
         flow.merge_continues(range)?;
-        let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
-        if_false.replace(Some(exit));
+        // A body that always leaves makes the condition a statement no path reaches.
+        let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false);
+        if_false.replace(flow.dead_end(exit)?);
         Ok(())
     })?;
     match if_false.into_inner() {
@@ -2198,17 +2213,36 @@ fn check_for<'a>(
                 optional,
                 ranged,
             } = check_for_specs(env, flow, specs)?;
-            // `var` carries no range of its own; anchor on the loop body instead.
             let range = block.map(|b| env.range(b)).unwrap_or_default();
-            if let Left(local) = var.as_local(env, flow)? {
+            // The first iteration has the first value, a constant when a number spells it; a
+            // range that another value follows may run no iteration and leave it that value.
+            let (cos::ForSpec::Range { start: first, .. } | cos::ForSpec::Value(first)) =
+                &specs.items[0];
+            let sure = specs.items.len() == 1 || matches!(specs.items[0], cos::ForSpec::Value(_));
+            let first = (first.print().trim().parse().ok().filter(|_| sure)).map(Const::Integer);
+            let local = var.as_local(env, flow)?.left();
+            if let Some(local) = local.clone() {
                 let name = local.name.clone();
-                flow.handle_set(local, declared.into(), range)?;
+                let first = first.map_or_else(|| declared.clone().into(), PowerTy::Const);
+                flow.handle_set(local, first, env.range(var))?;
                 if ranged {
                     flow.read(&name)?;
                 }
             }
+            let local = local.filter(|local| local.subs.is_empty());
             flow.with_loop(range, optional, infinite, env, |flow| {
-                block.map_or(Ok(()), |block| block.check(env, flow))
+                block.map_or(Ok(()), |block| block.check(env, flow))?;
+                flow.merge_continues(range)?;
+                // Later it holds any value of the ranges or the list; a range increments it, so it
+                // stays as undefined as the body left it. Not a node: a read counts all as set.
+                if let Some(local) = local.clone().filter(|_| flow.is_live()) {
+                    let left = ranged.then(|| flow.handle_get(local.clone()).with_range(|| range));
+                    if left.transpose()?.is_none_or(|left| left.to_ty(env).is_ok()) {
+                        flow.handle_refine(local, declared.clone().into())
+                            .with_range(|| range)?;
+                    }
+                }
+                Ok(())
             })
         }
         None => {
@@ -2248,22 +2282,36 @@ fn check_for_specs<'a, T>(
                 end,
             } => {
                 ranged = true;
+                let literal = |expr: &Ranged<Expr>| expr.print().trim().parse::<i64>().ok();
+                let (from, by) = (literal(start), literal(increment));
                 let start = start.to_ty(env, flow)?;
                 increment.to_ty(env, flow)?;
                 if let Some(end) = end.as_deref() {
                     end.to_ty(env, flow)?;
+                    // Measured: an increment of 0 is tested like a positive one.
+                    if let (Some(from), Some(by), Some(to)) = (from, by, literal(end)) {
+                        optional &= if by < 0 { from < to } else { from > to };
+                    }
                 } else {
                     infinite = true;
                     optional = false;
                 }
-                start
+                // Measured: a range counts from 0 when its start is `""`.
+                if start == Ty::EmptyStr {
+                    Ty::from("%String")
+                } else {
+                    start
+                }
             }
             cos::ForSpec::Value(value) => {
                 optional = false;
                 value.to_ty(env, flow)?
             }
         };
-        declared.get_or_insert(spec_ty);
+        declared = Some(match declared {
+            Some(ty) => env.merge_ty(ty, spec_ty),
+            None => spec_ty,
+        });
     }
     Ok(CheckForSpecs {
         declared: declared.unwrap(),
@@ -2282,8 +2330,12 @@ fn check_and<'a, T: Grammar>(
     report_always: bool,
 ) -> Result<Flow<'a>, TypeError> {
     let first = first.as_ref().map(Deref::deref);
-    let commas: Vec<CommaAt> = remaining.iter().map(|cnd| (&cnd.comma).into()).collect();
-    report_style(env, std::iter::empty(), &commas);
+    // A comma that `conditionAnd` wants replaced is not respaced.
+    let and = env.style().and_then(|style| style.rules.condition_and);
+    if and != Some(bindings::AndOperator::DoubleAmpersand) {
+        let commas = remaining.iter().filter_map(|cnd| CommaAt::at(&cnd.comma));
+        report_style(env, std::iter::empty(), &commas.collect::<Vec<_>>());
+    }
     let mut if_false = split_on_conjunction(first, env, if_true, report_always)?;
     let mut remaining = remaining.iter();
     while let Some(cnd) = remaining.next().filter(|_| if_true.is_live()) {
@@ -2508,7 +2560,8 @@ fn check_embedded_expressions(flow: &mut Flow<'_>, text: &str) -> Result<(), Qua
 // branch's is an error), so what a statement assigns is its own `INTO` list, a `CALL`'s `:x =`
 // output and, at a `FETCH`, the list its cursor was declared with. Every other `:name` is read,
 // inputs before outputs; every statement sets `SQLCODE`. A `DECLARE` runs nothing: its cursor's
-// `OPEN` reads its inputs and each `FETCH` what its `INTO` list reads (measured on 2026.2).
+// `OPEN` reads its inputs and each `FETCH` what its `INTO` list reads. A `FETCH` assigns its own
+// `INTO` list only when it sets `SQLCODE` to 0 (measured on 2026.2).
 fn check_embedded_sql<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
@@ -2527,6 +2580,7 @@ fn check_embedded_sql<'a>(
     // A `%` name is public and untracked.
     let tracked = |(name, _): &(String, bool)| !flow::is_percent_variable(name);
     let opened = flow.cursor(hosts.opens).reads;
+    let var = (hosts.fetches.is_some() && !hosts.writes.is_empty()).then(|| flow.fresh());
     let fetched = flow.cursor(hosts.fetches);
     let reads = [hosts.reads, opened, hosts.into_reads, fetched.into_reads].concat();
     for (name, subscripted) in reads.into_iter().filter(tracked) {
@@ -2538,14 +2592,19 @@ fn check_embedded_sql<'a>(
             flow.value(&ty, || name)?;
         }
     }
-    let writes = [hosts.writes, fetched.writes].concat();
-    for write in writes.into_iter().filter(tracked) {
+    for write in fetched.writes.into_iter().filter(tracked) {
         flow.handle_set(local(write), Ty::Any.into(), flow.range())?;
     }
-    flow.invalidate(
-        Local::bare("SQLCODE".to_string()),
-        Ty::from("%Integer").into(),
-    )
+    for write in hosts.writes.into_iter().filter(tracked) {
+        let (target, mut ty) = (local(write), PowerTy::plain(Ty::Any));
+        if let Some(var) = var {
+            let old_ty = flow.handle_get(target.clone())?.to_maybe_ty(env);
+            ty = PowerTy::case(var, vec![("0", MaybeTy::Plain(Ty::Any))], Some(old_ty));
+        }
+        flow.handle_set(target, ty, flow.range())?;
+    }
+    let sqlcode = var.map_or(Ty::from("%Integer").into(), PowerTy::bind);
+    flow.invalidate(Local::bare("SQLCODE".to_string()), sqlcode)
 }
 
 impl CheckCommandInner for cos::MergeArgument {
@@ -2736,10 +2795,11 @@ fn check_set_target<'a>(
     flow: &mut Flow<'a>,
 ) -> Result<(), QuasiTypeError> {
     match check_target(target, env, flow)? {
-        Some(Left(local)) => flow.handle_set(local, source, range),
+        Some(Left(local)) => flow.handle_set(local, source, range)?,
         Some(Right((name, declared))) => env.check_value(&source, &declared, range, Some(name)),
-        None => Ok(()),
+        None => {}
     }
+    Ok(())
 }
 
 // What a `Set` target names: a tracked local, or a property with its declared type.
@@ -2806,10 +2866,10 @@ fn check_trap_set<'a>(
         SpecialVariable::ZTRAP(_) => TrapVar::ZTrap,
         SpecialVariable::ETRAP(_) => TrapVar::ETrap,
         SpecialVariable::ECODE(_) => {
-            return match value {
-                PowerTy::Const(Const::String(s)) if s.is_empty() => Ok(()),
-                PowerTy::Const(_) => flow.raise(env.in_try()),
-                _ => {
+            return match value.as_const() {
+                Some(Const::String(s)) if s.is_empty() => Ok(()),
+                Some(_) => flow.raise(env.in_try()),
+                None => {
                     not_checked(env, "A non-literal $ECODE value", range);
                     Ok(())
                 }
@@ -2818,7 +2878,7 @@ fn check_trap_set<'a>(
         _ => return Ok(()),
     };
     // Clearing the trap is allowed there; a value IRIS can't read is invalid there (#1058).
-    if env.in_try() && !matches!(value, PowerTy::Const(Const::String(text)) if text.is_empty()) {
+    if env.in_try() && !matches!(value.as_const(), Some(Const::String(text)) if text.is_empty()) {
         not_allowed_in(env, "An error trap", "a TRY block", "ERROR #1064", range);
     }
     if var == TrapVar::ZTrap && !literal && env.in_procedure_block() {
@@ -2826,10 +2886,9 @@ fn check_trap_set<'a>(
         flow.disarm_trap(var);
         return Ok(());
     }
-    let text = match value {
-        PowerTy::Const(Const::String(text)) => text.clone(),
-        PowerTy::Const(Const::Integer(n)) => n.to_string(),
-        _ => {
+    let text = match value.as_const() {
+        Some(c) => c.as_string(),
+        None => {
             not_checked(env, "A non-literal trap value", range);
             flow.disarm_trap(var);
             return Ok(());
@@ -3142,11 +3201,11 @@ impl TryFrom<&cos::Operator> for TermOp {
 // such a term: the shape a condition refines a flow on.
 fn related(lhs: &PowerTy, op: TermOp, rhs: &PowerTy) -> Option<PowerTy> {
     let (target, term) = match (lhs, rhs) {
-        (PowerTy::Const(c), PowerTy::Term { target, term }) => (
+        (c, PowerTy::Term { target, term }) if let Some(c) = c.as_const() => (
             *target,
             Term::infix(Term::Const(c.clone()), op, term.clone()),
         ),
-        (PowerTy::Term { target, term }, PowerTy::Const(c)) => (
+        (PowerTy::Term { target, term }, c) if let Some(c) = c.as_const() => (
             *target,
             Term::infix(term.clone(), op, Term::Const(c.clone())),
         ),
@@ -3169,6 +3228,14 @@ fn check_infix<'a, X>(
         }
         cos::InfixOperation::Other { op, rhs: rhs_node } => {
             let op = op.deref();
+            // `&&` and `||` leave their right operand unevaluated when the left one decides; a
+            // quiet pass walks it all the same, as it walks both branches of a constant `If`.
+            if let (Some(c), cos::Operator::LA(_) | cos::Operator::LO(_)) = (lhs.as_const(), op)
+                && c.truthy() == matches!(op, cos::Operator::LO(_))
+                && !env.soft_diagnostics_suppressed()
+            {
+                return Ok(PowerTy::Const(c.truthy().into()));
+            }
             let rhs = rhs_node.to_ranged_power_ty(env, flow)?;
             if let Ok(o) = TermOp::try_from(op)
                 && let Some(related) = related(&lhs, o, &rhs)
@@ -3193,7 +3260,14 @@ fn check_infix<'a, X>(
             let lhs = ranged_quasi_ty_to_ty(env, flow, &lhs, lhs_text)?;
             let rhs = ranged_quasi_ty_to_ty(env, flow, &rhs, Some(&|| rhs_node.print()))?;
             Ok(match op {
-                cos::Operator::Add(_) | cos::Operator::Sub(_) => env.merge_ty(lhs, rhs).into(),
+                cos::Operator::Add(_) | cos::Operator::Sub(_) => {
+                    // The result is a number, never the object `""` joins to.
+                    let string = |ty| match ty {
+                        Ty::EmptyStr => "%String".into(),
+                        ty => ty,
+                    };
+                    env.merge_ty(string(lhs), string(rhs)).into()
+                }
                 cos::Operator::Pow(_) | cos::Operator::Mul(_) | cos::Operator::Div(..) => {
                     PowerTy::from("%DataType")
                 }
@@ -3213,9 +3287,8 @@ fn check_infix<'a, X>(
 // The constants a `Const` or `Union` is one of.
 fn consts(ty: &PowerTy) -> Option<Vec<&Const>> {
     match ty {
-        PowerTy::Const(x) => Some(vec![x]),
         PowerTy::Union(x1, x2, xn) => Some(once(x1).chain(once(x2)).chain(xn).collect()),
-        _ => None,
+        _ => ty.as_const().map(|x| vec![x]),
     }
 }
 
@@ -3243,7 +3316,7 @@ impl<T: Print> CheckExprInner for cos::OpsExpr<T> {
 
 fn check_prefix(op: &PrefixOperator, ty: PowerTy, env: &CodeEnv) -> Result<PowerTy, TypeError> {
     match ty {
-        PowerTy::Const(c) => Ok(match op {
+        _ if let Some(c) = ty.as_const() => Ok(match op {
             cos::PrefixOperator::Not(_) => PowerTy::Const((!c.truthy()).into()),
             cos::PrefixOperator::Minus(_) => PowerTy::from("%DataType"),
             cos::PrefixOperator::Plus(_) => c
@@ -3254,12 +3327,6 @@ fn check_prefix(op: &PrefixOperator, ty: PowerTy, env: &CodeEnv) -> Result<Power
             Ok(PowerTy::Term {
                 target,
                 term: term.negate(),
-            })
-        }
-        PowerTy::Case { target, .. } if matches!(op, cos::PrefixOperator::Not(_)) => {
-            Ok(PowerTy::Term {
-                target,
-                term: Term::Target.negate(),
             })
         }
         ty => match op {
@@ -3328,14 +3395,19 @@ fn narrow_is_a<'a, T: Print>(
         && let Left(local) = variable.as_local(env, flow)?
         && local.subs.is_empty()
     {
-        let old_ty = flow.handle_get(local.clone())?.to_ty(env).ok();
+        let old_ty = flow.handle_get(local.clone())?.to_maybe_ty(env);
         let target = Ty::from(class);
-        let narrowed = match &old_ty {
-            Some(old) if env.is_class_or_subclass(&target, old) == Some(false) => old.clone(),
+        let old = old_ty.maybe_defined();
+        let classes = matches!((old, &target), (Some(Ty::OREF(_)), Ty::OREF(_)));
+        let narrowed = match old {
+            // `None` too: as `C`, `x` would lose its own class where the outcome is not known.
+            Some(old) if classes && env.is_class_or_subclass(&target, old) != Some(true) => {
+                old.clone()
+            }
             _ => target,
         };
         let var = flow.fresh();
-        let cases = vec![("0", old_ty), ("1", Some(narrowed))];
+        let cases = vec![("0", old_ty), ("1", MaybeTy::Plain(narrowed))];
         flow.handle_refine(local, PowerTy::case(var, cases, None))?;
         return Ok(Some(PowerTy::bind(var)));
     }
@@ -3754,22 +3826,25 @@ fn check_param_arg<'a>(
                 return Ok(());
             }
             flow.with_range(env.range(arg), |flow| flow.value(&source, || expr.print()))?;
-            env.check_value(&source, &target, env.range(arg), Some(par.name))?;
+            env.check_value(&source, &target, env.range(arg), Some(par.name));
         }
         Some(cos::MthArg::ByRef { target, .. }) => {
             check_dottable(env, target, env.range(arg));
             if par.mode.is_none() {
                 mode_mismatch(flow, Some(RefMode::ByRef));
             }
-            let source = PowerTy::from(par.ty.clone().unwrap_or_default());
+            let formal = par.ty.clone().unwrap_or_default();
+            let source = PowerTy::from(formal.clone());
             // The callee may read the prior value before writing, so `invalidate` — not a
             // fresh, obligated write — models it: satisfies whatever was pending instead of
             // demanding another read.
             if let Some(Left(local)) = check_target(target, env, flow)? {
                 if par.mode == Some(RefMode::Output) {
-                    flow.invalidate_output(local, source)?;
+                    flow.with_range(env.range(arg), |flow| flow.invalidate_output(local, source))?;
                 } else {
-                    flow.invalidate(local, source)?;
+                    let given = flow.handle_get(local.clone())?;
+                    env.check_value(&given, &formal, env.range(arg), Some(par.name));
+                    flow.with_range(env.range(arg), |flow| flow.invalidate(local, source))?;
                 }
             }
         }
@@ -3816,7 +3891,7 @@ fn check_call<'a, 'b>(
         // Unknown callee shape: conservatively assume it might read any public variable.
         // An unknown callee may read or write any public variable.
         TyProcedureOrAny::Any => {
-            flow.read_write_publics()?;
+            flow.read_write_publics(true)?;
             Ok(Some(builtins::check_args_any(env, flow, args)?))
         }
         TyProcedureOrAny::Procedure(base) => {
@@ -3867,32 +3942,25 @@ fn check_call<'a, 'b>(
                     declared_at,
                 ));
             }
-            match &base.procedure_block {
-                Some(names) => {
-                    hint_public_list(env, names, range.end);
-                    // A procedure block only ever sees exactly its own declared public names —
-                    // it's otherwise isolated from the caller's other locals.
-                    // A name never bound here isn't shadowed: the callee reaches the outer one.
-                    // A name the callee receives as a parameter comes from the call itself.
-                    for name in names {
-                        if flow::is_percent_variable(name)
-                            || !flow.has_binding(name)?
-                            || base.normal_args.iter().any(|par| par.name == *name)
-                        {
-                            continue;
+            if let Some(names) = &base.procedure_block {
+                hint_public_list(env, names, range.end);
+                // A name never bound here isn't shadowed: the callee reaches the outer one.
+                // A name the callee receives as a parameter comes from the call itself.
+                for name in names {
+                    if !flow::is_percent_variable(name)
+                        && flow.has_binding(name)?
+                        && !base.normal_args.iter().any(|par| par.name == *name)
+                        && !flow.is_public(name)?
+                    {
+                        return Err(TypeErrorKind::RequirePrivateVariable {
+                            name: name.to_string(),
                         }
-                        if flow.is_public(name)? {
-                            flow.invalidate(Local::bare(name.to_string()), Ty::Any.into())?;
-                        } else {
-                            return Err(TypeErrorKind::RequirePrivateVariable {
-                                name: name.to_string(),
-                            }
-                            .into());
-                        }
+                        .into());
                     }
                 }
-                None => flow.read_write_publics()?,
             }
+            // Whatever the callee's public list names, the code it calls reaches every public variable.
+            flow.read_write_publics(base.procedure_block.is_none())?;
             Ok(base.out.clone())
         }
     }
@@ -3943,8 +4011,11 @@ fn check_macro_arg_as_expr<'a>(
             reason: "expected an expression".into(),
         })
     })?;
-    let expr = expr.into_inner();
-    Ok(expr.to_ty(&env.shifted(arg.start), flow).map(drop)?)
+    let (expr, env) = (expr.into_inner(), env.shifted(arg.start));
+    let styled = env.unstyle(0);
+    let ty = expr.to_ty(&env, flow);
+    env.restyle(styled);
+    Ok(ty.map(drop)?)
 }
 
 impl CheckExprInner for Variable {
@@ -4037,9 +4108,9 @@ impl CheckExprInner for AtomicExpr {
             AtomicExpr::Variable(variable) => variable.to_power_ty(env, flow),
             // `""` inside a string literal is a single, literal `"` -- unescape it so the
             // tracked constant is the value the string actually holds, not its source spelling.
-            AtomicExpr::String(string) => Ok(PowerTy::Const(types::Const::String(
+            AtomicExpr::String(string) => Ok(PowerTy::union(vec![types::Const::String(
                 string.deref().print().replace("\"\"", "\""),
-            ))),
+            )])),
             AtomicExpr::SpecialVariable { var, .. } => {
                 report_style(env, cos::special_variable_use(var), &[]);
                 var.deref().to_power_ty(env, flow)
@@ -4051,9 +4122,6 @@ impl CheckExprInner for AtomicExpr {
             // is then accessed on it; only an IRIS connection can say so for sure.
             AtomicExpr::Class { cls, oref, .. } => {
                 let name = env.qualify_class_name(&cls.deref().print());
-                if !env.class_exists(&name) {
-                    return Err(TypeErrorKind::CannotFindClass { cls: name }.into());
-                }
                 let cls = ClassTy::from(name);
                 // `##class(C)oref.M()` runs `C`'s `M` on `oref`: an instance of `C` for the call.
                 let obj = match oref {
@@ -4063,6 +4131,11 @@ impl CheckExprInner for AtomicExpr {
                         ClsOrIns::Ins(cls)
                     }
                 };
+                if !env.class_exists(obj.name()) {
+                    let cls = obj.name().to_string();
+                    flow.add_soft_diagnostic(TypeErrorKind::CannotFindClass { cls }.into());
+                    return Ok(Ty::Any.into());
+                }
                 Ok(PowerTy::plain(Ty::OREF(obj)))
             }
             AtomicExpr::Member { member, args } => {
@@ -4564,7 +4637,29 @@ pub(crate) fn check_rtn(
         })
         .collect();
     let definitions = crate::Definitions::over(definitions);
-    let env = env.for_routine(env::scoped_labels(env.uri(), &labels), &definitions);
+    let mut labels = env::scoped_labels(env.uri(), &labels);
+    // IRIS reaches a label inside a block from the whole routine, as in a procedure block.
+    let mut inside = vec![];
+    let lines = elements.iter().filter_map(|(elem, _)| match elem {
+        cos::RoutineElement::Subroutine(sub) => Some(&*sub.body),
+        cos::RoutineElement::Procedure(procedure) => Some(&procedure.trailer.as_ref()?.lines),
+    });
+    for command in (once(&rtn.main).chain(lines))
+        .flat_map(|lines| lines.as_command_lines().flat_map(commands_of))
+    {
+        walk_command(command, &mut |it| {
+            let labels = it.right().into_iter().flat_map(|body| &body.subroutines);
+            inside.extend(labels.flat_map(|subs| subs.items.iter()));
+        });
+    }
+    let inside: Vec<_> = (inside.into_iter())
+        .filter_map(|elem| details::routine_element_kind(olc, elem))
+        .collect();
+    let inside: Vec<_> = inside.iter().map(|d| (d, false)).collect();
+    for (name, entry) in env::scoped_labels(env.uri(), &inside) {
+        labels.entry(name).or_insert(entry);
+    }
+    let env = env.for_routine(labels, &definitions);
     let mut diagnostics = Vec::new();
     // The label loose lines fall through to: the element at `i`, when it is a label of the old kind.
     let label_at = |i: usize| match elements.get(i)? {
@@ -4756,6 +4851,8 @@ pub(crate) fn check_cls(
             Location::new(env.uri().to_string(), kept.range),
         )));
     }
+    let duplicated = env.base.duplicated_procedures(cls, env.uri());
+    diagnostics.extend(duplicated.into_iter().map(Diagnostic::from));
     let style = env.base.style();
     // IRIS lays the methods out in name order, and an offset in one that is no procedure block
     // counts through the blocks behind it (measured: `Do Inner+8` ran a line two methods on).
@@ -4926,7 +5023,7 @@ fn check_property_or_parameter_declaration(
             ..
         } => {
             if let (Some(ty), Some(initial)) = (ty, initial) {
-                let value = PowerTy::Const(initial.it.clone());
+                let value = PowerTy::union(vec![initial.it.clone()]);
                 env.base
                     .check_pattern(&value, ty, initial.range, Some(&member.name.it));
             }
@@ -5086,7 +5183,11 @@ fn declares_param<'c>(
     let was_suppressed = env.base.suppress_soft_diagnostics();
     let (mut found, mut absent) = (false, vec![]);
     for cls in candidates {
-        let ty = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.clone())));
+        let cty = ClassTy::from(cls.clone());
+        if !env.base.class_exists(&cty.name) {
+            continue;
+        }
+        let ty = Ty::OREF(ClsOrIns::Ins(cty));
         match env.base.lookup_mem::<Parameters>(&ty, name, range) {
             Ok(Some(_)) => found = true,
             Ok(None) => absent.push(cls.as_str()),
@@ -5149,6 +5250,7 @@ impl CheckExprInner for cos::Indirection {
         for subscript in (self.subscript_indirection.iter()).flat_map(|s| s.items.iter()) {
             let _ = subscript.to_ty(env, flow)?;
         }
+        flow.read_write_publics(false)?;
         Ok(Ty::Any.into())
     }
 }

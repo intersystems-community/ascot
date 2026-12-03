@@ -15,7 +15,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Deref,
 };
 
@@ -32,6 +32,7 @@ use crate::details::{
 use crate::diagnostic_filter::Filter;
 use crate::{
     Definitions, DocKind, MacroDefinitions, Name, SourceMap, WorkspaceStruct, bindings,
+    format::{Finding, Span},
     macro_expand::Fidelity,
 };
 use std::marker::PhantomData;
@@ -362,16 +363,24 @@ fn default_id_key() -> bindings::IndexInfo {
 }
 
 // An IRIS-reported member of `cls`, typed and masked by its declaring class.
-fn iris_found<N: Namespace>(mut member: bindings::MemberInfo, cls: &str) -> Option<Found<N::Ty>> {
-    let origin = member.origin.clone().unwrap_or_else(|| cls.to_string());
-    if crate::mask::dropped(&origin, &member.name) {
+// `member` as `cls` reports it, with the class declaring it and the mask's corrections; `None`
+// for one the mask drops.
+fn masked(mut member: bindings::MemberInfo, cls: &str) -> Option<bindings::MemberInfo> {
+    let origin = member.origin.get_or_insert_with(|| cls.to_string());
+    if crate::mask::dropped(origin, &member.name) {
         return None;
     }
     if let Some(masked) =
-        crate::mask::declared(&origin, &member.name, MemberNs::of_info(&member.kind))
+        crate::mask::declared(origin, &member.name, MemberNs::of_info(&member.kind))
     {
         member.kind = masked.kind.clone();
     }
+    Some(member)
+}
+
+fn iris_found<N: Namespace>(member: bindings::MemberInfo, cls: &str) -> Option<Found<N::Ty>> {
+    let member = masked(member, cls)?;
+    let origin = member.origin.clone()?;
     let location = location(member.uri.as_deref());
     let final_ = member.final_;
     let (ty, is_instance_only) = N::reported(member)?;
@@ -653,8 +662,10 @@ impl<'a> WorkspaceEnv<'a> {
     pub(crate) fn names<N: Namespace>(&self, cls: &str) -> Vec<String> {
         let mut names = Vec::new();
         for (cls, resolved) in self.ancestry(cls) {
+            // A hash map's names, sorted: a message lists them, the same on every run.
+            let mut keys = Vec::new();
             match &resolved {
-                Some(Class::Workspace(_, details)) => names.extend(details.names(N::NS).cloned()),
+                Some(Class::Workspace(_, details)) => keys.extend(details.names(N::NS).cloned()),
                 Some(Class::Iris(info)) => names.extend(
                     (info.members.iter())
                         .filter(|m| MemberNs::of_info(&m.kind) == N::NS)
@@ -666,10 +677,39 @@ impl<'a> WorkspaceEnv<'a> {
                 Some(Class::Unknown(_)) | None => continue,
             }
             if N::NS == MemberNs::Method {
-                names.extend(self.generated_members(&cls, &resolved).keys().cloned());
+                keys.extend(self.generated_members(&cls, &resolved).keys().cloned());
             }
+            keys.sort();
+            names.extend(keys);
         }
         names
+    }
+
+    // The members declared along `cls`'s chain, each with its class, the nearest of a name first
+    // and the ones it overrides left out. The generated ones are not listed.
+    pub(crate) fn members(&self, cls: &str) -> Vec<bindings::MemberInfo> {
+        let mut seen = HashSet::new();
+        let mut members = Vec::new();
+        for (cls, resolved) in self.ancestry(cls) {
+            let own: Vec<bindings::MemberInfo> = match &resolved {
+                Some(Class::Workspace(uri, details)) => (details.members.in_order().into_iter())
+                    .map(|member| bindings::MemberInfo {
+                        uri: Some(uri.clone()),
+                        origin: Some(cls.clone()),
+                        ..member.into()
+                    })
+                    .collect(),
+                Some(Class::Iris(info)) => (info.members.iter())
+                    .filter_map(|member| masked(member.clone(), &cls))
+                    .collect(),
+                Some(Class::Unknown(_)) | None => continue,
+            };
+            let new = |m: &bindings::MemberInfo| {
+                seen.insert((MemberNs::of_info(&m.kind), m.name.clone()))
+            };
+            members.extend(own.into_iter().filter(new));
+        }
+        members
     }
 
     // Every class named in `cls`'s own or any ancestor's `[PropertyClass = ...]` -- each one's
@@ -721,7 +761,8 @@ impl<'a> WorkspaceEnv<'a> {
             Some(Class::Workspace(_, details)) => {
                 // Written relative to the declaring class, as every declared member type is.
                 let mut qualify = |ty: &mut Ty| self.qualify_ty(ty, &details.name.it);
-                for (name, property) in &details.members.property {
+                // By name: of two properties generating one method name, the same one wins.
+                for (name, property) in BTreeMap::from_iter(&details.members.property) {
                     if let MemberKindSpecificDetails::Property { ty, element_ty, .. } =
                         &property.kind
                     {
@@ -995,6 +1036,11 @@ impl<'a> WorkspaceEnv<'a> {
         range: bindings::Range,
     ) -> Result<Member<N::Ty>, TypeError> {
         let Ty::OREF(obj) = ty else {
+            // IRIS raises <INVALID OREF>.
+            if *ty == Ty::EmptyStr {
+                let err = QuasiTypeError::cannot_find_member(ty.to_string(), mem, vec![], false);
+                self.add_soft_error(err, range);
+            }
             return Ok(Member::undeclared(N::Ty::default()));
         };
         if let Some(found) = self.lookup_mem::<N>(ty, &mem, range)? {
@@ -1064,7 +1110,7 @@ impl<'a> WorkspaceEnv<'a> {
         range: bindings::Range,
     ) -> Result<Option<Member<N::Ty>>, TypeError> {
         let Ty::OREF(obj) = ty else {
-            return Ok(Some(Member::undeclared(N::Ty::default())));
+            return Ok((*ty != Ty::EmptyStr).then(|| Member::undeclared(N::Ty::default())));
         };
         self.find::<N>(obj, mem, true, range)
             .map_err(|err| err.into_error(|| range))
@@ -1146,7 +1192,8 @@ impl<'a> WorkspaceEnv<'a> {
         // A missing superclass is reported where it is named; the receiver's class is for here.
         if own && self.resolve(&receiver.name).is_none() {
             let cls = receiver.name.clone();
-            return Err(TypeErrorKind::CannotFindClass { cls }.into());
+            self.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
+            return Ok(Some(Member::undeclared(N::Ty::default())));
         }
         let found = self
             .ancestry(&receiver.name)
@@ -1383,6 +1430,15 @@ impl<'a> WorkspaceEnv<'a> {
     // `cls` and its ancestors, nearest first in IRIS's precedence order and each once, resolved
     // as they come so a search stops as soon as it can.
     pub(super) fn ancestry(&self, cls: &str) -> impl Iterator<Item = (String, Option<Class>)> + '_ {
+        self.ancestry_up_to(cls, |_| false)
+    }
+
+    // The same, but not going up from a class that is `top`.
+    pub(super) fn ancestry_up_to<'s>(
+        &'s self,
+        cls: &str,
+        top: impl Fn(&Option<Class>) -> bool + 's,
+    ) -> impl Iterator<Item = (String, Option<Class>)> + 's {
         let mut seen = HashSet::new();
         let mut pending = vec![cls.to_string()];
         std::iter::from_fn(move || {
@@ -1414,7 +1470,9 @@ impl<'a> WorkspaceEnv<'a> {
                     }
                     Some(Class::Unknown(_)) | None => vec![],
                 };
-                pending.extend(supers.into_iter().rev());
+                if !top(&resolved) {
+                    pending.extend(supers.into_iter().rev());
+                }
                 return Some((cls, resolved));
             }
         })
@@ -1428,7 +1486,7 @@ impl<'a> WorkspaceEnv<'a> {
     pub fn can_assign_to(&self, source: &Ty, target: &Ty) -> bool {
         match (source, target) {
             // A class parameter no class bound is as unknown as `Any`.
-            (_, Ty::Any | Ty::Param(_)) | (Ty::Any | Ty::Param(_), _) => true,
+            (_, Ty::Any | Ty::Param(_)) | (Ty::Any | Ty::Param(_) | Ty::EmptyStr, _) => true,
             // Anything coerces to a datatype via IRIS's implicit conversion.
             (_, Ty::OREF(ClsOrIns::Ins(target)))
                 if self.is_datatype(&target.name).unwrap_or(true) =>
@@ -1462,7 +1520,7 @@ impl<'a> WorkspaceEnv<'a> {
     // `None` for a plain registered object, or when nobody can see.
     pub(super) fn class_type(&self, cls: &str) -> Option<bindings::ClassType> {
         self.ancestry(cls).find_map(|(_, resolved)| match resolved {
-            Some(Class::Workspace(_, details)) => details.keywords.class_type,
+            Some(Class::Workspace(_, details)) => details.keywords.class_type.flatten(),
             Some(Class::Iris(info)) => info.class_type,
             Some(Class::Unknown(_)) | None => None,
         })
@@ -1504,7 +1562,7 @@ impl<'a> WorkspaceEnv<'a> {
                 _ if cls == "%Library.DataType" => Some(true),
                 // Never a datatype, even unresolved, and IRIS lets nothing mix it with one.
                 _ if cls == "%Library.RegisteredObject" => Some(false),
-                Some(Class::Workspace(_, details)) => (details.keywords.class_type
+                Some(Class::Workspace(_, details)) => (details.keywords.class_type.flatten()
                     == Some(bindings::ClassType::Datatype))
                 .then_some(true),
                 // Outside the workspace, IRIS's compiled ClassType is known.
@@ -1519,16 +1577,10 @@ impl<'a> WorkspaceEnv<'a> {
         yes.or((!unknown).then_some(false))
     }
 
-    // With IRIS, a `%`-prefixed system class is trusted, a misspelled one (`%Sting`) included:
-    // IRIS lists them all, and the system ones are essentially never workspace files. Without
-    // IRIS nothing is, and a class outside the workspace is an error.
     // A class name written in a declaration: a reference to the class, or a report that there is
     // no such class.
     pub(crate) fn check_declared_class(&self, cls: &str, range: bindings::Range) {
         let has_iris = self.workspace.iris.is_some();
-        if cls.starts_with('%') && has_iris {
-            return;
-        }
         let diagnostic = match self.resolve(cls) {
             Some(class @ (Class::Workspace(..) | Class::Iris(_))) => {
                 if let Some(location) = location_of(&class) {
@@ -1629,38 +1681,24 @@ impl<'a> WorkspaceEnv<'a> {
         Ok(Some(labels.collect()))
     }
 
-    // `""` is also the null OREF (`$$$NULLOREF`), so it goes wherever an object is expected:
-    // `Set`, `#Dim` defaults, arguments and return values alike. Any other incompatibility of a
-    // value assigned to or passed as `name`, or returned (none), is raised, except a downcast: a
-    // warning, reported softly so that checking goes on.
+    // An incompatibility of a value assigned to or passed as `name`, or returned (none), is
+    // reported softly, so that checking goes on.
     pub(crate) fn check_value(
         &self,
         source: &PowerTy,
         target: &Ty,
         range: bindings::Range,
         name: Option<String>,
-    ) -> Result<(), QuasiTypeError> {
+    ) {
         self.check_pattern(source, target, range, name.as_deref());
-        if matches!(source, PowerTy::Const(Const::String(s)) if s.is_empty())
-            && matches!(target, Ty::OREF(_))
-        {
-            return Ok(());
-        }
         let source = source
             .to_maybe_ty(self)
             .maybe_defined()
             .cloned()
             .unwrap_or_default();
-        let Err(incompatible) = self.assert_compatible(source, target) else {
-            return Ok(());
-        };
-        let downcast = incompatible.downcast;
-        let err = incompatible.error(name);
-        if downcast {
-            self.add_soft_error(err, range);
-            return Ok(());
+        if let Err(incompatible) = self.assert_compatible(source, target) {
+            self.add_soft_error(incompatible.error(name), range);
         }
-        Err(err)
     }
 
     // A constant held to the PATTERN of the type it is assigned to or passed as `name`, or
@@ -1672,7 +1710,7 @@ impl<'a> WorkspaceEnv<'a> {
         range: bindings::Range,
         name: Option<&str>,
     ) {
-        if let (PowerTy::Const(value), Some(pattern)) = (source, target.pattern())
+        if let (Some(value), Some(pattern)) = (source.as_const(), target.pattern())
             && crate::check::pattern::matches(&pattern, &value.as_string()) == Some(false)
         {
             let what = match name {
@@ -1710,7 +1748,16 @@ impl<'a> WorkspaceEnv<'a> {
 
     fn is_subclass(&self, source: &ClassTy, target: &ClassTy) -> bool {
         let merged = self.merge_class(Cow::Borrowed(source), Cow::Borrowed(target));
-        merged.name == target.name && self.generics_fit(source, target)
+        (merged.name == target.name || self.may_extend(&source.name, &target.name))
+            && self.generics_fit(source, target)
+    }
+
+    // An unseen class that `ancestor` extends is not below it: IRIS refuses a loop (ERROR #5316).
+    fn may_extend(&self, cls: &str, ancestor: &str) -> bool {
+        let above: HashSet<String> = self.ancestry(ancestor).map(|(cls, _)| cls).collect();
+        self.ancestry(cls).any(|(cls, resolved)| {
+            matches!(resolved, None | Some(Class::Unknown(_))) && !above.contains(&cls)
+        })
     }
 
     // A generic class's own value binds no instance: %ListOfObjects has "%RegisteredObject".
@@ -1730,13 +1777,13 @@ impl<'a> WorkspaceEnv<'a> {
 
     // Whether `has` names `declares`'s class or a subclass of it, type parameters aside: the test
     // IRIS applies to an override's formal argument and return class (ERROR #5478). `None` when
-    // either is no class.
+    // either is no class, or the answer lies past a class nobody can see.
     pub(crate) fn is_class_or_subclass(&self, has: &Ty, declares: &Ty) -> Option<bool> {
         match (has, declares) {
-            (Ty::OREF(ClsOrIns::Ins(has)), Ty::OREF(ClsOrIns::Ins(declares))) => Some(
-                self.ancestry(&has.name)
-                    .any(|(cls, _)| cls == declares.name),
-            ),
+            (Ty::OREF(ClsOrIns::Ins(has)), Ty::OREF(ClsOrIns::Ins(declares))) => {
+                let found = (self.ancestry(&has.name)).any(|(cls, _)| cls == declares.name);
+                (found || !self.may_extend(&has.name, &declares.name)).then_some(found)
+            }
             _ => None,
         }
     }
@@ -1746,6 +1793,7 @@ impl<'a> WorkspaceEnv<'a> {
             (Ty::OREF(ClsOrIns::Ins(x)), Ty::OREF(ClsOrIns::Ins(y))) => {
                 Ty::from(self.merge_class(Cow::Owned(x), Cow::Owned(y)))
             }
+            (Ty::EmptyStr, ty) | (ty, Ty::EmptyStr) => ty,
             _ => Ty::Any,
         }
     }
@@ -1843,8 +1891,8 @@ impl<'a> WorkspaceEnv<'a> {
         self.add_soft_diagnostic(err.into_error(|| range).into());
     }
 
-    // Brackets a loop's throwaway priming pass (see `Flow::with_loop`): returns the previous
-    // state, to be handed back to `restore_soft_diagnostics` afterward.
+    // Brackets a quiet pass: returns the previous state, to be handed back to
+    // `restore_soft_diagnostics` afterward.
     pub(crate) fn suppress_soft_diagnostics(&self) -> bool {
         self.suppress_soft_diagnostics.replace(true)
     }
@@ -1940,8 +1988,8 @@ pub struct WorkspaceEnv<'a> {
     generated: RefCell<HashMap<String, Rc<HashMap<String, Generated>>>>,
     // IRIS's description of each class asked about, or `None` for one it hasn't got.
     iris_classes: RefCell<HashMap<String, Option<Arc<bindings::ClassInfo>>>>,
-    // Set during a loop's throwaway priming pass (see `Flow::with_loop`) — its findings reflect
-    // pre-loop bindings only, not real, so every soft diagnostic raised meanwhile is dropped.
+    // Set during a quiet pass, which is there for what it looks up or assigns: every soft
+    // diagnostic raised meanwhile is dropped.
     suppress_soft_diagnostics: Cell<bool>,
     // The classes whose `Extends` are being resolved, whose ancestors `qualify_class_name` can't
     // consult yet.
@@ -2009,6 +2057,10 @@ pub struct DocumentEnv<'a> {
     // Whether the method being checked keeps its line count whatever it is.
     pub pinned: Cell<bool>,
     suppress_hints: Cell<bool>,
+    // From this offset to the end of its source line the type check holds nothing to the style.
+    // Measured: a macro pastes its argument's spelling into a string (`#define Show(%e) "%e="_%e`),
+    // and one IRIS computes can quote the rest of its line, past the `}` of a block on that line.
+    unstyled: Cell<usize>,
     // How the text `olc` indexes was expanded from the document, when it was.
     source_map: Option<&'a SourceMap>,
 }
@@ -2026,6 +2078,7 @@ impl<'a> DocumentEnv<'a> {
             commands: Cell::new(0),
             pinned: Cell::new(false),
             suppress_hints: Cell::new(false),
+            unstyled: Cell::new(usize::MAX),
             source_map: None,
         }
     }
@@ -2348,6 +2401,32 @@ impl<'a> CodeEnv<'a> {
         Some(fidelity)
     }
 
+    // The type check's style finding at `at`: `fix` in place of `spot` satisfies the rule. A
+    // priming pass records nothing, as for hints.
+    pub(crate) fn finding(&self, kind: TypeErrorKind, at: Span, spot: Span, fix: &str) {
+        let shifted = |span: Span| span.start + self.offset..span.end + self.offset;
+        let (at, from) = (shifted(at), self.base.unstyled.get());
+        let line = |offset| match self.base.source_map {
+            Some(map) => map.source_line(offset),
+            None => Some(self.base.olc.position(offset).line),
+        };
+        if self.base.suppress_hints.get() || from <= at.start && line(from) == line(at.start) {
+            return;
+        }
+        let fix = Some(fix.to_string());
+        let found = Finding::of(self.base.source_map, kind, at, shifted(spot), fix);
+        self.base.findings.borrow_mut().extend(found);
+    }
+
+    // Leaves the text from `from` to the end of its source line unstyled; gives what held before.
+    pub(crate) fn unstyle(&self, from: usize) -> usize {
+        self.base.unstyled.replace(self.offset + from)
+    }
+
+    pub(crate) fn restyle(&self, was: usize) {
+        self.base.unstyled.set(was)
+    }
+
     pub(crate) fn expanded_before(&self, offset: usize) -> &str {
         (self.base.source_map).map_or("", |map| &map.expanded_text[..offset + self.offset])
     }
@@ -2486,27 +2565,63 @@ impl<'a> CodeEnv<'a> {
         }
     }
 
-    // Records a local variable's inferred type at `range`, for hover — same throwaway-pass
-    // suppression as `hint`, since a priming pass shouldn't leave stale/duplicate entries.
+    // Records a local variable's inferred type at `range`, for hover — same quiet-pass
+    // suppression as `hint`, since such a pass shouldn't leave stale/duplicate entries.
     pub fn hover_type(&self, range: bindings::Range, ty: String) {
         if !self.base.suppress_hints.get() {
             self.base.hover_types.borrow_mut().push((range, ty))
         }
     }
 
-    // A priming pass records nothing, as for hints.
+    // A quiet pass records nothing, as for hints.
     pub fn line_filter(&self, range: bindings::Range, filter: Filter) {
         if !self.base.suppress_hints.get() {
             self.base.line_filters.borrow_mut().push((range, filter))
         }
     }
 
-    // Runs `f` with inlay-hint emission suppressed, for a throwaway priming pass.
+    // Runs `f` with inlay-hint emission suppressed, for a quiet pass.
     pub fn with_hints_suppressed<T>(&self, f: impl FnOnce() -> T) -> T {
         let was_suppressed = self.base.suppress_hints.replace(true);
         let result = f();
         self.base.suppress_hints.set(was_suppressed);
         result
+    }
+
+    // Where a loop pass begins in the soft diagnostics, the inlay hints and the hover types.
+    pub(crate) fn pass_mark(&self) -> [usize; 3] {
+        let hints = self.base.inlay_hints.borrow().len();
+        let hovers = self.base.hover_types.borrow().len();
+        [self.soft_diagnostics_mark(), hints, hovers]
+    }
+
+    // A loop pass begun at `mark` is over, `last` when it ended well. Reports stay from the
+    // `first` pass, which is an iteration, and from the last, which starts from every
+    // iteration's state (the later one's at one place under one code), not from a pass between
+    // them, whose state no iteration need have. Hints are the last pass's. A pass that another
+    // follows does not say that a value is or may be undefined: a join keeps that, as it does
+    // not keep a class. That a condition is always so, or a statement unreachable, stays only
+    // if every pass since `start` said it in the same words and no error ended a pass.
+    pub(crate) fn end_pass(&self, start: usize, mark: [usize; 3], first: bool, last: Option<bool>) {
+        let is = |d: &bindings::Diagnostic, codes: &[&str]| codes.contains(&d.code.as_str());
+        let mut reports = self.soft_diagnostics_since(mark[0]);
+        let mut earlier = self.soft_diagnostics_since(start);
+        let always = |d: &bindings::Diagnostic| is(d, &["A8456", "A1203"]);
+        if last != Some(true) {
+            self.base.inlay_hints.borrow_mut().truncate(mark[1]);
+            self.base.hover_types.borrow_mut().truncate(mark[2]);
+            let undefined = |d: &_| last.is_some() && is(d, &["A7095", "A6627", "A6826"]);
+            reports.retain(|new| always(new) || first && !undefined(new));
+        }
+        let kept = |new: &bindings::Diagnostic| first || earlier.contains(new);
+        reports.retain(|new| !always(new) || last.is_some() && kept(new));
+        earlier.retain(|old| match always(old) {
+            true => reports.contains(old),
+            false => !(reports.iter()).any(|new| (new.range, &new.code) == (old.range, &old.code)),
+        });
+        for report in earlier.into_iter().chain(reports) {
+            self.add_soft_diagnostic(report);
+        }
     }
 }
 

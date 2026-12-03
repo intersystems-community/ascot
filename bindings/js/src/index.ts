@@ -1,16 +1,20 @@
 import * as fs from "node:fs";
+import type * as wit from "../generated/interfaces/iris-ascot-common.js";
 import type {
 	ClassInfo,
 	RoutineInfo,
 	Source,
 	Style,
+	TextEdit,
 } from "../generated/interfaces/iris-ascot-common.js";
+import type { Doc } from "../generated/interfaces/iris-ascot-imported.js";
 // Written by scripts/build.sh: the bundled declarations, as a `new URL("./file", import.meta.url)`,
 // the one form of asset reference a bundler resolves at build time and carries into its output.
 import { file as declarations, release } from "../lib/declarations.js";
 import { Atelier, IrisContext } from "./imports.js";
 
 export type * from "../generated/interfaces/iris-ascot-common.js";
+export type { Doc, DocText } from "../generated/interfaces/iris-ascot-imported.js";
 export { Atelier, IrisContext };
 
 type Root = typeof import("../generated/ascot.js");
@@ -19,18 +23,101 @@ type RawWorkspace = InstanceType<Root["exported"]["Workspace"]>;
 /** Every method of the wasm `Workspace`, as `createWorkspace` hands it out: all async, since
  * `serialize` below queues each call behind the previous one. */
 export type Workspace = {
-	[K in Exclude<keyof RawWorkspace, "setEnv" | "setStyle">]: RawWorkspace[K] extends (
-		...args: infer A
-	) => infer R
+	[
+		K in Exclude<keyof RawWorkspace, "setEnv" | "setStyle" | keyof typeof LSP>
+	]: RawWorkspace[K] extends (...args: infer A) => infer R
 		? (...args: A) => Promise<Awaited<R>>
 		: RawWorkspace[K];
+} & {
+	[K in keyof typeof LSP]: (
+		...args: Parameters<RawWorkspace[K]>
+	) => Promise<ReturnType<(typeof LSP)[K]>>;
 } & {
 	/** Replaces the sources; every uri comes back stale. Takes what `createWorkspace` takes, and
 	 * rejects for a declaration file that doesn't read, the sources in force staying. */
 	setEnv(iris?: Env | Env[]): Promise<string[]>;
-	/** Replaces the style; every uri comes back stale. `indentUnit` is the host's indentation,
-	 * spaces or a tab: it indents a line a fix adds when the style states no `indent.unit`. */
+	/** Replaces the style; every uri comes back stale, or none when the style and unit equal those
+	 * in force. `indentUnit` is the host's indentation, spaces or a tab: it indents a line a fix
+	 * adds when the style states no `indent.unit`. */
 	setStyle(style?: Style, indentUnit?: string): Promise<string[]>;
+};
+
+/** LSP's `DiagnosticSeverity`: 1 error, 2 warning, 3 information, 4 hint. */
+export type DiagnosticSeverity = (typeof SEVERITIES)[wit.DiagnosticSeverity];
+const SEVERITIES = { error: 1, warning: 2, information: 3, hint: 4 } as const;
+
+/** LSP's `Diagnostic`. */
+export type Diagnostic = Omit<wit.Diagnostic, "severity" | "codeDescription"> & {
+	severity: DiagnosticSeverity;
+	codeDescription: { href: string };
+	source: "ascot";
+};
+
+/** LSP's `WorkspaceEdit`. */
+export type WorkspaceEdit = { changes: Record<string, TextEdit[]> };
+
+/** LSP's `CodeAction`. */
+export type CodeAction = Omit<wit.CodeAction, "diagnostics" | "edit"> & {
+	diagnostics: Diagnostic[];
+	edit?: WorkspaceEdit;
+};
+
+/** LSP's `SymbolKind`. */
+export type SymbolKind = (typeof SYMBOL_KINDS)[wit.SymbolKind];
+const SYMBOL_KINDS = {
+	module: 2,
+	class: 5,
+	method: 6,
+	property: 7,
+	interface: 11,
+	function: 12,
+	constant: 14,
+	array: 18,
+	object: 19,
+	key: 20,
+	struct: 23,
+	event: 24,
+} as const;
+
+type Symbol<T> = Omit<T, "kind" | "deprecated"> & {
+	kind: SymbolKind;
+	/** LSP's `SymbolTag`: `[1]` when deprecated. */
+	tags: 1[];
+};
+
+/** LSP's `DocumentSymbol`. */
+export type DocumentSymbol = Symbol<wit.SymbolInfo> & { children?: DocumentSymbol[] };
+
+/** LSP's `SymbolInformation`. */
+export type WorkspaceSymbol = Symbol<wit.WorkspaceSymbol>;
+
+const toDiagnostic = (d: wit.Diagnostic): Diagnostic => ({
+	...d,
+	severity: SEVERITIES[d.severity],
+	codeDescription: { href: d.codeDescription },
+	source: "ascot",
+});
+
+function toSymbol<T extends { kind: wit.SymbolKind; deprecated: boolean }>({
+	kind,
+	deprecated,
+	...rest
+}: T): Symbol<T> {
+	return { ...rest, kind: SYMBOL_KINDS[kind], tags: deprecated ? [1] : [] };
+}
+
+// What these calls return, made LSP's: a host passes it to its client as it is.
+const LSP = {
+	diagnostics: (found: wit.Diagnostic[]): Diagnostic[] => found.map(toDiagnostic),
+	codeActions: (actions: wit.CodeAction[]): CodeAction[] =>
+		actions.map((action) => ({
+			...action,
+			diagnostics: action.diagnostics.map(toDiagnostic),
+			edit: action.edit && { changes: Object.fromEntries(action.edit.changes) },
+		})),
+	documentSymbol: (symbol?: wit.DocumentSymbol): DocumentSymbol[] | undefined =>
+		symbol && [{ ...toSymbol(symbol.root), children: symbol.members.map(toSymbol) }],
+	workspaceSymbol: (symbols: wit.WorkspaceSymbol[]): WorkspaceSymbol[] => symbols.map(toSymbol),
 };
 
 /** Where ascot resolves what the workspace doesn't contain: `"latest"` (the default), the
@@ -62,6 +149,50 @@ wasm.catch(() => {});
 // wasm instance, so this queue is module-wide, not per-Workspace.
 let tail: Promise<void> = Promise.resolve();
 
+async function queued<T>(call: () => T): Promise<Awaited<T>> {
+	const prev = tail;
+	let release!: () => void;
+	tail = new Promise<void>((resolve) => (release = resolve));
+	await prev;
+	try {
+		return await call();
+	} finally {
+		release();
+	}
+}
+
+// The workspaces that may hold a document without a current check. `QUIET_MS` after the host's
+// last call their documents are checked one after another, a timer of 0 between two letting a
+// call in: a later request finds the work done, and waits for one document at most.
+const unchecked = new Set<RawWorkspace>();
+const QUIET_MS = 300;
+const BUSY = Symbol();
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+function arm(ms: number) {
+	clearTimeout(timer);
+	timer = setTimeout(checkOne, ms);
+	// The quiet time never keeps a Node process alive. A pass under way can, to its end: a check
+	// that suspended on a lookup leaves jco's timers referenced for some 10 ms, and the next
+	// begins within them. A browser's timer is a number.
+	timer.unref?.();
+}
+
+async function checkOne() {
+	// `tail` still pending is a call queued or running, which arms the timer as it completes.
+	if ((await Promise.race([tail, BUSY])) === BUSY) return;
+	const [workspace] = unchecked;
+	if (!workspace) return;
+	unchecked.delete(workspace);
+	try {
+		const { processed, total } = await queued(() => workspace.processDocs(1));
+		if (processed < total) unchecked.add(workspace);
+	} catch {
+		// Disposed, or the check failed: the workspace stays out.
+	}
+	if (unchecked.size) arm(0);
+}
+
 function serialize(instance: RawWorkspace): Workspace {
 	return new Proxy(instance, {
 		get(target, prop, receiver) {
@@ -69,31 +200,28 @@ function serialize(instance: RawWorkspace): Workspace {
 			if (typeof value !== "function") return value;
 			return async (...args: unknown[]) => {
 				if (prop === "setEnv") args = [envsOf((args[0] as Env | Env[] | undefined) ?? "latest")];
-				if (prop === "setStyle") refuseRenamed(args[0] as Style | undefined);
-				const prev = tail;
-				let release!: () => void;
-				tail = new Promise<void>((resolve) => (release = resolve));
-				await prev;
 				try {
-					return await value.apply(target, args);
+					const result = await queued(async () => {
+						// jco's own lowering takes a wrong value for a default: a count that is a word reads as 0.
+						if (prop === "setStyle" && args[0] != null)
+							args[0] = (await wasm).exported.parseStyle(JSON.stringify(args[0]));
+						return value.apply(target, args);
+					});
+					return Object.hasOwn(LSP, prop) ? LSP[prop as keyof typeof LSP](result) : result;
 				} finally {
-					release();
+					// Left in, a disposed workspace would take a turn only to throw.
+					if (prop === Symbol.dispose) unchecked.delete(target);
+					else unchecked.add(target);
+					// `processDocs` is the host asking how far the checking is, or sharing in it.
+					arm(prop === "processDocs" ? 0 : QUIET_MS);
 				}
 			};
 		},
 	}) as unknown as Workspace;
 }
 
-// jco reads a count that is left out as 0, which asks every method for a description: the key
-// that format "0.2.0" renamed must not pass as a style without the new one.
-function refuseRenamed(style?: Style): void {
-	if (style?.requireDescription && "minBodyLines" in style.requireDescription)
-		throw new Error(
-			'`requireDescription.minBodyLines` was renamed `requireDescription.minBodyCommands` in format "0.2.0": the count is in commands',
-		);
-}
-
-/** A workspace whose calls run one at a time, resolving what it doesn't contain through `iris`. */
+/** A workspace whose calls run one at a time, resolving what it doesn't contain through `iris`.
+ * While no call is made, its documents that have no current check are checked one at a time. */
 export async function createWorkspace(
 	iris: Env | Env[] = "latest",
 	style?: Style,
@@ -145,12 +273,22 @@ class FailingAtelier extends Atelier {
 	override query(sql: string, params: string[]): Promise<string> {
 		return payload(() => this.inner.query(sql, params));
 	}
-	override getDoc(name: string): Promise<string | undefined> {
-		return payload(() => this.inner.getDoc(name));
+	// An answer that is no `Doc` would trap the wasm instance, for every workspace.
+	override getDoc(name: string, version: string | undefined): Promise<Doc> {
+		return payload(async () => {
+			const doc = await this.inner.getDoc(name, version);
+			if (!isDoc(doc)) throw new Error("getDoc answered with other than a Doc");
+			return doc;
+		});
 	}
 	override docUri(name: string): Promise<string | undefined> {
 		return this.inner.docUri(name);
 	}
+}
+
+function isDoc(doc: Doc): boolean {
+	if (doc?.tag !== "content") return doc?.tag === "unchanged" || doc?.tag === "absent";
+	return typeof doc.val?.text === "string" && typeof doc.val.version === "string";
 }
 
 async function payload<T>(request: () => Promise<T>): Promise<T> {

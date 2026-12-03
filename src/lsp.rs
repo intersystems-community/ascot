@@ -80,7 +80,10 @@ fn serve(connection: &Connection, mut settings: Settings, shared_fs: bool) -> Fa
         })),
         ..Default::default()
     };
-    let params = connection.initialize(serde_json::to_value(capabilities)?)?;
+    let (id, params) = connection.initialize_start()?;
+    let server_info = serde_json::json!({"name": "ascot", "version": env!("CARGO_PKG_VERSION")});
+    let result = serde_json::json!({"capabilities": capabilities, "serverInfo": server_info});
+    connection.initialize_finish(id, result)?;
     let options = params["initializationOptions"].clone();
     if !options.is_null() {
         match serde_json::from_value(options) {
@@ -604,6 +607,26 @@ mod tests {
         sent
     }
 
+    #[test]
+    fn initialize_names_the_server_and_its_version() {
+        let (server, client) = Connection::memory();
+        let served = std::thread::spawn(move || serve(&server, Settings::default(), false));
+        let send = |message: Message| client.sender.send(message).unwrap();
+        let initialize = json!({"capabilities": {}, "initializationOptions": {"iris": "none"}});
+        send(Request::new(1.into(), "initialize".into(), initialize).into());
+        let Message::Response(answer) = client.receiver.recv().unwrap() else {
+            panic!("no answer to initialize");
+        };
+        assert_eq!(
+            answer.response_result.unwrap()["serverInfo"],
+            json!({"name": "ascot", "version": env!("CARGO_PKG_VERSION")})
+        );
+        send(notification("initialized", json!({})));
+        send(Request::new(2.into(), "shutdown".into(), Value::Null).into());
+        send(notification("exit", Value::Null));
+        served.join().unwrap().unwrap();
+    }
+
     fn notification(method: &str, params: Value) -> Message {
         Notification::new(method.into(), params).into()
     }
@@ -762,7 +785,7 @@ mod tests {
         assert_eq!(shown.len(), 1, "{shown:?}");
         assert_eq!(
             shown[0]["message"],
-            r#"style: this style is format "0.3.0"; this ascot reads "0.2.0""#
+            r#"style: this style is format "0.3.0"; this ascot reads "0.1.0""#
         );
         let published = sent_as(&sent, "textDocument/publishDiagnostics");
         assert_eq!(published[0]["diagnostics"][0]["code"], "S2839");

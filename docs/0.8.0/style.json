@@ -1,0 +1,14 @@
+{
+  "version": "0.1.0",
+  "command": { "form": "long", "case": "lower", "allowPostconditionOnArgument": false },
+  "function": { "form": "long", "case": "upper" },
+  "variable": { "form": "long", "case": "upper" },
+  "allowBracelessControlFlow": false,
+  "allowQuitForReturn": false,
+  "allowRequiredAfterOptional": false,
+  "maxCommandsPerLine": 1,
+  "spaceAfterComma": true,
+  "openBrace": { "newlineBefore": false, "newlineAfter": true },
+  "closeBrace": { "newlineBefore": true, "newlineAfter": false },
+  "indent": { "unit": "\t" }
+}

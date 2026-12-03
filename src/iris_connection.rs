@@ -11,6 +11,7 @@ use serde_json::Value;
 use ureq::{Body, Error, RequestBuilder, http::Response, typestate::WithoutBody};
 
 use crate::atelier::Atelier;
+use crate::bindings::{Doc, DocText};
 
 /// ascot's own `Atelier`: a connection to IRIS over the Atelier REST API.
 pub struct RawAtelier {
@@ -180,23 +181,29 @@ impl Atelier for RawAtelier {
             .ok_or_else(|| format!("query at {} failed: {}", self.base_url, body["status"]))
     }
 
-    fn get_doc(&self, name: &str) -> Result<Option<String>, String> {
-        let body = match self
-            .get(&format!("{}/doc/{}", self.base_url, percent_encode(name)))?
-            .call()
-        {
+    fn get_doc(&self, name: &str, version: Option<&str>) -> Result<Doc, String> {
+        let mut request = self.get(&format!("{}/doc/{}", self.base_url, percent_encode(name)))?;
+        // IRIS answers 304 to the `ts` the document still has.
+        if let Some(version) = version {
+            request = request.header("If-None-Match", version);
+        }
+        let body = match request.call() {
             // No such document (e.g. `Name.int` probed before `Name.mac`).
-            Err(ureq::Error::StatusCode(404)) => return Ok(None),
+            Err(ureq::Error::StatusCode(404)) => return Ok(Doc::Absent),
+            Ok(resp) if resp.status() == 304 => return Ok(Doc::Unchanged),
             resp => self.body("doc", resp)?,
         };
-        let lines: Vec<&str> = body
-            .get("result")
+        let result = body.get("result");
+        let lines: Vec<&str> = result
             .and_then(|result| result.get("content"))
             .and_then(Value::as_array)
             .map(|lines| lines.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
-        // An existing document with no content is as good as none.
-        Ok((!lines.is_empty()).then(|| lines.join("\n")))
+        let version = result.and_then(|result| result.get("ts")?.as_str());
+        Ok(Doc::Content(DocText {
+            text: lines.join("\n"),
+            version: version.unwrap_or_default().to_string(),
+        }))
     }
 }
 
@@ -313,7 +320,7 @@ mod tests {
         {
             let raw = RawAtelier::connect(&url, "USER").unwrap();
             let _ = raw.query("SELECT 1", &[]);
-            let _ = raw.get_doc("X.inc");
+            let _ = raw.get_doc("X.inc", None);
         }
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 4, "{requests:?}");
@@ -328,6 +335,29 @@ mod tests {
             requests[3].starts_with("GET /api/atelier/?IRISLogout=end"),
             "{requests:?}"
         );
+    }
+
+    #[test]
+    fn a_document_is_its_text_and_ts_unless_unchanged_or_absent() {
+        let url = stub_server(&[
+            ("/doc/Same.inc", "304 Not Modified", ""),
+            ("/doc/Gone.inc", "404 Not Found", ""),
+            (
+                "/doc/Changed.mac",
+                "200 OK",
+                r#"{"result":{"ts":"2026-11-29 22:12:26.981","content":["ROUTINE Changed"," Quit"]}}"#,
+            ),
+            ("", "200 OK", "{}"),
+        ]);
+        let raw = RawAtelier::connect(&url, "USER").unwrap();
+        assert_eq!(raw.get_doc("Same.inc", Some("t")), Ok(Doc::Unchanged));
+        assert_eq!(raw.get_doc("Gone.inc", None), Ok(Doc::Absent));
+        let changed = DocText {
+            text: "ROUTINE Changed\n Quit".to_string(),
+            version: "2026-11-29 22:12:26.981".to_string(),
+        };
+        let content = Ok(Doc::Content(changed));
+        assert_eq!(raw.get_doc("Changed.mac", Some("t")), content);
     }
 
     #[test]

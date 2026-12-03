@@ -1,6 +1,6 @@
 {
     "name": "ascot-lsp",
-    "version": "0.7.0",
+    "version": "0.8.1",
     "description": "ascot as an LSP server for InterSystems ObjectScript",
     "userConfig": {
         "iris": {

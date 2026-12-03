@@ -32,8 +32,10 @@ cargo clippy --lib --no-default-features --features lsp -- -D warnings
 
 ### Against IRIS
 
+What ascot guarantees about a server is listed in `src/atelier/server_tests.rs` and tested there
+against a fake one, and through the wasm in `bindings/js/test/atelier.test.mjs`.
 `tests/iris.rs` runs against the instance in `ASCOT_TEST_IRIS` and does nothing without it;
-the JavaScript binding's `npm test` skips only its live test. To run one in Docker (its default
+the JavaScript binding's `npm test` skips only its live tests. To run one in Docker (its default
 passwords come expired):
 
 ```sh
@@ -132,18 +134,9 @@ re-upload every release's file after a major bump.
 
 ### Style format
 
-The style format's version, `STYLE_VERSION` in `src/style.rs`, is semver too: a style is readable
-while its major part matches and, until 1.0, its minor part. A change to what a style may hold
-bumps:
-
-- the patch part, if it adds a key or value that an older ascot refuses but that changes nothing
-  for existing files;
-- the minor part until 1.0, the major part after, if it makes an existing file mean something
-  else or no longer read. That bump also decides whether `"0.0.0"`, a style without a version,
-  is still read: `check_version` reads it whatever `STYLE_VERSION` is.
-
-Each bump adds its row to the table in `STYLE.md` and writes the new version into `style.json`
-and `STYLE.md`'s example.
+The style format's version, `STYLE_VERSION` in `src/style.rs`, follows semver as ascot's own
+version does. Each bump adds its row to the table in `STYLE.md` and writes the new version into
+`style.json` and `STYLE.md`'s example.
 
 ### npm package
 

@@ -11,7 +11,7 @@ use crate::bindings::{Diagnostic, DiagnosticSeverity, Range};
 use crate::check::TypeErrorKind;
 
 /// The `VERB:TARGETS` values, applied in order; each later one overrides the earlier.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Filter(pub Vec<Batch>);
 
 impl FromStr for Filter {
@@ -26,13 +26,13 @@ impl FromStr for Filter {
     }
 }
 
-#[derive(Clone, Grammar)]
+#[derive(Clone, PartialEq, Grammar)]
 pub struct Batch {
     verb: Suffix<Verb, StringEq!(":")>,
     targets: VecSep<Target, StringEq!(",")>,
 }
 
-#[derive(Clone, Grammar)]
+#[derive(Clone, PartialEq, Grammar)]
 pub enum Verb {
     Off(StringEq!("off")),
     /// At the code's own severity.
@@ -40,7 +40,7 @@ pub enum Verb {
     At(Severity),
 }
 
-#[derive(Clone, Grammar)]
+#[derive(Clone, PartialEq, Grammar)]
 pub enum Severity {
     Error(StringEq!("error")),
     Warning(StringEq!("warning")),
@@ -49,14 +49,14 @@ pub enum Severity {
 }
 
 /// A code, or every code currently reported at a severity, or every code.
-#[derive(Clone, Grammar)]
+#[derive(Clone, PartialEq, Grammar)]
 pub enum Target {
     All(StringEq!("all")),
     Severity(Severity),
     Code(Code),
 }
 
-#[derive(Clone, Grammar)]
+#[derive(Clone, PartialEq, Grammar)]
 pub struct Code(StringOf1<CodeChar>);
 
 char_class!(pub CodeChar, "letters or digits", |c| c.is_ascii_alphanumeric());

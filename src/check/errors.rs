@@ -258,8 +258,9 @@ type_error_kinds! {
     /// none. The nearest declared names follow as suggestions. IRIS refuses to compile `..Name` for
     /// a member the class lacks (`MPP5376`, or `MPP5392` for a method call). `obj.Name` or
     /// `##class(X).Name()` compiles and raises `<PROPERTY DOES NOT EXIST>` or
-    /// `<METHOD DOES NOT EXIST>` when it runs. Spell the member as the class declares it, or
-    /// declare it.
+    /// `<METHOD DOES NOT EXIST>` when it runs. A value that is always `""` is no object, so any
+    /// member of it raises `<INVALID OREF>`. Spell the member as the class declares it, or declare
+    /// it.
     ///
     /// ```objectscript
     /// Class Demo.MissingMember
@@ -426,7 +427,9 @@ type_error_kinds! {
     /// class or a dropped return type (`ERROR #5478`). An object class's subclass is reported too:
     /// a caller that knows only the superclass may pass the declared class, and the override then
     /// fails when it runs. An `Output` formal argument may name a subclass, since the method only
-    /// produces its value. Use the classes the superclass declares.
+    /// produces its value. For some system methods, ascot checks against a more exact declaration
+    /// than IRIS has. An override of such a method may name a subclass for any formal argument, and
+    /// IRIS may compile a return type that ascot reports. Use the classes the superclass declares.
     ///
     /// ```objectscript rejected
     /// Class Demo.OverrideRefused Extends %Persistent
@@ -587,6 +590,26 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Label '{label}' is inside braces, where ascot does not follow labels, so the checks after it may be incomplete"]
     LabelInBlock { label: String },
+    /// The label `Next` stands inside the braces of the `For` loop. IRIS compiles and runs such
+    /// code. ascot does not check a loop that holds a label: nothing inside the loop is reported,
+    /// and after it every variable may hold any value. Move the label out of the loop, or
+    /// replace the `Goto` with a `Continue`, to have the loop checked.
+    ///
+    /// ```objectscript compiles
+    /// ROUTINE Demo.LabelInLoop
+    /// Main(count)
+    ///     For i = 1:1:count { //! A9472
+    /// Next
+    ///         Set i = i + 1
+    ///         If i # 3 = 0 Goto Next
+    ///         Write i, !
+    ///     }
+    ///     Quit
+    /// ```
+    #[code = "A9472"]
+    #[severity = Information]
+    #[message = "This loop holds a label inside its braces; ascot does not check such a loop"]
+    LabelInLoop,
     /// `Label^Routine` or `^Routine` names a routine that is not in the workspace. With
     /// `--iris none` there is no IRIS instance to look it up in, so ascot cannot check the call's
     /// label or arguments. IRIS compiles the call, and raises `<NOROUTINE>` when it runs if the
@@ -1117,10 +1140,15 @@ type_error_kinds! {
     /// An embedded SQL statement's `FROM`, `INSERT INTO`, `UPDATE` or `DELETE FROM` names a table
     /// no class projects. A persistent class projects a table under its own name, or its
     /// `SqlTableName` instead. The schema is the package with `_` for `.`, and `SQLUser` for
-    /// `User`. An unqualified table is in the class's own schema or an imported package's, or in a
-    /// schema a `#import` or `#sqlcompile path` above it names; a routine's own is `SQLUser` until
-    /// its first `#import`. IRIS compiles the class or routine, and the statement gets SQLCODE -30
-    /// when it runs. Spell the table as its class projects it, or add the class to the workspace.
+    /// `User`. A class is persistent when its `ClassType` is `persistent`. Without that keyword, it
+    /// is persistent when its first superclass is, so a class that
+    /// `Extends (%XML.Adaptor, %Persistent)` is not. A class with `NoExtent` or `ClassType = ""`
+    /// projects no table. A table written without a schema is looked for in the class's own schema
+    /// and in the packages the class imports. It is also looked for in the schemas that a `#import`
+    /// or `#sqlcompile path` above the statement names. In a routine, the schema is `SQLUser` until
+    /// the first `#import`. IRIS compiles the class or routine, and the statement gets SQLCODE -30
+    /// when it runs. The nearest tables of the workspace follow as suggestions. Spell the table as
+    /// its class projects it, or add the class to the workspace.
     ///
     /// ```objectscript env=none compiles
     /// Class Demo.SqlTableNotFound
@@ -1136,14 +1164,19 @@ type_error_kinds! {
     /// ```
     #[code = "A3261"]
     #[severity = Error]
-    #[message = "Table '{table}' not found; the statement gets SQLCODE -30 when it runs"]
-    SqlTableNotFound { table: String },
+    #[message = "Table '{table}' not found; the statement gets SQLCODE -30 when it runs{suggestions}"]
+    SqlTableNotFound {
+        table: String,
+        suggestions: Suggestions,
+    },
     /// An embedded SQL statement names a column that none of its tables has. A table's columns are
     /// the properties of its class, inherited ones included, each under its own name, or its
     /// `SqlFieldName` instead. A serial property's fields are columns named `Property_Field`. The
-    /// row ID column is `ID`, or the class's `SqlRowIdName` instead. IRIS compiles the class or
-    /// routine, and the statement gets SQLCODE -29 when it runs. Spell the column as the class
-    /// projects it.
+    /// row ID column is `ID`, or the class's `SqlRowIdName` instead. A subquery or a `WITH`
+    /// name in `FROM` has the columns its first `SELECT` lists, each under its alias or own name.
+    /// IRIS compiles the class or routine, and the statement gets SQLCODE -29 when it runs. The
+    /// nearest columns of the tables follow as suggestions. Spell the column as the class or the
+    /// subquery names it.
     ///
     /// ```objectscript
     /// Class Demo.SqlPerson Extends %Persistent
@@ -1166,12 +1199,22 @@ type_error_kinds! {
     ///     Quit name
     /// }
     ///
+    /// ClassMethod First() As %String
+    /// {
+    ///     &sql(SELECT p.Name INTO :name FROM (SELECT Name AS Called FROM Demo.SqlPerson) p) //! A7340
+    ///     Quit name
+    /// }
+    ///
     /// }
     /// ```
     #[code = "A7340"]
     #[severity = Error]
-    #[message = "Field '{field}' not found in the applicable tables ({tables}); the statement gets SQLCODE -29 when it runs"]
-    SqlFieldNotFound { field: String, tables: String },
+    #[message = "Field '{field}' not found in the applicable tables ({tables}); the statement gets SQLCODE -29 when it runs{suggestions}"]
+    SqlFieldNotFound {
+        field: String,
+        tables: String,
+        suggestions: Suggestions,
+    },
     /// The label in `label.column` or `label.*` is neither a table of the statement nor an alias of
     /// one. A table given an alias goes by the alias alone. IRIS compiles the class or routine, and
     /// the statement gets SQLCODE -23 when it runs. In a cursor's `SELECT`, the class fails to
@@ -1204,13 +1247,16 @@ type_error_kinds! {
     #[message = "Label '{label}' is not listed among the applicable tables; the statement gets SQLCODE -23 when it runs"]
     SqlLabelNotFound { label: String },
     /// `CALL schema.name(...)`, the function `schema.name(...)` or `FROM schema.name(...)` names a
-    /// stored procedure no class provides. A `SqlProc` method or class query of the schema's
-    /// package, inherited ones included, provides `Class_Member`, or its `SqlName` instead. A
-    /// leading `%` is spelled `sys_`. IRIS refuses to compile a `CALL` (SQLCODE -428). For a
-    /// function or table-valued function, IRIS compiles the class or routine, and the statement
-    /// gets SQLCODE -359 or -30 when it runs. In a cursor's `SELECT`, the class fails to compile
-    /// instead. Fix the name, or mark the member `SqlProc`. Without a schema, IRIS finds a
-    /// table-valued function only where it searches one schema.
+    /// stored procedure no class provides. A class method or class query marked `SqlProc` provides
+    /// one, and inherited ones count. Its name is `Class_Member`, or its `SqlName` instead, in the
+    /// schema of its package, where a leading `%` is spelled `sys_`. An instance method, an
+    /// abstract method and a member of a datatype class provide none. Nor does the inherited
+    /// `Extent` query of a class that projects no table, such as one with `NoExtent`. IRIS finds a
+    /// table-valued function written without a schema only when it has a single schema to search.
+    /// IRIS refuses to compile a `CALL` (SQLCODE -428). For a function or table-valued function,
+    /// IRIS compiles the class or routine, and the statement gets SQLCODE -359 or -30 when it runs.
+    /// In a cursor's `SELECT`, the class fails to compile instead. The nearest stored procedures of
+    /// the workspace follow as suggestions. Fix the name, or mark the member `SqlProc`.
     ///
     /// ```objectscript env=none
     /// Class Demo.SqlProcedureNotFound
@@ -1231,8 +1277,12 @@ type_error_kinds! {
     /// ```
     #[code = "A2957"]
     #[severity = Error]
-    #[message = "No {used} '{name}': no method or class query of the schema's package is SqlProc under that name"]
-    SqlProcedureNotFound { name: String, used: SqlProcedureUse },
+    #[message = "No {used} '{name}': no method or class query of the schema's package is SqlProc under that name{suggestions}"]
+    SqlProcedureNotFound {
+        name: String,
+        used: SqlProcedureUse,
+        suggestions: Suggestions,
+    },
     /// An embedded SQL statement uses a class query's stored procedure as a function, or a method's
     /// as a table-valued function in `FROM`. IRIS compiles the class or routine, and the statement
     /// fails when it runs. It gets SQLCODE -357 for a class query used as a function, and SQLCODE
@@ -1641,10 +1691,13 @@ type_error_kinds! {
     #[message = "{source} is incompatible with {target}"]
     TypeIncompatible { source: Ty, target: Ty },
     /// A `#Dim`'d variable, property or formal argument declared as an object class is given a
-    /// value of neither that class nor a subclass of it. The null oref, `""`, fits any class. IRIS
-    /// compiles the assignment all the same. The code that trusts the declaration fails when it
-    /// uses the value as that class, here with `<METHOD DOES NOT EXIST>`. Pass or assign an
-    /// instance of the declared class, or change the declared class to the value's.
+    /// value of neither that class nor a subclass of it. The null oref, `""`, fits any class. A
+    /// variable passed with a `.` is checked twice. Its value goes to the formal argument, unless
+    /// that is `Output`. When the call returns, the variable holds a value of the formal argument's
+    /// class, which must fit the variable's own declared class. IRIS compiles the assignment all
+    /// the same. The code that trusts the declaration fails when it uses the value as that class,
+    /// here with `<METHOD DOES NOT EXIST>`. Pass or assign an instance of the declared class, or
+    /// change the declared class to the value's.
     ///
     /// ```objectscript raises=<METHOD DOES NOT EXIST> do ##class(Demo.AssignIncompatible).Call()
     /// Class Demo.AssignIncompatible
@@ -1707,7 +1760,8 @@ type_error_kinds! {
     /// so the value is an instance of some subclass, which may be the declared one. IRIS compiles
     /// and runs the code, which fails only when the value is another subclass's instance, here on
     /// reading `Radius` with `<PROPERTY DOES NOT EXIST>`. After the assignment, the variable is
-    /// taken for its declared class. Check the value with `%IsA` first.
+    /// taken for its declared class. Check the value with `%IsA` first. A variable passed with a
+    /// `.` is checked both ways, as A9180 describes.
     ///
     /// ```objectscript
     /// Class Demo.DowncastFromAbstract Extends %RegisteredObject [ Abstract ]
@@ -1799,7 +1853,8 @@ type_error_kinds! {
     Unreachable,
     /// Every value the condition can hold is true, or every one is false, so one branch of the
     /// `If`, `ElseIf` or postconditional never runs. IRIS compiles and runs the code as written.
-    /// Remove the test, or let the value vary.
+    /// Remove the test, or let the value vary. Inside a loop, a condition that the first
+    /// iterations do not reach is not reported.
     ///
     /// ```objectscript compiles
     /// Class Demo.ConditionAlways
@@ -2363,7 +2418,9 @@ type_error_kinds! {
     /// Under `{"allowRequiredAfterOptional":false}`, this formal argument has no default and
     /// follows one that has, as `b` does in `M(a As %String = "", b As %String)`. A call that
     /// passes only `a` leaves `b` undefined, so reading `b` raises `<UNDEFINED>`. Put the arguments
-    /// without a default first.
+    /// without a default first. ascot offers no fix: moving an argument changes every call that
+    /// passes it by position, and IRIS refuses an override whose arguments come in another order
+    /// (ERROR #5478).
     ///
     /// ```objectscript style={"allowRequiredAfterOptional":false}
     /// Class Demo.RequiredAfterOptional
@@ -2414,8 +2471,8 @@ type_error_kinds! {
     ArgumentPostconditional,
     /// Under `{"conditionAnd":"double-ampersand"}`, the conditions of an `If`, `ElseIf`, `While` or
     /// `Do ... While` joined by a comma are reported, as in `If a, b`. Under `"comma"`, conditions
-    /// joined by `&&` are reported where a comma means the same: when only `&&` follows in the
-    /// condition, since `If a && b || c` is not `If a, b || c`. Both forms stop at the first false
+    /// joined by `&&` are reported, as in `If a && b`. An `&&` with `||` after it is left alone,
+    /// since `If a && b || c` does not mean `If a, b || c`. Both forms stop at the first false
     /// condition. ObjectScript evaluates operators left to right, so `If n >= low && n <= high`
     /// means `((n >= low) && n) <= high`. Join the conditions as the message says, with
     /// parentheses around each condition that has operators of its own. A condition that is an
@@ -2478,14 +2535,11 @@ type_error_kinds! {
     #[message = "The style allows {max} command(s) per line; this is one more"]
     CommandsPerLine { max: u32 },
     /// Under `{"requireDescription":{"minBodyCommands":N}}`, a method whose body has N commands or
-    /// more and no description is reported. Every command counts, those in blocks and behind an
-    /// `If` or `For` on its line too, however the lines are divided; what one macro call expands
-    /// to counts once. The same rule applies to a routine label with a formal argument list. A
-    /// method's description is the `///` lines right above it, and a label's is the comment
-    /// lines right above it. Private methods are exempt. Write above the method or label what it
-    /// does. In a routine, a description of `;` or `//` lines is a line IRIS keeps, so the
-    /// procedures before it gain or lose no line in `ascot format`; `#;` lines and `///` lines at
-    /// column 0 leave them free.
+    /// more and no description is reported. The same rule applies to a routine label with a formal
+    /// argument list. A method's description is the `///` lines right above it, and a label's is
+    /// the comment lines right above it. Private methods are exempt. Commands inside blocks count,
+    /// and so do the commands after an `If` or `For` on its line. A macro call counts as one
+    /// command, whatever it expands to. Write above the method or label what it does.
     ///
     /// ```objectscript style={"requireDescription":{"minBodyCommands":2}}
     /// Class Demo.Undescribed
@@ -2604,10 +2658,15 @@ type_error_kinds! {
         keyword: &'static str,
         wanted: Break,
     },
-    /// Under `{"indent":{"unit":"    "}}`, a command, `{` or `}` that begins its line and is not
+    /// Under `{"indent":{"unit":" "}}`, a command, `{` or `}` that begins its line and is not
     /// indented to its depth is reported. The `unit` is one level, given as spaces or a tab. A
     /// method body's or a label's commands sit one level in, and each `{ }` block adds a level. A
-    /// brace that begins its line sits at its block's depth. Indent the line as the message says.
+    /// brace that begins its line sits at its block's depth. A line on which a command continues
+    /// sits one level deeper than the command. Inside parentheses or a JSON literal that an earlier
+    /// line left open, it sits one level deeper than the line that opened them, and a line that
+    /// starts with the closing bracket sits level with that line: after `Set o = {`, the line
+    /// `"a": 1` is one level deeper than the `Set` and the `}` is level with it. Indent the line as
+    /// the message says.
     ///
     /// ```objectscript style={"indent":{"unit":"    "}}
     /// Class Demo.Indentation
@@ -2629,8 +2688,10 @@ type_error_kinds! {
     Indentation { wanted: String, found: String },
     /// This comma in a list is not spaced as the `spaceAfterComma` option requires. Under
     /// `{"spaceAfterComma":true}`, a comma has one space after it and none before. Under `false`,
-    /// it has no space on either side. A comma next to a line break, one beside an omitted item,
-    /// and one that a macro expands to are not checked. Respace the comma as the message says.
+    /// it has no space on either side. Only the blanks that touch the comma count: a comment beside
+    /// it stays where it is. A comma next to a line break, one beside an omitted item, and one
+    /// inside a macro call or written by a macro are not checked. Respace the comma as the message
+    /// says.
     ///
     /// ```objectscript style={"spaceAfterComma":true}
     /// Class Demo.CommaSpacing
@@ -2797,12 +2858,16 @@ type_error_kinds! {
     #[message = "'{name}' is a ByRef formal argument and gets a copy of the argument: an assignment the callee makes to it stays there, which may be intended"]
     ByValueToByRef { name: String },
     /// The variable has a value on some branches that reach this use and none on others. This
-    /// happens when it is assigned under a condition or killed on one branch. A `$Data`, `$Order`
-    /// or `$ListNext` call that found nothing to fetch also leaves its value argument undefined.
-    /// IRIS compiles the code and raises `<UNDEFINED>` when a branch without the value runs. Assign
-    /// the variable on every branch, or read it through `$Get`. The value of a call to a method
-    /// that declares no return type is reported too: the call gets what the method returns, and
-    /// IRIS raises `<COMMAND>` when it returns nothing. Declare the return type with `As`.
+    /// happens when it is assigned under a condition or killed on one branch. It also happens after
+    /// a command or function that assigns only what it finds. A `$Data`, `$Order` or `$ListNext`
+    /// call that finds nothing leaves its value argument as it was. A `FETCH` that finds no row
+    /// leaves the variables of its `INTO` list as they were. `Set $ListBuild(a, b) = list` assigns
+    /// each variable only when the list has a value for it. IRIS compiles the code and raises
+    /// `<UNDEFINED>` when a branch without the value runs. Assign the variable on every branch, or
+    /// read it through `$Get`.
+    ///
+    /// The value of a call to a method that declares no return type is reported too. IRIS raises
+    /// `<COMMAND>` when the method returns nothing. Declare the return type with `As`.
     ///
     /// ```objectscript raises=<UNDEFINED> do ##class(Demo.MaybeUndefined).Label(1)
     /// Class Demo.MaybeUndefined
@@ -3033,6 +3098,39 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Class '{name}' is also declared in {other_uri}"]
     DuplicateClassName { name: String, other_uri: String },
+    /// Two class methods or class queries marked `SqlProc` project a stored procedure under one
+    /// name in one schema. The name is `Class_Member`, or the member's `SqlName` instead, and a
+    /// subclass projects each member it inherits as `Subclass_Member`. SQL ignores letter case in
+    /// these names. IRIS refuses to compile the class (`ERROR #5083` in the example). When the two
+    /// are in different classes, IRIS refuses the one it compiles second. When two methods of one
+    /// class have SQL names that differ only in letter case, IRIS compiles the class and projects
+    /// only the method whose name sorts last, so a call meant for the other runs that one. Give one
+    /// of the two another `SqlName`.
+    ///
+    /// In one class, the later declaration is marked, or the class's name when both are inherited.
+    /// In two classes, both are marked. A member that may project no procedure is not counted, such
+    /// as a method generator or a member of a class that is not in the workspace.
+    ///
+    /// ```objectscript
+    /// Class Demo.Invoice
+    /// {
+    ///
+    /// ClassMethod Net(amount As %Numeric) As %Numeric [ SqlName = Total, SqlProc ]
+    /// {
+    ///     Quit amount
+    /// }
+    ///
+    /// ClassMethod Taxed(amount As %Numeric, rate As %Numeric) As %Numeric [ SqlName = Total, SqlProc ] //! A8823
+    /// {
+    ///     Quit amount * rate
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A8823"]
+    #[severity = Error]
+    #[message = "Stored procedure '{name}' is also projected from {kind} '{other}'"]
+    SqlProcedureNameDuplicated { name: String, kind: SqlMemberKind, other: String },
     /// A method body, or an argument default in `{braces}`, does not parse. When the body does not
     /// parse, ascot checks nothing in it. IRIS refuses to compile the class
     /// (`ERROR #1026: Invalid command` in the example). The message names the mistake where it is
@@ -3451,6 +3549,7 @@ pub enum OverrideDifference {
     Return {
         has: Option<Ty>,
         declares: Ty,
+        masked: bool,
     },
 }
 
@@ -3494,19 +3593,20 @@ impl std::fmt::Display for OverrideDifference {
                 "takes formal argument '{arg}' As {has}, neither the {declares} it declares nor a subclass, which IRIS refuses (ERROR #5478)"
             ),
             Self::Return {
-                has: Some(has),
+                has,
                 declares,
-            } => write!(
-                f,
-                "returns {has}, neither the {declares} it declares nor a subclass, which IRIS refuses (ERROR #5478)"
-            ),
-            Self::Return {
-                has: None,
-                declares,
-            } => write!(
-                f,
-                "returns nothing where it declares {declares}, which IRIS refuses (ERROR #5478)"
-            ),
+                masked,
+            } => {
+                match has {
+                    Some(has) => write!(
+                        f,
+                        "returns {has}, neither the {declares} it declares nor a subclass"
+                    )?,
+                    None => write!(f, "returns nothing where it declares {declares}")?,
+                }
+                let refused = ", which IRIS refuses (ERROR #5478)";
+                f.write_str(if *masked { "" } else { refused })
+            }
         }
     }
 }
@@ -3873,6 +3973,22 @@ impl TypeError {
             range,
             label
                 .map(|location| related(location, "Label declared here"))
+                .unwrap_or_default(),
+        )
+    }
+
+    pub(crate) fn sql_procedure_name_duplicated(
+        range: Range,
+        name: String,
+        kind: SqlMemberKind,
+        other: String,
+        projected: Option<Location>,
+    ) -> Self {
+        Self::new(
+            TypeErrorKind::SqlProcedureNameDuplicated { name, kind, other },
+            range,
+            projected
+                .map(|location| related(location, "Also projected here"))
                 .unwrap_or_default(),
         )
     }

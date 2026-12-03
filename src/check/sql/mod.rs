@@ -39,7 +39,7 @@ pub(crate) struct Hosts {
 #[derive(Default)]
 pub(crate) struct Frame {
     pub tables: Vec<(TableRef, Option<Columns>)>,
-    pub ctes: Vec<String>,
+    pub ctes: Vec<(String, Source)>,
     pub aliases: Vec<String>,
     // A `SELECT` statement around its branches: it takes the first branch's names, which its
     // trailing `ORDER BY` sees and the other branches don't.
@@ -48,9 +48,17 @@ pub(crate) struct Frame {
 
 #[derive(Clone)]
 pub(crate) struct TableRef {
-    // `None` for a subquery, a table-valued function or a JSON_TABLE.
-    pub name: Option<Name>,
+    pub source: Source,
     pub alias: Option<String>,
+}
+
+// What a `FROM` item reads: a table by name, a subquery by its first `SELECT`'s place.
+#[derive(Clone)]
+pub(crate) enum Source {
+    Table(Name),
+    Subquery(Range<usize>),
+    // A table-valued function or a JSON_TABLE.
+    Other,
 }
 
 // A dotted name as SQL reads it, quotes dropped, at its byte range in the text.
@@ -67,6 +75,9 @@ pub(crate) struct ColumnRef {
     pub range: Range<usize>,
 }
 
+// A subquery's place and its label, if it has one.
+pub(crate) type Subquery = (Range<usize>, Option<String>);
+
 // What the walker asks of the checker, when there is one (see `resolve`).
 pub(crate) trait Resolver {
     // The schemas an unqualified name at the offset is searched in, in order.
@@ -74,8 +85,16 @@ pub(crate) trait Resolver {
         vec!["SQLUser".to_string()]
     }
     fn table(&self, schema: &str, table: &str) -> Lookup<Option<Columns>>;
-    fn procedure(&self, schema: &str, name: &str) -> Lookup<ProcInfo>;
+    fn procedure(&self, schema: &str, name: &str) -> Lookup<Option<ProcInfo>>;
+    // The tables, or the stored procedures, the workspace projects, each with its schema.
+    fn names(&self, _procedures: bool) -> Vec<(String, String)> {
+        vec![]
+    }
     fn report(&self, kind: TypeErrorKind, range: &Range<usize>);
+    // The same, pointing at the subqueries the message names.
+    fn report_at(&self, kind: TypeErrorKind, range: &Range<usize>, _subqueries: &[Subquery]) {
+        self.report(kind, range)
+    }
 }
 
 // A literal, host variable, parameter marker or macro, in parentheses or not.
@@ -98,6 +117,14 @@ fn text(ident: &Ident) -> String {
     match ident {
         Ident::Simple(name) => name.print(),
         Ident::Delimited(name) => crate::check::types::unquoted(&name.print()),
+    }
+}
+
+fn subquery<P, S>(query: &Wrap<P, Box<QueryExpressionBodyCore>, S>) -> Source {
+    match query.wrapped.0.items.first() {
+        Some(QueryTermCore::Query(inner)) => subquery(inner),
+        Some(QueryTermCore::QuerySpecification(first)) => Source::Subquery(first.range()),
+        None => Source::Other,
     }
 }
 
@@ -133,6 +160,8 @@ pub(super) fn analyze(sql: &SQLCore, check: Option<&dyn Resolver>) -> Hosts {
     let mut w = Walker {
         hosts: Hosts::default(),
         frames: vec![Frame::default()],
+        selected: None,
+        subqueries: Default::default(),
         check,
         unchecked: false,
         call_args: false,
@@ -152,6 +181,9 @@ struct Walker<'r> {
     hosts: Hosts,
     // The statement's frame first, the innermost query's last.
     frames: Vec<Frame>,
+    // The last `SELECT`'s columns, and every `SELECT`'s by its start; `None` when unknown.
+    selected: Option<Columns>,
+    subqueries: std::collections::HashMap<usize, Option<Columns>>,
     check: Option<&'r dyn Resolver>,
     // Inside DDL or a statement for a foreign server, whose names are not this namespace's.
     unchecked: bool,
@@ -211,18 +243,77 @@ impl Walker<'_> {
         self.frames.push(frame);
     }
 
-    fn table(&mut self, name: Option<Name>, alias: Option<&AliasCore>) {
+    fn table(&mut self, source: Source, alias: Option<&AliasCore>) {
         if self.unchecked {
             return;
         }
         let alias = alias.map(|alias| text(&alias.name.0));
-        let columns = match (&name, self.check) {
-            (Some(name), Some(check)) => resolve::table(check, &self.frames, name),
+        // A CTE is its subquery, labeled by its name.
+        let cte = match &source {
+            Source::Table(Name { parts, .. }) if parts.len() == 1 => {
+                let ctes = self.frames.iter().rev().flat_map(|frame| &frame.ctes);
+                (ctes
+                    .clone()
+                    .find(|(cte, _)| cte.eq_ignore_ascii_case(&parts[0])))
+                .cloned()
+            }
+            _ => None,
+        };
+        let (source, alias) = match cte {
+            Some((name, source)) => (source, alias.or(Some(name))),
+            None => (source, alias),
+        };
+        let columns = match (&source, self.check) {
+            (Source::Table(name), Some(check)) => resolve::table(check, name),
+            (Source::Subquery(at), _) => self.subqueries.get(&at.start).cloned().flatten(),
             _ => None,
         };
         self.current()
             .tables
-            .push((TableRef { name, alias }, columns));
+            .push((TableRef { source, alias }, columns));
+    }
+
+    // The select list's column names: an alias, a column's own name, or those of `*`. Unknown
+    // with an expression that has no alias, which IRIS names.
+    fn select(&mut self, items: &[Ranged<SelectItemCore>]) {
+        let tables = &self.frames.last().expect("the query's frame").tables;
+        let star = |label: Option<&[String]>| {
+            let mut names = vec![];
+            for (table, columns) in tables {
+                if label.is_none_or(|label| resolve::labeled(table, label)) {
+                    let columns = columns.as_ref().filter(|columns| columns.complete)?;
+                    names.extend(columns.names.iter().cloned());
+                }
+            }
+            Some(names)
+        };
+        let column = |item: &SelectItemCore| match item {
+            SelectItemCore::Star(_) => star(None),
+            SelectItemCore::Expr {
+                alias: Some(alias), ..
+            } => Some(vec![text(&alias.name.0)]),
+            SelectItemCore::Expr { expr, alias: None } => match (&expr.first, &expr.rest[..]) {
+                (Either::Right(term), []) => match &term.ranged {
+                    ValueExpressionPrimaryCore::Column(ColumnReferenceCore::Str(label, ..)) => {
+                        star(Some(&[text(label)]))
+                    }
+                    // `%ID` comes out under the row ID's name.
+                    ValueExpressionPrimaryCore::Column(ColumnReferenceCore::Arr(name, arrows))
+                        if arrows.is_empty() =>
+                    {
+                        let name = text(name.parts().last()?);
+                        (!name.starts_with('%')).then(|| vec![name])
+                    }
+                    _ => None,
+                },
+                _ => None,
+            },
+        };
+        let names: Option<Vec<_>> = items.iter().map(|item| column(&item.ranged)).collect();
+        self.selected = names.map(|names| Columns {
+            names: names.concat(),
+            complete: true,
+        });
     }
 
     fn alias(&mut self, alias: &SQLIdentNonKeyword) {
@@ -268,7 +359,8 @@ impl Walker<'_> {
             );
         }
         if let Some(kind) = resolve::column_issue(&self.frames, &column) {
-            check.report(kind, &column.range);
+            let subqueries = resolve::subqueries(&self.frames, &column);
+            check.report_at(kind, &column.range, &subqueries);
         }
     }
 
@@ -641,18 +733,18 @@ mod tests {
             }
         }
 
-        fn procedure(&self, _: &str, name: &str) -> Lookup<ProcInfo> {
+        fn procedure(&self, _: &str, name: &str) -> Lookup<Option<ProcInfo>> {
             match name.to_ascii_uppercase().as_str() {
-                "T_COUNT" => Lookup::Found(ProcInfo {
+                "T_COUNT" => Lookup::Found(Some(ProcInfo {
                     is_query: false,
                     takes: 0,
                     variadic: false,
-                }),
-                "T_BYNAME" => Lookup::Found(ProcInfo {
+                })),
+                "T_BYNAME" => Lookup::Found(Some(ProcInfo {
                     is_query: true,
                     takes: 1,
                     variadic: false,
-                }),
+                })),
                 _ => Lookup::Missing,
             }
         }
@@ -677,8 +769,7 @@ mod tests {
             "SELECT Name AS N FROM Demo.T UNION SELECT Name FROM Demo.U ORDER BY N",
             // A branch with `TOP` orders its own rows first (measured on 2026.2).
             "SELECT Name AS Nn FROM Demo.T UNION SELECT TOP 1 Title AS Tt FROM Demo.U ORDER BY Tt ORDER BY Nn",
-            // A CTE's columns are not known, nor a view's.
-            "WITH C AS (SELECT Name FROM Demo.T) SELECT Nope FROM C",
+            // A view's columns are not known.
             "SELECT V.Nope FROM Demo.V",
             "SELECT Name FROM Demo.T t WHERE FOR SOME (Demo.U e) (e.Title = t.Name)",
             "INSERT INTO Demo.T (Name) SELECT Name FROM Demo.U",
@@ -695,6 +786,11 @@ mod tests {
         let wrong = [
             ("SELECT Name FROM Demo.Nope", "Demo.Nope", "A3261"),
             ("SELECT Nope FROM Demo.T", "Nope", "A7340"),
+            (
+                "WITH C AS (SELECT Name FROM Demo.T) SELECT Nope FROM C",
+                "Nope",
+                "A7340",
+            ),
             ("SELECT p.Age FROM Demo.U p", "p.Age", "A7340"),
             (
                 "SELECT Name FROM Demo.T p WHERE EXISTS (SELECT 1 FROM Demo.U u WHERE q.Name = 1)",
@@ -740,6 +836,110 @@ mod tests {
             let expected = format!("{code} at {}", text.find(at).unwrap());
             assert_eq!(reports(text), [expected], "{text}");
         }
+    }
+
+    // A context that tells no SQL names leaves open what its classes project: a name one of
+    // them may claim is not contested, and a call to it is checked no further.
+    #[test]
+    fn a_class_outside_the_workspace_claims_a_name_only_when_sql_names_are_told() {
+        use crate::bindings::{self, GuestWorkspace};
+        struct Base(bool);
+        impl crate::IrisContext for Base {
+            fn get_cls(&self, cls: &str) -> Result<Option<bindings::ClassInfo>, String> {
+                let rows = bindings::MemberInfo {
+                    doc: String::new(),
+                    name: "Rows".to_string(),
+                    aliases: vec![],
+                    deprecated: false,
+                    final_: false,
+                    kind: bindings::MemberKind::Query(bindings::Signature {
+                        normal: vec![],
+                        variadic: None,
+                        t: None,
+                        procedure_block: None,
+                        sql: Some(bindings::SqlProjection {
+                            procedure: true,
+                            ..Default::default()
+                        }),
+                    }),
+                    uri: None,
+                    origin: Some(cls.to_string()),
+                };
+                Ok((cls == "Test.Base").then(|| bindings::ClassInfo {
+                    name: cls.to_string(),
+                    members: vec![rows],
+                    ..Default::default()
+                }))
+            }
+            fn get_inc(&self, _: &str) -> Result<Option<bindings::Source>, String> {
+                Ok(None)
+            }
+            fn get_rtn(&self, _: &str) -> Result<Option<bindings::RoutineInfo>, String> {
+                Ok(None)
+            }
+            fn sql_names_declared(&self) -> bool {
+                self.0
+            }
+        }
+        for (told, expected) in [(false, vec![]), (true, vec!["A8823"])] {
+            let workspace = crate::Workspace::native(Some(Box::new(Base(told))), None);
+            let uri = "Sub.cls".to_string();
+            let sub = "Class Test.Sub Extends Test.Base {\nClassMethod Own(n) [ SqlName = Sub_Rows, SqlProc ] {\n &sql(SELECT Test.Sub_Rows(:n, 2) INTO :m)\n Write m\n}\n}\n";
+            workspace.open(uri.clone(), sub.to_string());
+            let codes: Vec<String> = (workspace.diagnostics(uri).into_iter())
+                .map(|diagnostic| diagnostic.code)
+                .collect();
+            assert_eq!(codes, expected, "SQL names told: {told}");
+        }
+    }
+
+    #[test]
+    fn of_two_documents_declaring_a_class_the_one_its_name_resolves_to_is_checked() {
+        use crate::bindings::GuestWorkspace;
+        let workspace = crate::Workspace::native(None, None);
+        let class = |members: &str| format!("Class Test.Bill {{\n{members}}}\n");
+        let net = "ClassMethod Net() [ SqlName = Total, SqlProc ] {}\n";
+        let tax = "ClassMethod Tax() [ SqlName = Total, SqlProc ] {}\n";
+        workspace.open("a.cls".to_string(), class(""));
+        workspace.open("b.cls".to_string(), class(&format!("{net}{tax}")));
+        for (uri, expected) in [("a.cls", vec!["A3717"]), ("b.cls", vec!["A8823", "A3717"])] {
+            let codes: Vec<String> = (workspace.diagnostics(uri.to_string()).into_iter())
+                .map(|diagnostic| diagnostic.code)
+                .collect();
+            assert_eq!(codes, expected, "{uri}");
+        }
+    }
+
+    // A class may project a table when its first superclass is one nobody can see, not when
+    // another is. IRIS refuses to compile either (ERROR #5373).
+    #[test]
+    fn a_first_superclass_nobody_can_see_may_give_a_class_a_table() {
+        use crate::bindings::GuestWorkspace;
+        let workspace = crate::Workspace::native(None, None);
+        let noted = |header: &str| format!("Class {header} {{\nProperty Note As %String;\n}}\n");
+        let read = "Class Test.Use {\nClassMethod Read() {\n &sql(SELECT Note INTO :a FROM Test.Local)\n &sql(SELECT Note INTO :b FROM Test.Late)\n Write a, b\n}\n}\n";
+        for (uri, text) in [
+            ("Local.cls", noted("Test.Local Extends Lib.Record")),
+            ("Plain.cls", "Class Test.Plain {\n}\n".to_string()),
+            (
+                "Late.cls",
+                noted("Test.Late Extends (Test.Plain, Lib.Record)"),
+            ),
+            ("Use.cls", read.to_string()),
+        ] {
+            workspace.open(uri.to_string(), text);
+        }
+        let missing: Vec<String> = (workspace.diagnostics("Use.cls".to_string()).into_iter())
+            .filter(|diagnostic| diagnostic.code == "A3261")
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+        assert_eq!(
+            missing,
+            [
+                "Table 'Test.Late' not found; the statement gets SQLCODE -30 when it runs; did you \
+                 mean: Test.Local?"
+            ]
+        );
     }
 
     fn names(occurrences: &[(String, bool)]) -> Vec<&str> {

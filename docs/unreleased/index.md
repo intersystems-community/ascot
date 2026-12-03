@@ -1,6 +1,6 @@
 # ascot diagnostics
 
-Every diagnostic ascot reports, from the checker's own definitions (`ascot diagnostics`). A code's page gives its severity and message, when it fires, what IRIS does with such code, what to change, and an example, in which a line ending in `//! A1234` is where that diagnostic lands. A code can be dropped or re-ranked with `-d`, as in `-d off:A1234`; see the README's Diagnostics Filter. The style rules are in STYLE.md, and [style.json](style.json) is the recommended style file: commands long and lowercase, functions and system variables long and uppercase.
+Every diagnostic ascot reports, from the checker's own definitions (`ascot diagnostics`). A code's page gives its severity and message, when it fires, what IRIS does with such code, what to change, and an example, in which a line ending in `//! A1234` is where that diagnostic lands. A code can be dropped or re-ranked with `-d`, as in `-d off:A1234`; see the README's Diagnostics Filter. The style rules are in STYLE.md, and [style.json](style.json) is the recommended style file: commands long and lowercase, functions and system variables long and uppercase, one tab per level of indentation.
 
 ## Errors
 
@@ -15,10 +15,10 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A2733](A2733.md) | $CASE needs a case:value arm or a :default after its target |
 | [A2746](A2746.md) | Property '{name}' is not MultiDimensional, so it stands for no variable here |
 | [A2797](A2797.md) | The macro '{name}' is undefined{suggestions} |
-| [A2957](A2957.md) | No {used} '{name}': no method or class query of the schema's package is SqlProc under that name |
+| [A2957](A2957.md) | No {used} '{name}': no method or class query of the schema's package is SqlProc under that name{suggestions} |
 | [A3119](A3119.md) | Member '{name}' is defined twice |
 | [A3139](A3139.md) | Cannot find member '{mem}' in {cls}{suggestions}{dynamic} |
-| [A3261](A3261.md) | Table '{table}' not found; the statement gets SQLCODE -30 when it runs |
+| [A3261](A3261.md) | Table '{table}' not found; the statement gets SQLCODE -30 when it runs{suggestions} |
 | [A3286](A3286.md) | '{action}' is not a valid $ZSTRIP action: {reason} |
 | [A3473](A3473.md) | The length of '{name}' must be a literal or a host variable; the statement fails when it runs |
 | [A3485](A3485.md) | {function} can't take the private variable '{name}' |
@@ -55,7 +55,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A7095](A7095.md) | This value is undefined{expr} |
 | [A7139](A7139.md) | Only $CASE's last argument may omit the value before its colon |
 | [A7217](A7217.md) | An offset cannot enter the procedure block at label '{label}' (IRIS: `<NOLINE>`) |
-| [A7340](A7340.md) | Field '{field}' not found in the applicable tables ({tables}); the statement gets SQLCODE -29 when it runs |
+| [A7340](A7340.md) | Field '{field}' not found in the applicable tables ({tables}); the statement gets SQLCODE -29 when it runs{suggestions} |
 | [A7342](A7342.md) | Argument {position} of {function} can't be left empty |
 | [A7415](A7415.md) | Argument default '{default}' is neither a literal nor an expression in braces, which IRIS refuses (ERROR #5559) |
 | [A7461](A7461.md) | No superclass of {cls} has a method '{method}' for ##super to call |
@@ -68,6 +68,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A8073](A8073.md) | Syntax error {scope}: {detail} |
 | [A8496](A8496.md) | Property '{name}' is not MultiDimensional, so it takes no subscripts |
 | [A8820](A8820.md) | SET $VECTOR needs its third argument, the type |
+| [A8823](A8823.md) | Stored procedure '{name}' is also projected from {kind} '{other}' |
 | [A8892](A8892.md) | Variable '{name}' is {ty1} in one branch but {ty2} in another |
 | [A8914](A8914.md) | Cannot reference instance member '{name}' from a class method |
 | [A9180](A9180.md) | Cannot assign {source} to '{name}' declared as {target} |
@@ -145,6 +146,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A6204](A6204.md) | '{name}' is a ByRef formal argument and gets a copy of the argument: an assignment the callee makes to it stays there, which may be intended |
 | [A8172](A8172.md) | ascot cannot confirm {what}: the IRIS environment in use carries no SQL names |
 | [A9360](A9360.md) | Cannot confirm '{mem}' exists on {on}{cls}: its hierarchy includes {unseen} |
+| [A9472](A9472.md) | This loop holds a label inside its braces; ascot does not check such a loop |
 
 ## Hints
 

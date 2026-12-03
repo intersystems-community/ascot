@@ -81,6 +81,9 @@ struct Shared<'a> {
     // Set once an `if` branch's checking failed partway (see `check_branch`): the deferred "never
     // read"/"never assigned" reports can't be trusted after that.
     incomplete: Cell<bool>,
+    // Set at a label inside braces, which ascot does not follow: a statement that no path
+    // reaches after it ends the body's check.
+    label_in_block: Cell<bool>,
 }
 
 struct LoopContext {
@@ -230,7 +233,7 @@ impl<'a> Flow<'a> {
 
     // Falls back to `current_range` for a `QuasiTypeError` that never picked up a more specific
     // one (e.g. it isn't tied to the expression currently being checked). A no-op during a
-    // loop's throwaway priming pass (see `WorkspaceEnv::suppress_soft_diagnostics`).
+    // quiet pass (see `WorkspaceEnv::suppress_soft_diagnostics`).
     pub(crate) fn add_soft_diagnostic(&self, err: QuasiTypeError) {
         self.shared.env.add_soft_error(err, self.current_range);
     }
@@ -250,16 +253,28 @@ impl<'a> Flow<'a> {
         })
     }
 
+    pub(crate) fn mark_label_in_block(&self) {
+        self.shared.label_in_block.set(true);
+    }
+
     pub(crate) fn mark_incomplete(&self) {
         self.shared.incomplete.set(true);
     }
 
-    // Runs `f` as a throwaway priming pass: nothing it reports or hints survives.
-    pub(crate) fn primed<T>(&mut self, env: &CodeEnv, f: impl FnOnce(&mut Self) -> T) -> T {
-        let was_suppressed = self.shared.env.suppress_soft_diagnostics();
-        let result = env.with_hints_suppressed(|| f(self));
-        self.shared.env.restore_soft_diagnostics(was_suppressed);
-        result
+    // A statement no path reaches ends the walk of its block, not the check: what follows the
+    // block is reached by the block's other ways out. `None` for such a walk.
+    pub(crate) fn dead_end<T>(&self, walked: Result<T, TypeError>) -> Result<Option<T>, TypeError> {
+        match walked {
+            Err(err)
+                if matches!(err.kind, TypeErrorKind::Unreachable)
+                    && !self.shared.label_in_block.get() =>
+            {
+                self.shared.env.soft_diagnostic(err);
+                self.mark_incomplete();
+                Ok(None)
+            }
+            walked => walked.map(Some),
+        }
     }
 
     // A label, held to `output` (see `LabelEntry::output`); an error handler starts from `join`,
@@ -270,10 +285,16 @@ impl<'a> Flow<'a> {
         range: bindings::Range,
         args: Vec<WithRange<NormalArg>>,
         output: OutputCell,
-        join: Option<Join>,
+        mut join: Option<Join>,
         body: &impl CheckCommand,
         next: Option<&OnceCell<OutputCell>>,
     ) -> Result<Effects, TypeError> {
+        // Another label of the block runs under the trap too, and its state is not in `join`.
+        if let Some(join) = &mut join
+            && !env.only_label()
+        {
+            join.bindings.widen(env);
+        }
         let handler = |flow: &mut Self| {
             let checked = body.check(env, flow);
             env.deposit_traps(flow.take_traps());
@@ -327,6 +348,7 @@ impl<'a> Flow<'a> {
                 self.share_output(next);
                 self.mark_incomplete();
             }
+            None if self.bindings.as_ref().is_some_and(|it| it.unseen) => {}
             None => self.add_soft_diagnostic(TypeErrorKind::MissingQuit.at(range).into()),
         }
         self.handle_void()
@@ -399,19 +421,19 @@ impl<'a> Flow<'a> {
             if let (Some(default), Some(ty)) = (&default, &ty)
                 && let Some(constant) = Const::from_literal(default)
             {
-                env.check_pattern(&PowerTy::Const(constant), ty, range, Some(&name));
+                env.check_pattern(&PowerTy::union(vec![constant]), ty, range, Some(&name));
             }
             let ty = ty.unwrap_or_default();
             let binding = {
                 let (assigned, subscript_assigned, new) = match mode {
                     None => {
                         reading_list.insert(Written::new(name.clone(), range), false);
-                        (ty.clone().into(), variadic.then_some(()), true)
+                        (ty.clone().into(), variadic.then_some(Ty::Any).into(), true)
                     }
-                    Some(RefMode::ByRef) => (ty.clone().into(), Some(()), false),
+                    Some(RefMode::ByRef) => (ty.clone().into(), MaybeTy::Plain(Ty::Any), false),
                     // The caller need not pass a value, so there is none until the body assigns
                     // one.
-                    Some(RefMode::Output) => (PowerTy::undefined(), Some(()), false),
+                    Some(RefMode::Output) => (PowerTy::undefined(), MaybeTy::Plain(Ty::Any), false),
                 };
                 if let Some(mode) = mode {
                     ref_params.push(RefParam {
@@ -466,7 +488,13 @@ impl<'a> Flow<'a> {
                     ..Traps::default()
                 },
             ),
-            None => (Bindings { bindings }, Traps::default()),
+            None => (
+                Bindings {
+                    bindings,
+                    unseen: false,
+                },
+                Traps::default(),
+            ),
         };
         let mut flow = Self {
             shared: Rc::new(Shared {
@@ -484,6 +512,7 @@ impl<'a> Flow<'a> {
                 // A handler, or any nested label, may hand what it assigns on to another label or
                 // back to its block, so its deferred reports can't be trusted.
                 incomplete: Cell::new(is_handler || (may_exist && procedure_block)),
+                label_in_block: Cell::new(false),
             }),
             bindings: Some(bindings),
             loop_context: None,
@@ -493,7 +522,8 @@ impl<'a> Flow<'a> {
             detached: false,
         };
         handler(&mut flow)?;
-        if flow.bindings.is_some() && auto_return {
+        // A loop that was not checked may never be left.
+        if flow.bindings.as_ref().is_some_and(|it| !it.unseen) && auto_return {
             flow.handle_return(WithRange::new(None, bindings::Range::point(range.end)))?;
         }
         // Deferred until every split flow has run: still `false` means never read.
@@ -554,9 +584,14 @@ impl<'a> Flow<'a> {
         env: &CodeEnv,
         handler: impl Fn(&mut Self) -> Result<(), TypeError>,
     ) -> Result<(), QuasiTypeError> {
+        self.bindings()?;
         let before = self.split();
         let outer = self.loop_context.replace(LoopContext::new(range));
-        let result = self.run_loop_passes(range, infinite, env, &before, handler);
+        // A label inside braces earlier in the body ends the check at a dead statement; not in
+        // a loop, whose passes decide what stays unreachable.
+        let label = self.shared.label_in_block.replace(false);
+        let result = self.run_loop_passes(range, infinite, env, handler);
+        self.shared.label_in_block.set(label);
         // Restored even when a pass failed: an enclosing `if` branch may swallow that failure
         // (`check_branch`) and carry on, and a leaked context would then trip its `merge`.
         let quits = std::mem::replace(&mut self.loop_context, outer).map(|context| context.quits);
@@ -573,22 +608,40 @@ impl<'a> Flow<'a> {
         range: bindings::Range,
         infinite: bool,
         env: &CodeEnv,
-        before: &Self,
         handler: impl Fn(&mut Self) -> Result<(), TypeError>,
     ) -> Result<(), QuasiTypeError> {
-        self.primed(env, &handler)?;
-        // Run the body a second time, starting with union of all continue and the before
-        self.merge_continues(range)?;
-        self.merge_bindings(before.bindings.clone())
-            .with_range(|| range)?;
-        self.loop_context = Some(LoopContext::new(range));
-        handler(self)?;
-        // A `Continue` heads back to the loop head just like falling off the end of the body.
-        self.merge_continues(range)?;
-        if infinite {
-            self.bindings = None;
+        // Each pass is an iteration: the first from the state before the loop, the next from
+        // that joined with what the passes before it left at the head, until nothing is new.
+        let state = |flow: &Self| {
+            let active = flow.traps.active.clone();
+            (flow.bindings.clone(), active, flow.new_all, flow.detached)
+        };
+        let (start, mut heads) = (env.pass_mark(), vec![]);
+        loop {
+            heads.push(state(self));
+            let (mark, incomplete) = (env.pass_mark(), self.shared.incomplete.get());
+            let last = handler(self).and_then(|()| {
+                // A `Continue` heads back to the loop head like falling off the end of the body.
+                self.merge_continues(range)?;
+                let head = heads.last().and_then(|head| head.0.clone());
+                let end = std::mem::replace(&mut self.bindings, head);
+                self.merge_bindings(end.clone()).with_range(|| range)?;
+                // An earlier head counts: two classes that extend each other join to either one.
+                let last = heads.contains(&state(self));
+                if last {
+                    self.bindings = end.filter(|_| !infinite);
+                }
+                Ok(last)
+            });
+            let ended = last.as_ref().ok().copied();
+            env.end_pass(start[0], mark, heads.len() == 1, ended);
+            if last? {
+                return Ok(());
+            }
+            // What this pass found dead the next may reach; only the last pass's `Quit`s leave.
+            self.shared.incomplete.set(incomplete);
+            self.loop_context = Some(LoopContext::new(range));
         }
-        Ok(())
     }
 
     pub(crate) fn merge_continues(&mut self, range: bindings::Range) -> Result<(), TypeError> {
@@ -674,12 +727,10 @@ impl<'a> Flow<'a> {
                 }
                 false_branch
             }
-            // A bare `$DATA`-style case value is truthy exactly when it isn't 0.
-            PowerTy::Case { target, .. } => self.split_on(PowerTy::bind(*target), report),
-            // Never during priming: deadness here reflects pre-loop bindings a real iteration
-            // can still widen (e.g. `Const("")` reassigned in the body), so killing a branch
-            // now would wrongly cut the priming walk short.
-            PowerTy::Const(c) if !self.shared.env.soft_diagnostics_suppressed() => {
+            // Never in a quiet pass, which is there to see every assignment the code can make.
+            ty if let Some(c) = ty.as_const()
+                && !self.shared.env.soft_diagnostics_suppressed() =>
+            {
                 self.settle(c.truthy(), report)
             }
             PowerTy::Union(fst, snd, rst) if !self.shared.env.soft_diagnostics_suppressed() => {
@@ -720,7 +771,7 @@ impl<'a> Flow<'a> {
         self.merge_bindings(them.bindings)?;
         let undeclared = self.undeclared();
         self.traps.merge(them.traps, self.shared.env, &undeclared)?;
-        self.new_all |= them.new_all;
+        self.new_all &= them.new_all;
         self.detached |= them.detached;
         match (&mut self.loop_context, them.loop_context) {
             (Some(mine), Some(theirs)) => {
@@ -784,7 +835,8 @@ impl<'a> Flow<'a> {
             .clone();
         let checked = match (&established.it, it) {
             (Some(wanted), Some(actual)) => {
-                self.shared.env.check_value(&actual, wanted, range, None)
+                self.shared.env.check_value(&actual, wanted, range, None);
+                Ok(())
             }
             (Some(wanted), None) => Err(QuasiTypeError::return_nothing_for_x(
                 wanted.clone(),
@@ -893,7 +945,9 @@ impl<'a> Flow<'a> {
 
     fn lookup(&mut self, name: String) -> Result<&mut Binding, QuasiTypeError> {
         let undeclared = self.undeclared();
-        Ok(self.bindings()?.bindings.entry(name).or_insert(undeclared))
+        let bindings = self.bindings()?;
+        let unbound = bindings.unbound(&undeclared);
+        Ok(bindings.bindings.entry(name).or_insert(unbound))
     }
 
     // The binding of a name this flow has not seen: private in a procedure block, public outside
@@ -944,7 +998,7 @@ impl<'a> Flow<'a> {
         // Like `Kill`: undefined until set again.
         binding.assigned = PowerTy::undefined();
         binding.assigned_at = HashSet::new();
-        binding.subscript_assigned = None;
+        binding.subscript_assigned = MaybeTy::Undefined;
         if let Some(previous) = previous {
             self.add_soft_diagnostic(
                 TypeError::redundant_new(name, range, Location::new(uri, previous)).into(),
@@ -979,7 +1033,7 @@ impl<'a> Flow<'a> {
             binding.new_at = Some(range);
             binding.assigned = PowerTy::undefined();
             binding.assigned_at = HashSet::new();
-            binding.subscript_assigned = None;
+            binding.subscript_assigned = MaybeTy::Undefined;
         }
         self.new_all = true;
         Ok(())
@@ -989,6 +1043,15 @@ impl<'a> Flow<'a> {
         for name in self.other_names(&[])? {
             self.invalidate(Local::bare(name), Ty::Any.into())?;
         }
+        self.new_all = false;
+        Ok(())
+    }
+
+    // What a loop that is not checked leaves behind: any name may hold any value.
+    pub(crate) fn forget_all(&mut self) -> Result<(), QuasiTypeError> {
+        self.invalidate_all()?;
+        self.bindings()?.unseen = true;
+        self.mark_incomplete();
         Ok(())
     }
 
@@ -1021,7 +1084,11 @@ impl<'a> Flow<'a> {
         name: String,
         ty: WithRange<Ty>,
     ) -> Result<(), QuasiTypeError> {
-        self.lookup(name)?.declared = Some(ty);
+        let binding = self.lookup(name)?;
+        if !binding.private && binding.assigned == Ty::Any.into() {
+            binding.assigned = ty.it.clone().into();
+        }
+        binding.declared = Some(ty);
         Ok(())
     }
 
@@ -1057,30 +1124,19 @@ impl<'a> Flow<'a> {
         let binding = self.lookup(name.clone())?;
         let new = binding.new;
         if subs.is_empty() {
-            let declared = binding
-                .declared
-                .as_ref()
-                .map_or(&Ty::Any, |declared| &declared.it);
-            env.check_value(&ty, declared, range, Some(name.clone()))?;
-            if let PowerTy::Plain(MaybeTy::Plain(value) | MaybeTy::Maybe(value)) = &mut ty
-                && (*value == Ty::Any || !env.can_assign_to(value, declared))
-            {
-                *value = declared.clone();
-            }
-            binding.assigned = ty;
+            binding.assign(env, &name, ty, range);
             binding.assigned_at = HashSet::from([range]);
             binding.incoming = false;
             // `or_insert`, not a blind `insert`: the only way this exact (name, range) pair is
-            // set twice is the loop body being simulated twice (throwaway pass, then real) — if
-            // the throwaway write was already marked read, that must survive the real pass
-            // re-executing the same `Set`.
+            // set twice is a loop body walked once per pass — if an earlier pass's write was
+            // already marked read, that must survive a later pass re-executing the same `Set`.
             self.shared
                 .reading_list
                 .borrow_mut()
                 .entry(Written::new(name.clone(), range))
                 .or_insert(false);
         } else {
-            binding.subscript_assigned = Some(());
+            binding.subscript_assigned = MaybeTy::Plain(Ty::Any);
         }
         self.note_write(&name, new);
         Ok(())
@@ -1120,13 +1176,15 @@ impl<'a> Flow<'a> {
         let node = match source.to_maybe_ty(env) {
             MaybeTy::Undefined => None,
             MaybeTy::Plain(_) => Some(source),
-            MaybeTy::Maybe(_) => Some(env.merge_power_ty(self.handle_get(local.clone())?, source)),
+            MaybeTy::Maybe(ty) => {
+                Some(env.merge_power_ty(self.handle_get(local.clone())?, ty.into()))
+            }
         };
         if let Some(node) = node {
             self.handle_set(local.clone(), node, range)?;
         }
         let binding = self.lookup(local.name.clone())?;
-        binding.subscript_assigned = Some(());
+        binding.subscript_assigned = MaybeTy::Plain(Ty::Any);
         let is_new = binding.new;
         if is_new != Some(true) {
             self.shared.creates.borrow_mut().insert(local.name);
@@ -1137,8 +1195,8 @@ impl<'a> Flow<'a> {
     // A callee may have mutated this variable on our behalf — not a real assignment in the
     // caller's source, so it doesn't need a fresh read to avoid the "unread" lint. Still counts
     // as consuming whatever was pending, and marks the subscript as assigned since every call
-    // site wants both. Ignores `local.subs`: a callee-mutated variable is invalidated wholesale
-    // either way.
+    // site wants both. A subscripted `local` is a node: the variable itself keeps what it held
+    // (measured: after `$LISTDATA(l, 1, x(1))`, `$DATA(x)` is 10).
     pub(crate) fn invalidate(&mut self, local: Local, ty: PowerTy) -> Result<(), QuasiTypeError> {
         self.invalidate_used(local, ty, RefUse::Ref)
     }
@@ -1162,9 +1220,12 @@ impl<'a> Flow<'a> {
         self.note_ref_param(&local.name, used)?;
         self.note_ref_param(&local.name, RefUse::Set)?;
         self.read(&local.name)?;
+        let (env, range) = (self.shared.env, self.current_range);
         let binding = self.lookup(local.name.clone())?;
-        binding.assigned = ty;
-        binding.subscript_assigned = Some(());
+        if local.subs.is_empty() {
+            binding.assign(env, &local.name, ty, range);
+        }
+        binding.subscript_assigned = MaybeTy::Plain(Ty::Any);
         let new = binding.new;
         // Delegating one of our own `Output` params to a callee (`Do Other(.x)`) counts as
         // assigning it — the callee is trusted to write it, same as any other by-ref/output arg.
@@ -1181,7 +1242,7 @@ impl<'a> Flow<'a> {
             let binding = self.lookup(local.name)?;
             binding.assigned = PowerTy::undefined();
             binding.assigned_at = HashSet::new();
-            binding.subscript_assigned = None;
+            binding.subscript_assigned = MaybeTy::Undefined;
             binding.incoming = false;
         }
         Ok(())
@@ -1199,10 +1260,20 @@ impl<'a> Flow<'a> {
         Ok(())
     }
 
-    pub(crate) fn read_write_publics(&mut self) -> Result<(), QuasiTypeError> {
-        for name in self.bindings()?.names_where(|_, b| !b.private) {
-            self.invalidate(Local::bare(name), Ty::Any.into())?;
+    // `dead_is_error`: whether a call that no path reaches is reported from here.
+    pub(crate) fn read_write_publics(&mut self, dead_is_error: bool) -> Result<(), QuasiTypeError> {
+        if !dead_is_error && !self.is_live() {
+            return Ok(());
         }
+        for name in self.bindings()?.names_where(|_, b| !b.private) {
+            // A callee may read what a `ByRef` formal brought in; an `Output` one brings nothing.
+            let by_ref = |p: &RefParam| p.name == name && p.mode == RefMode::ByRef;
+            let by_ref = self.shared.ref_params.borrow().iter().any(by_ref);
+            let used = if by_ref { RefUse::Ref } else { RefUse::Set };
+            self.invalidate_used(Local::bare(name.clone()), Ty::Any.into(), used)?;
+            self.lookup(name)?.incoming = false;
+        }
+        self.new_all = false;
         Ok(())
     }
 
@@ -1270,10 +1341,11 @@ impl<'a> Flow<'a> {
         let binding = self.lookup(name)?;
         Ok(if subs.is_empty() {
             binding.assigned.clone()
-        } else if let Some(()) = binding.subscript_assigned {
-            Ty::Any.into()
         } else {
-            PowerTy::undefined()
+            let nodes = binding.subscript_assigned.clone();
+            // Individual subscripts aren't tracked: past a read or probe of one, all count as set.
+            binding.subscript_assigned = nodes.maybe_defined().cloned().into();
+            nodes.into()
         })
     }
 
@@ -1288,7 +1360,7 @@ impl<'a> Flow<'a> {
     }
 
     pub(crate) fn subscriptable(&mut self, name: &str) -> Result<bool, QuasiTypeError> {
-        Ok(self.lookup(name.to_string())?.subscript_assigned.is_some())
+        Ok(self.lookup(name.to_string())?.subscript_assigned != MaybeTy::Undefined)
     }
 
     pub(crate) fn declared_ty(&mut self, name: &str) -> Result<Option<Ty>, QuasiTypeError> {
@@ -1300,14 +1372,14 @@ impl<'a> Flow<'a> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Binding {
     declared: Option<WithRange<Ty>>,
     assigned: PowerTy,
     // A set: both sides of a merge usually carry the same pending writes, and a `Vec` doubling
     // on every `If` merge under nested loops is exponential (#42).
     assigned_at: HashSet<bindings::Range>,
-    subscript_assigned: Option<()>,
+    subscript_assigned: MaybeTy,
     private: bool,
     // `None` means two merged branches disagree on whether this was `New`'d.
     new: Option<bool>,
@@ -1326,6 +1398,22 @@ pub(crate) fn is_percent_variable(name: &str) -> bool {
 }
 
 impl Binding {
+    fn assign(&mut self, env: &WorkspaceEnv, name: &str, mut ty: PowerTy, range: bindings::Range) {
+        let declared = self
+            .declared
+            .as_ref()
+            .map_or(&Ty::Any, |declared| &declared.it);
+        env.check_value(&ty, declared, range, Some(name.to_string()));
+        if matches!(ty.to_ty(env), Ok(value) if !env.can_assign_to(&value, declared)) {
+            ty = declared.clone().into();
+        } else if let PowerTy::Plain(MaybeTy::Plain(value) | MaybeTy::Maybe(value)) = &mut ty
+            && (*value == Ty::Any || !env.can_assign_to(value, declared))
+        {
+            *value = declared.clone();
+        }
+        self.assigned = ty;
+    }
+
     fn public(range: bindings::Range) -> Binding {
         Binding {
             assigned_at: HashSet::from([range]),
@@ -1342,7 +1430,7 @@ impl Binding {
                 PowerTy::undefined()
             },
             assigned_at: HashSet::new(),
-            subscript_assigned: exists.then_some(()),
+            subscript_assigned: exists.then_some(Ty::Any).into(),
             private,
             new: Some(new),
             new_at: None,
@@ -1381,7 +1469,8 @@ impl Binding {
             declared,
             assigned: env.merge_power_ty(self.assigned, that.assigned),
             assigned_at: pending,
-            subscript_assigned: self.subscript_assigned.or(that.subscript_assigned),
+            subscript_assigned: env
+                .merge_maybe_ty(self.subscript_assigned, that.subscript_assigned),
             private: self.private,
             new,
             new_at,
@@ -1390,18 +1479,38 @@ impl Binding {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Bindings {
     bindings: HashMap<String, Binding>,
+    // Past a loop that was not checked, which may have set a name that is not bound here.
+    unseen: bool,
 }
 
 impl Bindings {
+    fn unbound(&self, undeclared: &Binding) -> Binding {
+        match self.unseen {
+            true => Binding::undeclared(undeclared.private, true, undeclared.new == Some(true)),
+            false => undeclared.clone(),
+        }
+    }
+
     fn names_where(&self, keep: impl Fn(&String, &Binding) -> bool) -> Vec<String> {
         self.bindings
             .iter()
             .filter(|(name, binding)| keep(name, binding))
             .map(|(name, _)| name.clone())
             .collect()
+    }
+
+    // What each name holds becomes unknown; only a sure value is still known to exist.
+    fn widen(&mut self, env: &WorkspaceEnv<'_>) {
+        for binding in self.bindings.values_mut() {
+            let any = match binding.assigned.to_maybe_ty(env) {
+                MaybeTy::Plain(_) => MaybeTy::Plain(Ty::Any),
+                _ => MaybeTy::Maybe(Ty::Any),
+            };
+            binding.assigned = any.into();
+        }
     }
 
     // Merges another path's state in: a name bound on one side only is undeclared on the other.
@@ -1422,17 +1531,14 @@ impl Bindings {
             .cloned()
             .collect();
         for name in all_names {
-            let this_binding = self
-                .bindings
-                .remove(&name)
-                .unwrap_or_else(|| undeclared.clone());
-            let that_binding = that
-                .bindings
-                .remove(&name)
-                .unwrap_or_else(|| undeclared.clone());
+            let this_binding =
+                (self.bindings.remove(&name)).unwrap_or_else(|| self.unbound(undeclared));
+            let that_binding =
+                (that.bindings.remove(&name)).unwrap_or_else(|| that.unbound(undeclared));
             let merged = this_binding.merge(that_binding, env, &name)?;
             self.bindings.insert(name, merged);
         }
+        self.unseen |= that.unseen;
         Ok(())
     }
 
