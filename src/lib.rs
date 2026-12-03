@@ -1218,7 +1218,12 @@ impl bindings::GuestWorkspace for Workspace {
 
     fn close(&self, uri: String) -> Vec<String> {
         let mut this = self.borrow_mut();
-        let path = uri.split(['?', '#']).next().unwrap_or(&uri);
+        // As `uri_path`: a file path has no query or fragment, so its `?` and `#` are its own.
+        let scheme = |(scheme, _): (&str, _)| scheme.len() > 1 && !scheme.contains(['/', '\\']);
+        let path = match uri.split_once(':').is_some_and(scheme) {
+            true => uri.split(['?', '#']).next().unwrap_or(&uri),
+            false => &uri,
+        };
         let root = match path.split_once(':') {
             Some((scheme, rest)) if !scheme.contains(['/', '\\']) => {
                 path.len() - rest.strip_prefix("//").unwrap_or(rest).len()
@@ -2263,6 +2268,18 @@ mod tests {
         for directory in ["isfs://srv:ns?project=p", "isfs://srv:ns/?project=p"] {
             assert_eq!(left(directory), docs[3..], "{directory}");
         }
+    }
+
+    #[test]
+    fn close_keeps_the_hash_and_question_mark_of_a_file_path() {
+        let workspace = Workspace::new();
+        for doc in ["/w/a/X.cls", "/w/a#b/Y.cls", "c:/w/a?b/Z.cls"] {
+            workspace.open(doc.to_string(), "Class Pkg.A {\n}\n".to_string());
+        }
+        workspace.close("/w/a#b".to_string());
+        assert_eq!(workspace.uris(), ["/w/a/X.cls", "c:/w/a?b/Z.cls"]);
+        workspace.close("c:/w/a?b".to_string());
+        assert_eq!(workspace.uris(), ["/w/a/X.cls"]);
     }
 
     #[test]
