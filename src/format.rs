@@ -957,7 +957,7 @@ impl<'a> Pass<'a> {
         {
             let kind = TypeErrorKind::BracelessControlFlow { keyword: kw.full };
             let at = kw.start..kw.start + kw.text.len();
-            let fix = end.map_or(vec![], |end| self.for_braces(body, end, ctx));
+            let fix = end.map_or(vec![], |end| self.for_braces(body, kw.start..end, ctx));
             ctx.braced |= !fix.is_empty();
             self.report_fix(kind, at.clone(), at, fix);
         }
@@ -972,7 +972,7 @@ impl<'a> Pass<'a> {
     fn for_braces(
         &mut self,
         body: Option<&Ranged<Block>>,
-        end: usize,
+        Span { start: from, end }: Span,
         ctx: Ctx,
     ) -> Vec<Option<Edit>> {
         let commands: Vec<_> = match body.map(|body| &**body) {
@@ -983,8 +983,10 @@ impl<'a> Pass<'a> {
         let gap = start..commands.first().map_or(end, |first| first.start);
         let blank = self.units(gap.clone());
         let blank = blank.is_some_and(|units| units.iter().all(is_blank));
-        // An `Else` on the next line is read as part of an `If` on this one, which IRIS ends here.
-        let ends = self.base + end <= self.line(start).end;
+        // IRIS ends a brace-less `For` with its line (measured: one whose text continues on the
+        // next line is refused, and compiles once it has its block), and an `Else` on the next
+        // line is read as part of an `If` on this one.
+        let ends = self.base + end <= self.line(from).end;
         if ctx.braced || ctx.dots || !blank || !ends || self.behind_kept(start) {
             return vec![];
         }
