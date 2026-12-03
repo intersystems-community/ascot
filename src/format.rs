@@ -328,15 +328,14 @@ impl<'a> Pass<'a> {
         self.report_fix(kind, at, spot, edit.into_iter().collect());
     }
 
-    // The same for a fix of several edits: one that is not the document's leaves the finding out.
+    // The same for a fix of several edits: one that is not the document's leaves no fix.
     fn report_fix(&mut self, kind: TypeErrorKind, at: Span, spot: Span, fix: Vec<Option<Edit>>) {
         let (at, spot) = (self.expanded(at), self.expanded(spot));
         if self.behind_call(at.start) {
             return;
         }
-        let found = Finding::of(Some(self.map), kind, at, spot, None);
-        if let (Some(mut finding), Some(edits)) = (found, fix.into_iter().collect()) {
-            finding.edits = edits;
+        if let Some(mut finding) = Finding::of(Some(self.map), kind, at, spot, None) {
+            finding.edits = fix.into_iter().collect::<Option<_>>().unwrap_or_default();
             self.findings.push(finding);
         }
     }
