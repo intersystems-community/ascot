@@ -122,8 +122,10 @@ impl Declarations {
 
     #[cfg(any(feature = "declare", test))]
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let text = serde_json::to_string(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        serde_json::to_writer(&mut gz, self).map_err(|e| e.to_string())?;
+        let bytes = gz.finish().map_err(|e| e.to_string())?;
+        std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 }
 
@@ -145,6 +147,7 @@ mod tests {
     fn declaration_file(name: &str, declarations: &Declarations) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("ascot-{name}-{}.json", std::process::id()));
         declarations.save(&path).unwrap();
+        assert!(std::fs::read(&path).unwrap().starts_with(&[0x1f, 0x8b]));
         path
     }
 
