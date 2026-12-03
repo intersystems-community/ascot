@@ -26,9 +26,9 @@ A style is a JSON file passed with `--style <file>` to `ascot analyze`, `format`
 
 ## What format fixes
 
-`ascot format`, the editor's formatting and the quick fixes rewrite what the keyword `form` and `case` rules, `spaceAfterComma`, `indent` and the brace rules report, unless the [diagnostics filter](README.md#diagnostics-filter) switches the finding off. Every other rule is reported only.
+`ascot format`, the editor's formatting and the quick fixes fix five kinds of finding: keyword `form` and `case`, `spaceAfterComma`, `indent`, `openBrace` and `closeBrace`. A finding the [diagnostics filter](README.md#diagnostics-filter) switches off is not fixed. Every other rule is reported only.
 
-A brace fix adds or removes a line, so it is offered only where no `Label+offset` can reach: in a class's procedure-block method, unless a method that is none comes after it by name, and in a routine's procedure that no label, command line or comment line outside a procedure follows.
+A brace fix adds or removes a line, so it is offered only where no `Label+offset` can reach: in a class, a procedure-block method with no other kind of method after it in name order; in a routine, a procedure with no label, command line or comment line outside a procedure after it.
 
 One that adds a line also needs `indent.unit`, or the editor's own unit, to indent it. One that joins lines moves the brace around a `//` or `;` comment where it can (`If x { // why`) and is not offered otherwise.
 
@@ -38,12 +38,12 @@ These are neither reported nor rewritten:
 
 - What a macro generates, a macro call's arguments and `##lit(...)`.
 - A line that `#if` drops and an abstract method's body: IRIS compiles neither.
-- The rest of a method or routine after a macro call, `#include` or `#if` that ascot cannot resolve: what IRIS compiles there is unsure.
-- Function names, system variables and commas in code no path reaches; `analyze` reports the cause.
-- For `indent`: embedded SQL or HTML, `#;` comments, a `///` comment at column 0 and the inner lines of a `/* */` comment.
-- For the brace rules: a block on the line of a brace-less `If`, `Else` or `For`: IRIS compiles it only on that line.
+- The rest of a method or routine after a macro call, `#include` or `#if` that ascot cannot resolve.
+- Function names, system variables and commas in code no path reaches or after an error that stops a method's check; `analyze` reports the cause.
+- For `indent`: embedded SQL or HTML, `#;` comments, a `///` comment at column 0 and a `/* */` comment of several lines.
+- For the brace rules: a block on the line of a brace-less `If`, `Else` or `For`, which IRIS compiles only on that line.
 
-A fix that would make a line longer than IRIS takes (32,767 characters in a class, 65,535 in a routine) is not offered.
+A fix that would make a line longer than IRIS accepts is not offered.
 
 ## Version
 
@@ -51,7 +51,7 @@ A fix that would make a line longer than IRIS takes (32,767 characters in a clas
 
 | Version | Since ascot | What it holds |
 |---|---|---|
-| `0.1.0` | 0.8.0 | Every key on this page. `requireDescription.minBodyLines` became `minBodyCommands`; the old key is refused. |
+| `0.1.0` | 0.8.0 | Every key on this page. `requireDescription.minBodyLines` became `minBodyCommands`. |
 
 ascot reads every version whose first two numbers are its own (from `1.0.0` on, the first number) and refuses any other:
 
@@ -63,7 +63,7 @@ A style without `version` is read as `"0.1.0"`. An unknown key or value is refus
 
 ## Keywords
 
-`command` applies to every command, `function` to every intrinsic function, `variable` to every system variable. Adding a keyword's full name, capitalized and without `$`, overrides it field by field for that keyword: `commandDo`, `functionListbuild`, `variableHorolog`.
+`command` applies to every command, `function` to every intrinsic function, `variable` to every system variable. A key with one keyword's full name appended, capitalized and without `$`, overrides single fields for that keyword: `commandDo`, `functionListbuild`, `variableHorolog`.
 
 | Field, code | Values | Reports |
 |---|---|---|
@@ -81,10 +81,10 @@ A style without `version` is read as `"0.1.0"`. An unknown key or value is refus
 | `conditionAnd` [S7442](docs/unreleased/S7442.md) | `double-ampersand`, `comma` | Conditions of `If`, `ElseIf` and `While` joined the other way: `If a, b` under `double-ampersand`, `If a && b` under `comma`. An `&&` with `\|\|` after it is exempt. |
 | `maxNewPerBlock` [S3918](docs/unreleased/S3918.md) | count | Each `New` past the count in one body or `{ }` block. |
 | `maxCommandsPerLine` [S5260](docs/unreleased/S5260.md) | count | Each command past the count on one line. A brace-less `If`, `Else` or `For` with what it governs is one. |
-| `requireDescription.minBodyCommands` [S7126](docs/unreleased/S7126.md) | count | A method, or a routine label with an argument list, of at least that many commands and no description: `///` or comment lines right above it. Commands in blocks count; a macro call is one. Private methods are exempt. |
+| `requireDescription.minBodyCommands` [S7126](docs/unreleased/S7126.md) | count | A method, or a routine label with an argument list, of at least that many commands and no description: `///` lines right above a method, comment lines right above a label. Commands in blocks count. Private methods are exempt. |
 | `openBrace.newlineBefore` [S8215](docs/unreleased/S8215.md) | boolean | `true`: a block's `{` on its own line. `false`: `If x {`. |
 | `openBrace.newlineAfter` [S4933](docs/unreleased/S4933.md) | boolean | `true`: the first command on the line after `{`. `false`: on the same. |
 | `closeBrace.newlineBefore` [S3627](docs/unreleased/S3627.md) | boolean | `true`: `}` on its own line. `false`: on the last command's. |
 | `closeBrace.newlineAfter` [S9048](docs/unreleased/S9048.md) | boolean | `false`: `} Else {`. `true`: `Else`, `ElseIf` or `Catch` on the next line. |
-| `spaceAfterComma` [S5583](docs/unreleased/S5583.md) | boolean | `true`: one space after a list's comma, none before (`$lb(1, 2)`). `false`: none on either side. A comma beside an omitted argument or a line break is exempt. |
-| `indent.unit` [S6829](docs/unreleased/S6829.md) | one level: spaces or a tab | A line whose first command, comment, `{` or `}` isn't at its depth. A method's or label's commands sit one level in; each `{ }` block adds one, its braces at the block's own depth. A line that continues a command, parentheses or a JSON literal sits one level deeper than the line that began it, a closing bracket level with it. |
+| `spaceAfterComma` [S5583](docs/unreleased/S5583.md) | boolean | `true`: one space after a list's comma, none before (`$lb(1, 2)`, `If a, b`). `false`: none on either side. A comma beside an omitted argument or a line break is exempt. |
+| `indent.unit` [S6829](docs/unreleased/S6829.md) | one level: spaces or a tab | A line whose first command, comment, `{` or `}` isn't at its depth. A method's or label's commands sit one level in; each `{ }` block adds one, its braces level with the command that owns it. A line that continues a command, parentheses or a JSON literal sits one level deeper than the line that began it, a closing bracket level with it. |
