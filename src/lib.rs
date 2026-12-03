@@ -1217,7 +1217,33 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     fn close(&self, uri: String) -> Vec<String> {
-        self.borrow_mut().remove_uri(&uri)
+        let mut this = self.borrow_mut();
+        // As `uri_path`: a file path has no query or fragment, so its `?` and `#` are its own.
+        let scheme =
+            |(scheme, _): (&str, _)| scheme.len() > 1 && !scheme.contains(['/', '\\', '?', '#']);
+        let path = match uri.split_once(':').is_some_and(scheme) {
+            true => uri.split(['?', '#']).next().unwrap_or(&uri),
+            false => &uri,
+        };
+        let root = match path.split_once(':') {
+            Some((scheme, rest)) if !scheme.contains(['/', '\\']) => {
+                path.len() - rest.strip_prefix("//").unwrap_or(rest).len()
+            }
+            _ => 0,
+        };
+        let (root, rest) = path.split_at(root);
+        let directory = format!("{root}{}/", rest.trim_end_matches('/'));
+        let under: Vec<String> = (this.doc_cache.keys())
+            .filter(|doc| !rest.is_empty() && doc.starts_with(&directory))
+            .cloned()
+            .collect();
+        let mut affected = this.remove_uri(&uri);
+        for doc in under {
+            affected.extend(this.remove_uri(&doc));
+        }
+        affected.sort();
+        affected.dedup();
+        affected
     }
 
     fn set_env(&self, env: Vec<bindings::Env>) -> Result<Vec<String>, String> {
@@ -2200,6 +2226,86 @@ mod tests {
             "this is not ObjectScript at all {{{".to_string(),
         );
         assert!(workspace.diagnostics(uri).is_empty());
+    }
+
+    #[test]
+    fn close_removes_every_document_under_a_directory() {
+        let workspace = Workspace::new();
+        let class = |name: &str| format!("Class {name} {{\nClassMethod M() {{\n quit\n}}\n}}\n");
+        workspace.open("file:///w/a/One.cls".to_string(), class("a.One"));
+        workspace.open("file:///w/a/b/Two.cls".to_string(), class("a.b.Two"));
+        workspace.open("file:///w/ab/Three.cls".to_string(), class("ab.Three"));
+        let affected = workspace.close("file:///w/a".to_string());
+        assert!(affected.contains(&"file:///w/a/b/Two.cls".to_string()));
+        assert_eq!(workspace.uris(), ["file:///w/ab/Three.cls"]);
+        workspace.close("file:///w/ab/".to_string());
+        assert!(workspace.uris().is_empty());
+    }
+
+    #[test]
+    fn close_ignores_the_query_and_fragment_of_a_directory() {
+        let docs = [
+            "isfs://srv:ns/Pkg/A.cls?project=p",
+            "isfs://srv:ns/Pkg/Sub/B.cls?project=p",
+            "isfs://srv:ns/Other/C.cls?project=p",
+            "isfs://srv:other/Pkg/D.cls?project=p",
+        ];
+        let left = |directory: &str| {
+            let workspace = Workspace::new();
+            for doc in docs {
+                workspace.open(doc.to_string(), "Class Pkg.A {\n}\n".to_string());
+            }
+            workspace.close(directory.to_string());
+            workspace.uris()
+        };
+        for directory in [
+            "isfs://srv:ns/Pkg",
+            "isfs://srv:ns/Pkg?project=p",
+            "isfs://srv:ns/Pkg/?project=p",
+            "isfs://srv:ns/Pkg#frag",
+        ] {
+            assert_eq!(left(directory), docs[2..], "{directory}");
+        }
+        for directory in ["isfs://srv:ns?project=p", "isfs://srv:ns/?project=p"] {
+            assert_eq!(left(directory), docs[3..], "{directory}");
+        }
+    }
+
+    #[test]
+    fn close_keeps_the_hash_and_question_mark_of_a_file_path() {
+        let workspace = Workspace::new();
+        for doc in ["/w/a/X.cls", "/w/a#b/Y.cls", "c:/w/a?b/Z.cls"] {
+            workspace.open(doc.to_string(), "Class Pkg.A {\n}\n".to_string());
+        }
+        workspace.close("/w/a#b".to_string());
+        assert_eq!(workspace.uris(), ["/w/a/X.cls", "c:/w/a?b/Z.cls"]);
+        workspace.close("c:/w/a?b".to_string());
+        assert_eq!(workspace.uris(), ["/w/a/X.cls"]);
+    }
+
+    #[test]
+    fn close_removes_nothing_under_an_empty_or_bare_scheme_uri() {
+        let docs = [
+            "/abs/a/One.cls",
+            "A.cls",
+            "c:/w/a/V.cls",
+            "file:///w/a/F.cls",
+            "isfs://srv:ns/Pkg/A.cls",
+            "isfs://srv:other/Pkg/D.cls",
+            "rel/a/Two.cls",
+        ];
+        let workspace = Workspace::new();
+        for doc in docs {
+            workspace.open(doc.to_string(), "Class Pkg.A {\n}\n".to_string());
+        }
+        for uri in ["", "?q", "file:", "file://", "isfs:", "isfs://", "c:"] {
+            assert_eq!(workspace.close(uri.to_string()), [uri], "{uri}");
+            assert_eq!(workspace.uris(), docs, "{uri}");
+        }
+        workspace.close("file:///".to_string());
+        workspace.close("c:/".to_string());
+        workspace.close("/".to_string());
+        assert_eq!(workspace.uris(), [docs[1], docs[4], docs[5], docs[6]]);
     }
 
     #[test]

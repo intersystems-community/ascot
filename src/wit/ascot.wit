@@ -733,7 +733,7 @@ interface exported {
         constructor();
         // Open or edit (kind from `uri`'s extension); returns the uris now stale.
         open: func(uri: string, text: string) -> list<string>;
-        // Returns the uris now stale.
+        // Removes the document, or every document under the directory; returns the uris now stale.
         close: func(uri: string) -> list<string>;
         // Replaces the sources everything outside the workspace resolves through, asked in order:
         // the first that holds a document answers for it; none is no environment. Returns every
