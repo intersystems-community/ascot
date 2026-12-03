@@ -40,9 +40,9 @@ until [ "$(curl -s -o /dev/null -w '%{http_code}' -u _SYSTEM:SYS "http://localho
 "$ASCOT" declare --iris "http://_SYSTEM:SYS@localhost:$PORT" --iris-namespace "$NAMESPACE" "$OUT"
 
 python3 - "$OUT" "$ROOT/src/mask.json" "$NAME" "$NAMESPACE" <<'PY'
-import json, re, subprocess, sys
+import gzip, json, re, subprocess, sys
 out, mask, name, namespace = sys.argv[1:5]
-d = json.load(open(out))
+d = json.load(gzip.open(out))
 mask = json.load(open(mask))
 # A routine declared without labels has no source: ask the terminal for its object code's labels,
 # clearing the routine buffer first so a failed ZLOAD doesn't report the previous routine's.
