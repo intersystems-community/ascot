@@ -76,6 +76,8 @@ pub mod settings;
 pub mod style;
 pub use atelier::{Atelier, AtelierContext};
 pub use declared::Declarations;
+#[cfg(all(not(target_arch = "wasm32"), feature = "network"))]
+pub use download::declare_release;
 #[cfg(not(target_arch = "wasm32"))]
 pub use iris::{
     DEFAULT_NAMESPACE as DEFAULT_IRIS_NAMESPACE, LATEST as LATEST_IRIS, NONE as NO_IRIS,
