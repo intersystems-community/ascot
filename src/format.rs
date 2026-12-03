@@ -9,7 +9,7 @@
 //! keywords and the commas of a list are the type check's to find, since only it walks
 //! expressions: it files them with the pass's.
 
-use std::{cmp::Reverse, ops::Deref};
+use std::{cmp::Reverse, collections::BTreeSet, ops::Deref};
 
 use tygr::{Grammar, OLC, Parse, Ranged};
 use tygr_objectscript::cos::{
@@ -142,12 +142,11 @@ pub(crate) const ROUTINE_LINE: usize = 65_535;
 /// every fix: the findings with edits, each with its diagnostic, in the order of their first
 /// edits, the one that replaces more first; two may overlap. The pass reads no line end behind a
 /// method's last line or the text's: a line added there ends as that line does in `text`, or as
-/// the lines of `text` do. A finding whose edits could take a line past `limit` keeps no fix.
+/// the lines of `text` do.
 pub(crate) fn fixes(
     findings: Vec<Finding>,
     text: &str,
     olc: &OLC,
-    limit: usize,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<(Diagnostic, Vec<Edit>)> {
     let crlf = |at: usize| match text[at..].split_once('\n') {
@@ -169,8 +168,40 @@ pub(crate) fn fixes(
         diagnostics.push(diagnostic);
     }
     fixes.sort_by_key(|(_, edits)| (edits[0].start, Reverse(edits[0].end)));
-    // Fixes on one line, or on lines one of them joins, are judged together, by those lines as
-    // written and what each edit adds: whichever of them a host makes, no line passes `limit`.
+    fixes
+}
+
+/// The edits of `fixes` that one run makes, in their order: of two fixes whose edits overlap, the
+/// first. Where two put text at one place, the later fix's comes first, the inner one's (`For
+/// i=1:1:3 Do Step:x`: the argument, then the `}`), and a line break comes last: it parts that
+/// place from what follows.
+pub(crate) fn made(fixes: &[(Diagnostic, Vec<Edit>)]) -> Vec<&Edit> {
+    let (mut taken, mut made) = (BTreeSet::new(), vec![]);
+    for (_, fix) in fixes {
+        let clear = |edit: &Edit| {
+            let before = taken.range(..(edit.end, 0)).next_back();
+            before.is_none_or(|&(_, end)| end <= edit.start)
+        };
+        if fix.iter().all(clear) {
+            taken.extend(fix.iter().map(|edit| (edit.start, edit.end)));
+            made.push(fix);
+        }
+    }
+    let mut edits: Vec<_> = made.into_iter().rev().flatten().collect();
+    edits.sort_by_key(|edit| (edit.start, edit.end, edit.text.trim().is_empty()));
+    edits
+}
+
+/// Of `fixes`, those that take no line of `text` past `limit`. Fixes on one line, or on lines one
+/// of them joins, are judged together. With `all`, the host makes the edits `made` gives of those
+/// returned: they are judged by the lines they leave. Without, by those lines as written and what
+/// each edit adds: whichever of them a host makes, no line passes `limit`.
+pub(crate) fn within(
+    fixes: Vec<(Diagnostic, Vec<Edit>)>,
+    text: &str,
+    limit: usize,
+    all: bool,
+) -> Vec<(Diagnostic, Vec<Edit>)> {
     let units = |text: &str| text.encode_utf16().count();
     let grown = |edit: &Edit| units(&edit.text).saturating_sub(units(&text[edit.start..edit.end]));
     let joins = |edit: &Edit| text[edit.start..edit.end].contains('\n');
@@ -186,8 +217,19 @@ pub(crate) fn fixes(
             to = to.max(end(&next.1));
             run.push(next);
         }
-        let made: usize = run.iter().flat_map(|(_, fix)| fix).map(grown).sum();
-        let fits = units(text[from..to].trim_end_matches('\r')) + made <= limit;
+        let fits = if all {
+            let (mut left, mut at) = (String::new(), from);
+            for edit in made(&run) {
+                left += &text[at..edit.start];
+                left += &edit.text;
+                at = edit.end;
+            }
+            left += &text[at..to];
+            (left.split('\n')).all(|line| units(line.trim_end_matches('\r')) <= limit)
+        } else {
+            let made: usize = run.iter().flat_map(|(_, fix)| fix).map(grown).sum();
+            units(text[from..to].trim_end_matches('\r')) + made <= limit
+        };
         let stays = |edit: &Edit| grown(edit) == 0 && !joins(edit);
         within.extend((run.into_iter()).filter(|(_, fix)| fits || fix.iter().all(stays)));
     }
