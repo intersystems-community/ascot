@@ -4141,8 +4141,10 @@ pub enum XecuteArgEnum {
 
 #[derive(Grammar)]
 pub struct ParenXecuteArg {
+    lead: MGap,
     pub code: Expr,
     pub params: Vec<Prefix<CommaSep<MGap>, MthArg>>,
+    gap: MGap,
 }
 
 #[derive(Grammar)]
