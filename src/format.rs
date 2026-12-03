@@ -210,7 +210,8 @@ pub(crate) fn within(
     let mut within = Vec::with_capacity(fixes.len());
     let mut fixes = fixes.into_iter().peekable();
     while let Some(first) = fixes.next() {
-        let from = text[..first.1[0].start].rfind('\n').map_or(0, |end| end + 1);
+        let start = first.1[0].start;
+        let from = text[..start].rfind('\n').map_or(0, |end| end + 1);
         let mut to = end(&first.1);
         let mut run = vec![first];
         while let Some(next) = fixes.next_if(|(_, fix)| fix[0].start <= to) {
