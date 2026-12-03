@@ -268,9 +268,6 @@ struct Pass<'a> {
     continued: Option<Vec<cos::Continuation>>,
     // How many more commands the style lets the line being walked hold.
     room: usize,
-    // Walking a brace-less `For`'s commands a level in, as its block will hold them: a line's
-    // indentation is found also where it is right, for the `For`'s fix to keep it.
-    held: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -314,7 +311,6 @@ impl<'a> Pass<'a> {
             breaks: vec![],
             continued: None,
             room: usize::MAX,
-            held: false,
         }
     }
 
@@ -364,6 +360,14 @@ impl<'a> Pass<'a> {
         kept.last().is_some_and(|&call| {
             line(call) == line(at) && !self.breaks.iter().any(|split| (call..=at).contains(split))
         })
+    }
+
+    // A block whole on a line behind a macro call left as written may be no code to IRIS
+    // (measured: behind `#define N ##expression(42) // n`, `Set n=$$$N If y { Set r=1 }`
+    // compiles, and is refused once the block is spread over lines).
+    fn whole_behind_kept<G>(&self, curry: &CurryBlock<G>) -> bool {
+        let (open, close) = (curry.block.start, self.base + curry.block.end);
+        self.behind_kept(open) && close <= self.line(open).end
     }
 
     fn slice(&self, span: Span) -> &'a str {
@@ -439,7 +443,7 @@ impl<'a> Pass<'a> {
             _ => self.slice(spot.clone()),
         };
         let wanted = unit.repeat(depth);
-        if found == wanted && !self.held {
+        if found == wanted {
             return;
         }
         let kind = TypeErrorKind::Indentation {
@@ -718,15 +722,15 @@ impl<'a> Pass<'a> {
                 let Some(branches) = branches else {
                     return;
                 };
-                let mut close = close_brace_of(&branches.thn);
+                let mut before = &branches.thn;
                 for eif in &branches.eifs {
-                    self.chain(close, &eif.kw, "ElseIf", ctx);
+                    self.chain(before, &eif.kw, "ElseIf", ctx);
                     self.conditions(&eif.cnds.first, &eif.cnds.remaining);
                     self.block(&eif.thn, ctx);
-                    close = close_brace_of(&eif.thn);
+                    before = &eif.thn;
                 }
                 if let Some(els) = &branches.els {
-                    self.chain(close, &els.kw, "Else", ctx);
+                    self.chain(before, &els.kw, "Else", ctx);
                     self.governed(els.kw.spelled(), els.body.as_ref(), None, ctx);
                 }
             }
@@ -770,7 +774,7 @@ impl<'a> Pass<'a> {
                 for dim in dims.iter().flat_map(|dims| dims.lines.iter()) {
                     self.indentation(dim.start..dim.end, ctx.depth);
                 }
-                self.chain(close_brace_of(b1), kw_catch, "Catch", ctx);
+                self.chain(b1, kw_catch, "Catch", ctx);
                 self.block(b2, in_loop);
             }
             Command::Do(cos::DoCommand {
@@ -1007,15 +1011,12 @@ impl<'a> Pass<'a> {
             return vec![];
         }
         let found = std::mem::take(&mut self.findings);
-        let (continued, held) = (self.continued.take(), self.held);
         let inner = Ctx {
             depth: ctx.depth + 1,
             in_loop: true,
             ..ctx
         };
-        self.held = true;
         self.commands(&commands, inner);
-        (self.continued, self.held) = (continued, held);
         let found = std::mem::replace(&mut self.findings, found);
         let mut fix = vec![self.edit(gap, format!("{before}{{{after}"))];
         let mut split = None;
@@ -1028,10 +1029,7 @@ impl<'a> Pass<'a> {
             // The lines of a command made several, once: each of its arguments holds them.
             let first = finding.edits.first().map(|edit| edit.start);
             let lines = code == "S6307" && finding.edits.iter().any(|e| e.text.contains('\n'));
-            // A line's indentation, unless a `For` among the commands holds it a level deeper.
-            let places = |held: &Option<Edit>| held.as_ref().map(|edit| edit.start) == first;
-            let line = code == "S6829" && !fix.iter().any(places);
-            if layout || code == "S2684" || lines && split != first || line {
+            if layout || code == "S2684" || lines && split != first {
                 split = first.filter(|_| lines);
                 fix.extend(finding.edits.into_iter().map(Some));
             }
@@ -1055,11 +1053,7 @@ impl<'a> Pass<'a> {
     // between each pair of neighbours the style has an opinion on. A `#dim` owns its line, and a
     // dotted line its dots: IRIS refuses a brace joined to either, so that join is not asked for.
     fn curry<G>(&mut self, curry: &CurryBlock<G>, ctx: Ctx) {
-        // A block whole on a line behind a macro call left as written may be no code to IRIS
-        // (measured: behind `#define N ##expression(42) // n`, `Set n=$$$N If y { Set r=1 }`
-        // compiles, and is refused once the block is spread over lines).
-        let (open, close) = (curry.block.start, self.base + curry.block.end);
-        let line = ctx.line || self.behind_kept(open) && close <= self.line(open).end;
+        let line = ctx.line || self.whole_behind_kept(curry);
         let ctx = Ctx { line, ..ctx };
         self.comments(curry.gap.start, ctx.depth);
         let (open, close) = (curry.block.start, curry.block.end - 1);
@@ -1124,8 +1118,9 @@ impl<'a> Pass<'a> {
         }
     }
 
-    // `Else`, `ElseIf` or `Catch` (`keyword`, at `kw`) after the block whose `}` is at `close`.
-    fn chain<K>(&mut self, close: Option<usize>, kw: &Ranged<K>, keyword: &'static str, ctx: Ctx) {
+    // `Else`, `ElseIf` or `Catch` (`keyword`, at `kw`) after `block`.
+    fn chain<K>(&mut self, block: &Ranged<Block>, kw: &Ranged<K>, keyword: &'static str, ctx: Ctx) {
+        let close = close_brace_of(block);
         self.comments(close.map_or(kw.start, |close| close + 1), ctx.depth);
         self.indentation(kw.start..kw.end, ctx.depth);
         let rules = self.style.rules.close_brace;
@@ -1133,7 +1128,7 @@ impl<'a> Pass<'a> {
             return;
         };
         let before = rules.and_then(|b| b.newline_before);
-        if wanted && self.behind_kept(close + 1) {
+        if wanted && matches!(&**block, Block::Curry(curry) if self.whole_behind_kept(curry)) {
             return;
         }
         self.gap(

@@ -1346,8 +1346,7 @@ impl bindings::GuestWorkspace for Workspace {
         if this.ensure_details(&uri).is_err() {
             return Some(vec![]);
         }
-        let mut edits = format::made(&fixes);
-        edits.retain(|edit| text[edit.start..edit.end] != edit.text);
+        let edits = format::made(&fixes);
         Some(edits.iter().map(|edit| edit.text_edit(&olc)).collect())
     }
 
