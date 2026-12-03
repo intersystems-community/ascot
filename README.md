@@ -323,6 +323,7 @@ ascot declare --iris http://user:password@localhost:8080/iris --iris-namespace U
 ```
 
 Without the file argument it writes `~/.ascot/<host>-<port>[-<prefix>]-<namespace>.ascot.decls`.
+The file is gzip-compressed; `--iris` reads one that is not as well.
 
 Given a release as `analyze --iris` takes it, it downloads that release's
 pre-built file instead:
