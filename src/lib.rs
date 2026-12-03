@@ -883,8 +883,7 @@ impl WorkspaceStruct {
                 diagnostics.extend(self.duplicate_class_name_diagnostic(uri, cls.name.range));
                 diagnostics.extend(env.soft_diagnostics());
                 let found = doc_env.findings.take();
-                let fixes =
-                    format::fixes(found, &text, &olc, format::CLASS_LINE, &mut diagnostics).into();
+                let fixes = format::fixes(found, &text, &olc, &mut diagnostics).into();
                 let hints = doc_env.inlay_hints.into_inner();
                 let hover_types = doc_env.hover_types.into_inner();
                 let line_filters = doc_env.line_filters.into_inner().into_iter().collect();
@@ -912,8 +911,8 @@ impl WorkspaceStruct {
                     let text = self.doc_text(uri).unwrap_or_default();
                     let mut found = format::findings_rtn(&rtn.routine, &rtn.map, style);
                     found.extend(doc_env.findings.take());
-                    let (olc, limit) = (OLC::new(&text), format::ROUTINE_LINE);
-                    fixes = format::fixes(found, &text, &olc, limit, &mut diagnostics).into();
+                    let olc = OLC::new(&text);
+                    fixes = format::fixes(found, &text, &olc, &mut diagnostics).into();
                 }
                 // Hints only strictly inside source text; hovers and references at its edges too.
                 let hints = doc_env
@@ -999,6 +998,15 @@ impl WorkspaceStruct {
         checked.fixes = fixes.filter_map(fix).collect();
         checked.diagnostics = (checked.diagnostics.into_iter().filter_map(shown)).collect();
         checked
+    }
+
+    // The fixes a host is shown of `uri`, whose text is `text`: `all` when it makes every one.
+    fn fixes(&self, uri: &str, text: &str, all: bool) -> Vec<(Diagnostic, format::Edit)> {
+        let limit = match DocKind::from_uri(uri) {
+            Some(DocKind::Cls) => format::CLASS_LINE,
+            _ => format::ROUTINE_LINE,
+        };
+        format::within(self.reported(uri).fixes.to_vec(), text, limit, all)
     }
 }
 
@@ -1333,7 +1341,7 @@ impl bindings::GuestWorkspace for Workspace {
             return Some(vec![]);
         };
         let olc = OLC::new(&text);
-        let fixes = this.reported(&uri).fixes;
+        let fixes = this.fixes(&uri, &text, true);
         // After the check, which validates the includes the expansion took from the server.
         if this.ensure_details(&uri).is_err() {
             return Some(vec![]);
@@ -1350,8 +1358,9 @@ impl bindings::GuestWorkspace for Workspace {
         if this.generated(&uri) {
             return vec![];
         }
-        let olc = OLC::new(&this.doc_text(&uri).unwrap_or_default());
-        let fixes = this.reported(&uri).fixes;
+        let text = this.doc_text(&uri).unwrap_or_default();
+        let olc = OLC::new(&text);
+        let fixes = this.fixes(&uri, &text, false);
         (fixes.iter())
             .filter(|(found, _)| found.range.start <= range.end && range.start <= found.range.end)
             .map(|(diagnostic, edit)| bindings::CodeAction {
@@ -3747,6 +3756,37 @@ SELECT 1
         let edits = &actions[0].edit.as_ref().unwrap().changes[0].1;
         assert_eq!(edits[0].new_text, "\n        ");
         assert_eq!(workspace.format(uri).as_ref(), Some(edits));
+    }
+
+    #[test]
+    fn near_the_length_limit_formatting_counts_what_a_lines_edits_remove_and_a_quick_fix_does_not()
+    {
+        let workspace = styled(r#"{"spaceAfterComma": true, "indent": {"unit": "    "}}"#);
+        let uri = "Long.cls".to_string();
+        let line = |indent: &str, blank: &str, fill| {
+            format!(
+                "{indent}set x=$piece(\"{}\",{blank}\",\",{blank}1)",
+                "a".repeat(fill)
+            )
+        };
+        let fill = format::CLASS_LINE - 1 - line("       ", "", 0).len();
+        let (written, left) = (line("       ", "", fill), line("    ", " ", fill));
+        let text = |line: &str| {
+            format!("Class Test.Long {{\nClassMethod Foo()\n{{\n{line}\n    quit x\n}}\n}}\n")
+        };
+        workspace.open(uri.clone(), text(&written));
+        let whole = bindings::Range {
+            start: (3, 0).into(),
+            end: (4, 0).into(),
+        };
+        let offered = workspace.code_actions(uri.clone(), whole);
+        let offered: Vec<_> = (offered.iter().map(|action| &*action.diagnostics[0].code)).collect();
+        assert_eq!(offered, ["S6829"]);
+        let formatted = format::apply(&text(&written), &workspace.format(uri.clone()).unwrap());
+        assert_eq!(left.len(), format::CLASS_LINE - 2);
+        assert!(formatted == text(&left));
+        workspace.open(uri.clone(), formatted);
+        assert_eq!(workspace.format(uri), Some(vec![]));
     }
 
     #[test]
