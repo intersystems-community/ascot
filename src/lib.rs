@@ -93,7 +93,7 @@ pub use tygr_objectscript::{cos, sql};
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
     hash::Hash,
     sync::Arc,
 };
@@ -258,6 +258,8 @@ pub struct WorkspaceStruct {
     inc_index: RefCell<HashMap<String, String>>,
     // Same idea as `class_index`, but for `ROUTINE` header names — see `resolve_uri`.
     rtn_index: RefCell<HashMap<String, String>>,
+    // Name -> every parsed document declaring it, in uri order: the indexes above keep one each.
+    declaring: RefCell<HashMap<Name, BTreeSet<String>>>,
     pub(crate) iris: Option<IrisHandle>,
     pub(crate) style: Option<style::Styles>,
     pub(crate) inlay_hints: bindings::InlayHintOptions,
@@ -502,13 +504,17 @@ impl WorkspaceStruct {
                 }
             }
         }
-        self.docs()
-            .filter(|&(uri, kind, cell)| seen.contains(&(kind, cell.borrow().name(uri))))
-            .map(|(uri, kind, cell)| {
-                drop_derived(cell, kind == DocKind::Rtn);
-                uri.to_string()
-            })
-            .collect()
+        let declaring = self.declaring.borrow();
+        let mut affected = vec![];
+        for name in &seen {
+            for uri in declaring.get(name).into_iter().flatten() {
+                if let Some(cell) = self.doc(uri) {
+                    drop_derived(cell, name.0 == DocKind::Rtn);
+                }
+                affected.push(uri.clone());
+            }
+        }
+        affected
     }
 
     fn forget_include_definitions(&self) {
@@ -711,33 +717,39 @@ impl WorkspaceStruct {
         // existed, so unaware of the conflict) and everything that looked `name` up and missed.
         self.index_for(kind)
             .borrow_mut()
-            .insert(name, uri.to_string());
+            .insert(name.clone(), uri.to_string());
+        let mut declaring = self.declaring.borrow_mut();
+        let uris = declaring.entry((kind, name)).or_default();
+        uris.insert(uri.to_string());
         affected
     }
 
-    // The other documents of `kind` (`uri` aside) declaring `name`. `index_for(kind)` only ever
-    // remembers one owner per name (whichever claimed it last), so it can't answer this -- scan
-    // `doc_cache`'s own tier-A names instead, same O(workspace) cost as a reverse index would be.
-    fn others_named(&self, kind: DocKind, uri: &str, name: &str) -> impl Iterator<Item = String> {
-        self.docs()
-            .filter(move |&(other, other_kind, cell)| {
-                other != uri && other_kind == kind && cell.borrow().name(other) == name
-            })
-            .map(|(other, ..)| other.to_string())
+    // The first other document of `kind` (`uri` aside) declaring `name`.
+    fn other_named(&self, kind: DocKind, uri: &str, name: &str) -> Option<String> {
+        let declaring = self.declaring.borrow();
+        let mut uris = declaring.get(&(kind, name.to_string()))?.iter();
+        uris.find(|other| *other != uri).cloned()
     }
 
     // Drops `uri`'s claim on `name`, handing it to another document of that kind still declaring
     // it, if any. Every such document's cached analysis (a duplicate-class error naming `uri`,
     // say) is stale, so they're all returned for rechecking.
     fn unindex(&self, kind: DocKind, uri: &str, name: &str) -> Vec<String> {
+        let key = (kind, name.to_string());
+        if let Entry::Occupied(mut uris) = self.declaring.borrow_mut().entry(key.clone()) {
+            uris.get_mut().remove(uri);
+            if uris.get().is_empty() {
+                uris.remove();
+            }
+        }
         let index = self.index_for(kind);
         if index.borrow().get(name).is_some_and(|owner| owner == uri) {
             index.borrow_mut().remove(name);
-            if let Some(successor) = self.others_named(kind, uri, name).min() {
-                index.borrow_mut().insert(name.to_string(), successor);
+            if let Some(successor) = self.other_named(kind, uri, name) {
+                index.borrow_mut().insert(key.1.clone(), successor);
             }
         }
-        self.invalidate_name(&(kind, name.to_string()))
+        self.invalidate_name(&key)
     }
 
     fn duplicate_class_name_diagnostic(
@@ -746,7 +758,7 @@ impl WorkspaceStruct {
         range: bindings::Range,
     ) -> Option<Diagnostic> {
         let (_, name) = self.name_of(uri)?;
-        let other_uri = self.others_named(DocKind::Cls, uri, &name).min()?;
+        let other_uri = self.other_named(DocKind::Cls, uri, &name)?;
         let doc = self.doc(&other_uri)?.borrow();
         let other = Location::new(other_uri, doc.name.range);
         Some(check::TypeError::duplicate_class_name(range, name, other).into())
@@ -1233,8 +1245,9 @@ impl bindings::GuestWorkspace for Workspace {
         };
         let (root, rest) = path.split_at(root);
         let directory = format!("{root}{}/", rest.trim_end_matches('/'));
-        let under: Vec<String> = (this.doc_cache.keys())
-            .filter(|doc| !rest.is_empty() && doc.starts_with(&directory))
+        let under: Vec<String> = (this.doc_cache.range(directory.clone()..))
+            .map(|(doc, _)| doc)
+            .take_while(|doc| !rest.is_empty() && doc.starts_with(&directory))
             .cloned()
             .collect();
         let mut affected = this.remove_uri(&uri);
@@ -4129,6 +4142,125 @@ SELECT 1
                 .map(|l| l.target_uri),
             Some("B.cls".to_string())
         );
+    }
+
+    fn owner(workspace: &Workspace, kind: DocKind, name: &str) -> Option<String> {
+        workspace.borrow().resolve_uri(kind, name)
+    }
+
+    #[test]
+    fn closing_three_same_named_classes_in_any_order_hands_the_name_on() {
+        let orders = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        for order in orders {
+            let workspace = Workspace::new();
+            let user = "Class Test.U {\nClassMethod M() {\n Do ##class(Test.Foo).Baz()\n}\n}\n";
+            workspace.open("U.cls".to_string(), user.to_string());
+            let mut open = vec!["A.cls", "B.cls", "C.cls"];
+            for uri in &open {
+                workspace.open(uri.to_string(), "Class Test.Foo {\n}\n".to_string());
+            }
+            let mut expected = Some("C.cls".to_string());
+            for closed in order.map(|i| open[i]) {
+                for uri in open.iter().chain(&["U.cls"]) {
+                    workspace.diagnostics(uri.to_string());
+                }
+                let affected = workspace.close(closed.to_string());
+                let mut stale = [&open[..], &["U.cls"]].concat();
+                stale.sort();
+                assert_eq!(affected, stale, "{order:?}");
+                open.retain(|uri| *uri != closed);
+                if expected.as_deref() == Some(closed) {
+                    expected = open.first().map(|uri| uri.to_string());
+                }
+                assert_eq!(owner(&workspace, DocKind::Cls, "Test.Foo"), expected);
+                for uri in &open {
+                    let duplicate = !workspace.diagnostics(uri.to_string()).is_empty();
+                    assert_eq!(duplicate, open.len() > 1, "{order:?} {uri}");
+                }
+            }
+            let foo = (DocKind::Cls, "Test.Foo".to_string());
+            assert!(!workspace.borrow().declaring.borrow().contains_key(&foo));
+        }
+    }
+
+    #[test]
+    fn a_renamed_class_hands_its_old_name_to_the_other_declaring_it() {
+        let workspace = Workspace::new();
+        let foo = |ws: &Workspace| owner(ws, DocKind::Cls, "Test.Foo");
+        workspace.open("A.cls".to_string(), "Class Test.Foo {\n}\n".to_string());
+        workspace.open("B.cls".to_string(), "Class Test.Foo {\n}\n".to_string());
+        assert_eq!(foo(&workspace), Some("B.cls".to_string()));
+        let affected = workspace.open("B.cls".to_string(), "Class Test.Bar {\n}\n".to_string());
+        assert_eq!(affected, ["A.cls", "B.cls"]);
+        assert_eq!(foo(&workspace), Some("A.cls".to_string()));
+        assert!(workspace.diagnostics("A.cls".to_string()).is_empty());
+        workspace.open("B.cls".to_string(), "Clas Test.Bar {\n".to_string());
+        assert_eq!(owner(&workspace, DocKind::Cls, "Test.Bar"), None);
+        let affected = workspace.open("B.cls".to_string(), "Class Test.Foo {\n}\n".to_string());
+        assert_eq!(affected, ["A.cls", "B.cls"]);
+        assert_eq!(foo(&workspace), Some("B.cls".to_string()));
+        assert!(!workspace.diagnostics("A.cls".to_string()).is_empty());
+        assert_eq!(workspace.close("B.cls".to_string()), ["A.cls", "B.cls"]);
+        assert_eq!(foo(&workspace), Some("A.cls".to_string()));
+    }
+
+    #[test]
+    fn a_routine_and_a_class_of_one_name_are_closed_apart() {
+        let workspace = Workspace::new();
+        let owners =
+            |ws: &Workspace| [DocKind::Cls, DocKind::Rtn].map(|kind| owner(ws, kind, "Test.Foo"));
+        let routine = || "ROUTINE Test.Foo\nmain\n quit\n".to_string();
+        workspace.open("A.cls".to_string(), "Class Test.Foo {\n}\n".to_string());
+        workspace.open("Foo.mac".to_string(), routine());
+        assert!(workspace.diagnostics("A.cls".to_string()).is_empty());
+        let both = [Some("A.cls".to_string()), Some("Foo.mac".to_string())];
+        assert_eq!(owners(&workspace), both);
+        assert_eq!(workspace.close("Foo.mac".to_string()), ["Foo.mac"]);
+        assert_eq!(owners(&workspace), [both[0].clone(), None]);
+        workspace.open("Foo.mac".to_string(), routine());
+        assert_eq!(workspace.close("A.cls".to_string()), ["A.cls"]);
+        assert_eq!(owners(&workspace), [None, both[1].clone()]);
+    }
+
+    #[test]
+    fn closing_a_directory_hands_a_name_to_a_class_outside_it() {
+        let workspace = Workspace::new();
+        let user =
+            "Class z.U {\nClassMethod M() {\n Do ##class(a.One).M(), ##class(a.Two).M()\n}\n}\n";
+        let docs = [
+            ("file:///w/a/One.cls", "Class a.One {\n}\n"),
+            ("file:///w/a/Two.cls", "Class a.Two {\n}\n"),
+            ("file:///w/a/b/One.cls", "Class a.One {\n}\n"),
+            ("file:///w/a/b/Two.cls", "Class a.Two {\n}\n"),
+            ("file:///w/z/One.cls", "Class a.One {\n}\n"),
+            ("file:///w/z/U.cls", user),
+        ];
+        for (uri, text) in docs.iter().rev() {
+            workspace.open(uri.to_string(), text.to_string());
+        }
+        let outside = "file:///w/z/One.cls".to_string();
+        assert!(!workspace.diagnostics(outside.clone()).is_empty());
+        workspace.diagnostics(docs[5].0.to_string());
+        assert_eq!(
+            owner(&workspace, DocKind::Cls, "a.One"),
+            Some(docs[0].0.to_string())
+        );
+        let affected = workspace.close("file:///w/a".to_string());
+        assert_eq!(affected[1..], docs.map(|(uri, _)| uri));
+        assert_eq!(workspace.uris(), [docs[4].0, docs[5].0]);
+        assert_eq!(
+            owner(&workspace, DocKind::Cls, "a.One"),
+            Some(outside.clone())
+        );
+        assert_eq!(owner(&workspace, DocKind::Cls, "a.Two"), None);
+        assert!(workspace.diagnostics(outside).is_empty());
     }
 
     // Whether SQL finds each name in `Demo`, a stored procedure when written `Name()` and a table
