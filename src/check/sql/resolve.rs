@@ -19,7 +19,7 @@ use crate::check::types::{ClsOrIns, Ty};
 use crate::details::{ClassDetails, MemberKindSpecificDetails, MemberNs, Positions};
 use crate::{DocKind, sql_schema};
 
-use super::{ColumnRef, Frame, Hosts, Name, Resolver, TableRef};
+use super::{ColumnRef, Frame, Hosts, Name, Resolver, Source, Subquery, TableRef};
 use tygr_objectscript::cos::CodeMode;
 use tygr_objectscript::sql::SQL;
 use tygr_objectscript::sql::desugar::Desugar;
@@ -526,6 +526,7 @@ impl<'a> WorkspaceEnv<'a> {
     // The tables, or the stored procedures, the workspace's classes project, each with its schema:
     // what a name that is not found may have been meant to be.
     pub(crate) fn sql_names(&self, procedures: bool) -> Vec<(String, String)> {
+        self.resolve_uri(DocKind::Cls, crate::SQL_NAMES);
         let names = self.with_index(|index| match procedures {
             true => index.procedure_names.clone(),
             false => index.table_names.clone(),
@@ -894,16 +895,16 @@ fn search<T>(schemas: &[String], lookup: impl Fn(&str) -> Lookup<T>) -> Lookup<T
 }
 
 // Whether the label names the table: its alias when it has one, else its name's last parts.
-fn labeled(table: &TableRef, label: &[String]) -> bool {
-    match (&table.alias, &table.name) {
+pub(super) fn labeled(table: &TableRef, label: &[String]) -> bool {
+    match (&table.alias, &table.source) {
         (Some(alias), _) => matches!(label, [only] if only.eq_ignore_ascii_case(alias)),
-        (None, Some(name)) => {
+        (None, Source::Table(name)) => {
             label.len() <= name.parts.len()
                 && (name.parts[name.parts.len() - label.len()..].iter())
                     .zip(label)
                     .all(|(part, written)| part.eq_ignore_ascii_case(written))
         }
-        (None, None) => false,
+        (None, _) => false,
     }
 }
 
@@ -979,8 +980,26 @@ impl Resolver for Checker<'_, '_> {
     }
 
     fn report(&self, kind: TypeErrorKind, range: &std::ops::Range<usize>) {
-        self.flow
-            .add_soft_diagnostic(kind.at(self.code.span(range.start, range.end)).into())
+        self.report_at(kind, range, &[])
+    }
+
+    fn report_at(
+        &self,
+        kind: TypeErrorKind,
+        range: &std::ops::Range<usize>,
+        subqueries: &[Subquery],
+    ) {
+        let span = |at: &std::ops::Range<usize>| self.code.span(at.start, at.end);
+        let mut error = kind.at(span(range));
+        let related = |(at, label): &Subquery| bindings::DiagnosticRelatedInformation {
+            location: Location::new(self.code.uri().to_string(), span(at)),
+            message: match label {
+                Some(label) => format!("The subquery `{label}`"),
+                None => "The subquery".to_string(),
+            },
+        };
+        error.related_information = subqueries.iter().map(related).collect();
+        self.flow.add_soft_diagnostic(error.into())
     }
 }
 
@@ -1008,14 +1027,9 @@ fn nearest(check: &dyn Resolver, name: &Name, schemas: &[String], procedures: bo
     ))
 }
 
-// A table's columns when they are known: not a CTE's, a view's, or a table nobody has, which is
-// reported here.
-pub(super) fn table(check: &dyn Resolver, frames: &[Frame], name: &Name) -> Option<Columns> {
-    if let [cte] = name.parts.as_slice()
-        && (frames.iter()).any(|frame| frame.ctes.iter().any(|c| c.eq_ignore_ascii_case(cte)))
-    {
-        return None;
-    }
+// A table's columns when they are known: not a view's, or a table nobody has, which is reported
+// here.
+pub(super) fn table(check: &dyn Resolver, name: &Name) -> Option<Columns> {
     let (schemas, table) = qualified(check, &name.parts, name.range.start)?;
     let written = name.parts.join(".");
     match search(&schemas, |schema| check.table(schema, &table)) {
@@ -1085,6 +1099,19 @@ pub(super) fn call(check: &dyn Resolver, name: &Name, args: usize, used: SqlProc
     check.report(kind, &name.range);
 }
 
+// The subqueries a column may be of: the one its label names, else the innermost query's.
+pub(super) fn subqueries(frames: &[Frame], column: &ColumnRef) -> Vec<Subquery> {
+    let named = |table: &TableRef| column.qualifier.is_empty() || labeled(table, &column.qualifier);
+    let tables = |frame: &&Frame| frame.tables.iter().any(|(table, _)| named(table));
+    let frame = frames.iter().rev().find(tables);
+    (frame.into_iter().flat_map(|frame| &frame.tables))
+        .filter_map(|(table, _)| match &table.source {
+            Source::Subquery(at) if named(table) => Some((at.clone(), table.alias.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 // A label naming no table in scope, or a field no table of a frame has, the innermost frame
 // first, where every table's columns are known.
 pub(super) fn column_issue(frames: &[Frame], column: &ColumnRef) -> Option<TypeErrorKind> {
@@ -1150,7 +1177,11 @@ pub(super) fn column_issue(frames: &[Frame], column: &ColumnRef) -> Option<TypeE
 
 fn tables_text(frame: &Frame) -> String {
     let names: Vec<String> = (frame.tables.iter())
-        .filter_map(|(table, _)| table.name.as_ref().map(|name| name.parts.join(".")))
+        .map(|(table, _)| match &table.source {
+            Source::Table(name) => name.parts.join("."),
+            // A subquery goes by its alias.
+            _ => table.alias.clone().unwrap_or("a subquery".to_string()),
+        })
         .collect();
     names.join(", ")
 }

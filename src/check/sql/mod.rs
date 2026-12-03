@@ -39,7 +39,7 @@ pub(crate) struct Hosts {
 #[derive(Default)]
 pub(crate) struct Frame {
     pub tables: Vec<(TableRef, Option<Columns>)>,
-    pub ctes: Vec<String>,
+    pub ctes: Vec<(String, Source)>,
     pub aliases: Vec<String>,
     // A `SELECT` statement around its branches: it takes the first branch's names, which its
     // trailing `ORDER BY` sees and the other branches don't.
@@ -48,9 +48,17 @@ pub(crate) struct Frame {
 
 #[derive(Clone)]
 pub(crate) struct TableRef {
-    // `None` for a subquery, a table-valued function or a JSON_TABLE.
-    pub name: Option<Name>,
+    pub source: Source,
     pub alias: Option<String>,
+}
+
+// What a `FROM` item reads: a table by name, a subquery by its first `SELECT`'s place.
+#[derive(Clone)]
+pub(crate) enum Source {
+    Table(Name),
+    Subquery(Range<usize>),
+    // A table-valued function or a JSON_TABLE.
+    Other,
 }
 
 // A dotted name as SQL reads it, quotes dropped, at its byte range in the text.
@@ -67,6 +75,9 @@ pub(crate) struct ColumnRef {
     pub range: Range<usize>,
 }
 
+// A subquery's place and its label, if it has one.
+pub(crate) type Subquery = (Range<usize>, Option<String>);
+
 // What the walker asks of the checker, when there is one (see `resolve`).
 pub(crate) trait Resolver {
     // The schemas an unqualified name at the offset is searched in, in order.
@@ -80,6 +91,10 @@ pub(crate) trait Resolver {
         vec![]
     }
     fn report(&self, kind: TypeErrorKind, range: &Range<usize>);
+    // The same, pointing at the subqueries the message names.
+    fn report_at(&self, kind: TypeErrorKind, range: &Range<usize>, _subqueries: &[Subquery]) {
+        self.report(kind, range)
+    }
 }
 
 // A literal, host variable, parameter marker or macro, in parentheses or not.
@@ -102,6 +117,14 @@ fn text(ident: &Ident) -> String {
     match ident {
         Ident::Simple(name) => name.print(),
         Ident::Delimited(name) => crate::check::types::unquoted(&name.print()),
+    }
+}
+
+fn subquery<P, S>(query: &Wrap<P, Box<QueryExpressionBodyCore>, S>) -> Source {
+    match query.wrapped.0.items.first() {
+        Some(QueryTermCore::Query(inner)) => subquery(inner),
+        Some(QueryTermCore::QuerySpecification(first)) => Source::Subquery(first.range()),
+        None => Source::Other,
     }
 }
 
@@ -137,6 +160,8 @@ pub(super) fn analyze(sql: &SQLCore, check: Option<&dyn Resolver>) -> Hosts {
     let mut w = Walker {
         hosts: Hosts::default(),
         frames: vec![Frame::default()],
+        selected: None,
+        subqueries: Default::default(),
         check,
         unchecked: false,
         call_args: false,
@@ -156,6 +181,9 @@ struct Walker<'r> {
     hosts: Hosts,
     // The statement's frame first, the innermost query's last.
     frames: Vec<Frame>,
+    // The last `SELECT`'s columns, and every `SELECT`'s by its start; `None` when unknown.
+    selected: Option<Columns>,
+    subqueries: std::collections::HashMap<usize, Option<Columns>>,
     check: Option<&'r dyn Resolver>,
     // Inside DDL or a statement for a foreign server, whose names are not this namespace's.
     unchecked: bool,
@@ -215,18 +243,77 @@ impl Walker<'_> {
         self.frames.push(frame);
     }
 
-    fn table(&mut self, name: Option<Name>, alias: Option<&AliasCore>) {
+    fn table(&mut self, source: Source, alias: Option<&AliasCore>) {
         if self.unchecked {
             return;
         }
         let alias = alias.map(|alias| text(&alias.name.0));
-        let columns = match (&name, self.check) {
-            (Some(name), Some(check)) => resolve::table(check, &self.frames, name),
+        // A CTE is its subquery, labeled by its name.
+        let cte = match &source {
+            Source::Table(Name { parts, .. }) if parts.len() == 1 => {
+                let ctes = self.frames.iter().rev().flat_map(|frame| &frame.ctes);
+                (ctes
+                    .clone()
+                    .find(|(cte, _)| cte.eq_ignore_ascii_case(&parts[0])))
+                .cloned()
+            }
+            _ => None,
+        };
+        let (source, alias) = match cte {
+            Some((name, source)) => (source, alias.or(Some(name))),
+            None => (source, alias),
+        };
+        let columns = match (&source, self.check) {
+            (Source::Table(name), Some(check)) => resolve::table(check, name),
+            (Source::Subquery(at), _) => self.subqueries.get(&at.start).cloned().flatten(),
             _ => None,
         };
         self.current()
             .tables
-            .push((TableRef { name, alias }, columns));
+            .push((TableRef { source, alias }, columns));
+    }
+
+    // The select list's column names: an alias, a column's own name, or those of `*`. Unknown
+    // with an expression that has no alias, which IRIS names.
+    fn select(&mut self, items: &[Ranged<SelectItemCore>]) {
+        let tables = &self.frames.last().expect("the query's frame").tables;
+        let star = |label: Option<&[String]>| {
+            let mut names = vec![];
+            for (table, columns) in tables {
+                if label.is_none_or(|label| resolve::labeled(table, label)) {
+                    let columns = columns.as_ref().filter(|columns| columns.complete)?;
+                    names.extend(columns.names.iter().cloned());
+                }
+            }
+            Some(names)
+        };
+        let column = |item: &SelectItemCore| match item {
+            SelectItemCore::Star(_) => star(None),
+            SelectItemCore::Expr {
+                alias: Some(alias), ..
+            } => Some(vec![text(&alias.name.0)]),
+            SelectItemCore::Expr { expr, alias: None } => match (&expr.first, &expr.rest[..]) {
+                (Either::Right(term), []) => match &term.ranged {
+                    ValueExpressionPrimaryCore::Column(ColumnReferenceCore::Str(label, ..)) => {
+                        star(Some(&[text(label)]))
+                    }
+                    // `%ID` comes out under the row ID's name.
+                    ValueExpressionPrimaryCore::Column(ColumnReferenceCore::Arr(name, arrows))
+                        if arrows.is_empty() =>
+                    {
+                        let name = text(name.parts().last()?);
+                        (!name.starts_with('%')).then(|| vec![name])
+                    }
+                    _ => None,
+                },
+                _ => None,
+            },
+        };
+        let names: Option<Vec<_>> = items.iter().map(|item| column(&item.ranged)).collect();
+        self.selected = names.map(|names| Columns {
+            names: names.concat(),
+            complete: true,
+        });
     }
 
     fn alias(&mut self, alias: &SQLIdentNonKeyword) {
@@ -272,7 +359,8 @@ impl Walker<'_> {
             );
         }
         if let Some(kind) = resolve::column_issue(&self.frames, &column) {
-            check.report(kind, &column.range);
+            let subqueries = resolve::subqueries(&self.frames, &column);
+            check.report_at(kind, &column.range, &subqueries);
         }
     }
 
@@ -681,8 +769,7 @@ mod tests {
             "SELECT Name AS N FROM Demo.T UNION SELECT Name FROM Demo.U ORDER BY N",
             // A branch with `TOP` orders its own rows first (measured on 2026.2).
             "SELECT Name AS Nn FROM Demo.T UNION SELECT TOP 1 Title AS Tt FROM Demo.U ORDER BY Tt ORDER BY Nn",
-            // A CTE's columns are not known, nor a view's.
-            "WITH C AS (SELECT Name FROM Demo.T) SELECT Nope FROM C",
+            // A view's columns are not known.
             "SELECT V.Nope FROM Demo.V",
             "SELECT Name FROM Demo.T t WHERE FOR SOME (Demo.U e) (e.Title = t.Name)",
             "INSERT INTO Demo.T (Name) SELECT Name FROM Demo.U",
@@ -699,6 +786,11 @@ mod tests {
         let wrong = [
             ("SELECT Name FROM Demo.Nope", "Demo.Nope", "A3261"),
             ("SELECT Nope FROM Demo.T", "Nope", "A7340"),
+            (
+                "WITH C AS (SELECT Name FROM Demo.T) SELECT Nope FROM C",
+                "Nope",
+                "A7340",
+            ),
             ("SELECT p.Age FROM Demo.U p", "p.Age", "A7340"),
             (
                 "SELECT Name FROM Demo.T p WHERE EXISTS (SELECT 1 FROM Demo.U u WHERE q.Name = 1)",

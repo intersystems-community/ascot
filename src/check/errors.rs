@@ -1172,9 +1172,11 @@ type_error_kinds! {
     /// An embedded SQL statement names a column that none of its tables has. A table's columns are
     /// the properties of its class, inherited ones included, each under its own name, or its
     /// `SqlFieldName` instead. A serial property's fields are columns named `Property_Field`. The
-    /// row ID column is `ID`, or the class's `SqlRowIdName` instead. IRIS compiles the class or
-    /// routine, and the statement gets SQLCODE -29 when it runs. The nearest columns of the tables
-    /// follow as suggestions. Spell the column as the class projects it.
+    /// row ID column is `ID`, or the class's `SqlRowIdName` instead. A subquery or a `WITH`
+    /// name in `FROM` has the columns its first `SELECT` lists, each under its alias or own name.
+    /// IRIS compiles the class or routine, and the statement gets SQLCODE -29 when it runs. The
+    /// nearest columns of the tables follow as suggestions. Spell the column as the class or the
+    /// subquery names it.
     ///
     /// ```objectscript
     /// Class Demo.SqlPerson Extends %Persistent
@@ -1194,6 +1196,12 @@ type_error_kinds! {
     /// ClassMethod Oldest() As %String
     /// {
     ///     &sql(SELECT Name INTO :name FROM Demo.SqlPerson WHERE Age > 90) //! A7340
+    ///     Quit name
+    /// }
+    ///
+    /// ClassMethod First() As %String
+    /// {
+    ///     &sql(SELECT p.Name INTO :name FROM (SELECT Name AS Called FROM Demo.SqlPerson) p) //! A7340
     ///     Quit name
     /// }
     ///
@@ -2642,7 +2650,12 @@ type_error_kinds! {
     /// Under `{"indent":{"unit":" "}}`, a command, `{` or `}` that begins its line and is not
     /// indented to its depth is reported. The `unit` is one level, given as spaces or a tab. A
     /// method body's or a label's commands sit one level in, and each `{ }` block adds a level. A
-    /// brace that begins its line sits at its block's depth. Indent the line as the message says.
+    /// brace that begins its line sits at its block's depth. A line on which a command continues
+    /// sits one level deeper than the command. Inside parentheses or a JSON literal that an earlier
+    /// line left open, it sits one level deeper than the line that opened them, and a line that
+    /// starts with the closing bracket sits level with that line: after `Set o = {`, the line
+    /// `"a": 1` is one level deeper than the `Set` and the `}` is level with it. Indent the line as
+    /// the message says.
     ///
     /// ```objectscript style={"indent":{"unit":"    "}}
     /// Class Demo.Indentation

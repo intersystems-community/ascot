@@ -1,6 +1,6 @@
 [package]
 name = "tygr-objectscript-macros"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "The derives of tygr-objectscript's SQL grammar: a type's core form without its syntactic sugar, and the map to it"
@@ -12,4 +12,4 @@ proc-macro = true
 [dependencies]
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }

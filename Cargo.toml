@@ -3,7 +3,7 @@ members = ["tygr-objectscript", "tygr-objectscript-macros"]
 
 [package]
 name = "ascot"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "A type checker and code intelligence engine for InterSystems ObjectScript, usable as a CLI, an LSP or MCP server, or a library."
@@ -47,7 +47,7 @@ all-features = true
 [dependencies]
 either = "1.15.0"
 tygr = "0.9.1"
-tygr-objectscript = { version = "0.7.0", path = "tygr-objectscript" }
+tygr-objectscript = { version = "0.8.0", path = "tygr-objectscript" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.149"
 wit-bindgen = "0.63.0"
@@ -62,6 +62,6 @@ lsp-types = { version = "0.97", optional = true }
 url = "2"
 percent-encoding = { version = "2", optional = true }
 ureq = { version = "3", features = ["json", "platform-verifier", "cookies"], optional = true }
-sha2 = { version = "0.10", optional = true }
+sha2 = { version = "0.11", optional = true }
 base64 = { version = "0.23", optional = true }
 clap = { version = "4.6.7", features = ["derive", "wrap_help"], optional = true }

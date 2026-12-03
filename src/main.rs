@@ -94,16 +94,19 @@ enum Command {
     /// Fetches everything the other commands would ask a live instance for and writes it to the
     /// file: every class's superclasses, members and their signatures and types, and the source of
     /// every include file and routine. Pass the file as --iris to analyze without a live instance,
-    /// for example in CI. Regenerate it after the instance's code changes.
+    /// for example in CI. Regenerate it after the instance's code changes. Given a release, as
+    /// `ascot declare --iris latest .ascot/iris.ascot.decls`, downloads its pre-built file.
     Declare {
-        /// The IRIS instance, as http://user:password@host:port[/prefix]
-        #[arg(long, value_name = "URL")]
+        /// The IRIS instance, as http://user:password@host:port[/prefix], or an IRIS Community
+        /// release as `analyze --iris` takes it: latest, 2026.2, irishealth-community:latest:HSLIB
+        #[arg(long, value_name = "URL|RELEASE")]
         iris: String,
-        /// The namespace to declare [default: %SYS]
+        /// The namespace of the instance to declare [default: %SYS]
         #[arg(long, value_name = "NS")]
         iris_namespace: Option<String>,
         /// The declaration file to write, for example user.ascot.decls
-        /// [default: ~/.ascot/<host>-<port>[-<prefix>]-<namespace>.ascot.decls]
+        /// [default: ~/.ascot/<host>-<port>[-<prefix>]-<namespace>.ascot.decls, or a release's
+        /// ~/.ascot/<image>-<tag>[.<namespace>].ascot.decls]
         file: Option<PathBuf>,
     },
     #[cfg(feature = "format")]
@@ -339,11 +342,15 @@ impl StyleArgs {
     }
 }
 
-/// Writes the declarations of the namespace at `url` to `out`, for a later `--iris <out>`.
+/// Writes the declarations of the namespace at `url`, or of the release it names, to `out`, for a
+/// later `--iris <out>`.
 #[cfg(feature = "declare")]
 fn declare(url: &str, namespace: Option<&str>, out: Option<&Path>) {
-    let namespace = namespace.unwrap_or(ascot::DEFAULT_IRIS_NAMESPACE);
     let fail = |err: String| -> ! { die(format!("declare: {err}")) };
+    if (ascot::declare_release(url, namespace, out).unwrap_or_else(|err| fail(err))).is_some() {
+        return;
+    }
+    let namespace = namespace.unwrap_or(ascot::DEFAULT_IRIS_NAMESPACE);
     let conn =
         RawAtelier::connect(url, namespace).unwrap_or_else(|err| die(format!("--iris: {err}")));
     let out = out.map(Path::to_path_buf).unwrap_or_else(|| {
@@ -520,10 +527,11 @@ fn format_files(workspace: Workspace, mut files: Vec<PathBuf>, check: bool) {
         }
         // The file may have changed since it was loaded: the edits are of the text written back.
         workspace.open(uri.clone(), text.clone());
-        let Some(edits) = workspace.format(uri.clone()) else {
+        let edits = workspace.format(uri.clone()).unwrap_or_default();
+        if !workspace.parses(&uri) {
             eprintln!("Warning: {} does not parse; skipped", file.display());
             continue;
-        };
+        }
         let diagnostics = workspace.diagnostics(uri);
         if let Some(missing) = diagnostics.iter().find(|d| d.code == "A7831") {
             let message = &missing.message;

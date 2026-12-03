@@ -1,9 +1,11 @@
 import * as fs from "node:fs";
+import type * as wit from "../generated/interfaces/iris-ascot-common.js";
 import type {
 	ClassInfo,
 	RoutineInfo,
 	Source,
 	Style,
+	TextEdit,
 } from "../generated/interfaces/iris-ascot-common.js";
 import type { Doc } from "../generated/interfaces/iris-ascot-imported.js";
 // Written by scripts/build.sh: the bundled declarations, as a `new URL("./file", import.meta.url)`,
@@ -21,18 +23,101 @@ type RawWorkspace = InstanceType<Root["exported"]["Workspace"]>;
 /** Every method of the wasm `Workspace`, as `createWorkspace` hands it out: all async, since
  * `serialize` below queues each call behind the previous one. */
 export type Workspace = {
-	[K in Exclude<keyof RawWorkspace, "setEnv" | "setStyle">]: RawWorkspace[K] extends (
-		...args: infer A
-	) => infer R
+	[
+		K in Exclude<keyof RawWorkspace, "setEnv" | "setStyle" | keyof typeof LSP>
+	]: RawWorkspace[K] extends (...args: infer A) => infer R
 		? (...args: A) => Promise<Awaited<R>>
 		: RawWorkspace[K];
+} & {
+	[K in keyof typeof LSP]: (
+		...args: Parameters<RawWorkspace[K]>
+	) => Promise<ReturnType<(typeof LSP)[K]>>;
 } & {
 	/** Replaces the sources; every uri comes back stale. Takes what `createWorkspace` takes, and
 	 * rejects for a declaration file that doesn't read, the sources in force staying. */
 	setEnv(iris?: Env | Env[]): Promise<string[]>;
-	/** Replaces the style; every uri comes back stale. `indentUnit` is the host's indentation,
-	 * spaces or a tab: it indents a line a fix adds when the style states no `indent.unit`. */
+	/** Replaces the style; every uri comes back stale, or none when the style and unit equal those
+	 * in force. `indentUnit` is the host's indentation, spaces or a tab: it indents a line a fix
+	 * adds when the style states no `indent.unit`. */
 	setStyle(style?: Style, indentUnit?: string): Promise<string[]>;
+};
+
+/** LSP's `DiagnosticSeverity`: 1 error, 2 warning, 3 information, 4 hint. */
+export type DiagnosticSeverity = (typeof SEVERITIES)[wit.DiagnosticSeverity];
+const SEVERITIES = { error: 1, warning: 2, information: 3, hint: 4 } as const;
+
+/** LSP's `Diagnostic`. */
+export type Diagnostic = Omit<wit.Diagnostic, "severity" | "codeDescription"> & {
+	severity: DiagnosticSeverity;
+	codeDescription: { href: string };
+	source: "ascot";
+};
+
+/** LSP's `WorkspaceEdit`. */
+export type WorkspaceEdit = { changes: Record<string, TextEdit[]> };
+
+/** LSP's `CodeAction`. */
+export type CodeAction = Omit<wit.CodeAction, "diagnostics" | "edit"> & {
+	diagnostics: Diagnostic[];
+	edit?: WorkspaceEdit;
+};
+
+/** LSP's `SymbolKind`. */
+export type SymbolKind = (typeof SYMBOL_KINDS)[wit.SymbolKind];
+const SYMBOL_KINDS = {
+	module: 2,
+	class: 5,
+	method: 6,
+	property: 7,
+	interface: 11,
+	function: 12,
+	constant: 14,
+	array: 18,
+	object: 19,
+	key: 20,
+	struct: 23,
+	event: 24,
+} as const;
+
+type Symbol<T> = Omit<T, "kind" | "deprecated"> & {
+	kind: SymbolKind;
+	/** LSP's `SymbolTag`: `[1]` when deprecated. */
+	tags: 1[];
+};
+
+/** LSP's `DocumentSymbol`. */
+export type DocumentSymbol = Symbol<wit.SymbolInfo> & { children?: DocumentSymbol[] };
+
+/** LSP's `SymbolInformation`. */
+export type WorkspaceSymbol = Symbol<wit.WorkspaceSymbol>;
+
+const toDiagnostic = (d: wit.Diagnostic): Diagnostic => ({
+	...d,
+	severity: SEVERITIES[d.severity],
+	codeDescription: { href: d.codeDescription },
+	source: "ascot",
+});
+
+function toSymbol<T extends { kind: wit.SymbolKind; deprecated: boolean }>({
+	kind,
+	deprecated,
+	...rest
+}: T): Symbol<T> {
+	return { ...rest, kind: SYMBOL_KINDS[kind], tags: deprecated ? [1] : [] };
+}
+
+// What these calls return, made LSP's: a host passes it to its client as it is.
+const LSP = {
+	diagnostics: (found: wit.Diagnostic[]): Diagnostic[] => found.map(toDiagnostic),
+	codeActions: (actions: wit.CodeAction[]): CodeAction[] =>
+		actions.map((action) => ({
+			...action,
+			diagnostics: action.diagnostics.map(toDiagnostic),
+			edit: action.edit && { changes: Object.fromEntries(action.edit.changes) },
+		})),
+	documentSymbol: (symbol?: wit.DocumentSymbol): DocumentSymbol[] | undefined =>
+		symbol && [{ ...toSymbol(symbol.root), children: symbol.members.map(toSymbol) }],
+	workspaceSymbol: (symbols: wit.WorkspaceSymbol[]): WorkspaceSymbol[] => symbols.map(toSymbol),
 };
 
 /** Where ascot resolves what the workspace doesn't contain: `"latest"` (the default), the
@@ -116,12 +201,13 @@ function serialize(instance: RawWorkspace): Workspace {
 			return async (...args: unknown[]) => {
 				if (prop === "setEnv") args = [envsOf((args[0] as Env | Env[] | undefined) ?? "latest")];
 				try {
-					return await queued(async () => {
+					const result = await queued(async () => {
 						// jco's own lowering takes a wrong value for a default: a count that is a word reads as 0.
 						if (prop === "setStyle" && args[0] != null)
 							args[0] = (await wasm).exported.parseStyle(JSON.stringify(args[0]));
 						return value.apply(target, args);
 					});
+					return Object.hasOwn(LSP, prop) ? LSP[prop as keyof typeof LSP](result) : result;
 				} finally {
 					// Left in, a disposed workspace would take a turn only to throw.
 					if (prop === Symbol.dispose) unchecked.delete(target);

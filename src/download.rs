@@ -26,47 +26,84 @@ pub(crate) fn fetch(release: &Release<'_>) -> Result<PathBuf, String> {
     )
 }
 
+fn sha256(bytes: &[u8]) -> String {
+    (Sha256::digest(bytes).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// `ascot declare --iris <release>`: saves the release's declaration file, gzipped as released,
+/// to `out`, or under its own name in `~/.ascot`, and returns where. `None` for a live instance's
+/// URL, which is not this function's to declare.
+pub fn declare_release(
+    iris: &str,
+    namespace: Option<&str>,
+    out: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    let own = format!("{RELEASES}/v{}", env!("CARGO_PKG_VERSION"));
+    let bases = [own.as_str(), &format!("{RELEASES}/declarations")];
+    declare_release_from(iris, namespace, out, &bases, std::env::home_dir())
+}
+
+fn declare_release_from(
+    iris: &str,
+    namespace: Option<&str>,
+    out: Option<&Path>,
+    bases: &[&str],
+    home: Option<PathBuf>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(release) = Release::parse(iris) else {
+        if iris.contains("://") && !iris.starts_with("file://") {
+            return Ok(None);
+        }
+        return Err(format!(
+            "--iris {iris}: declare takes an instance (http://user:password@host:port) or a \
+             release (latest, 2026.2, irishealth-community:latest:HSLIB)"
+        ));
+    };
+    if let Some(namespace) = namespace {
+        return Err(format!(
+            "--iris-namespace is for an instance; a release names its namespace after its tag: \
+             {}:{}:{namespace}",
+            release.image, release.tag
+        ));
+    }
+    let out = match out {
+        Some(out) => out.to_path_buf(),
+        None => {
+            let dir = home
+                .ok_or("cannot find the home directory; give the file to write")?
+                .join(".ascot");
+            let path = dir.join(release.asset());
+            eprintln!("declare: no file given; writing to {}", path.display());
+            path
+        }
+    };
+    let (_, body) = download(&release, bases, &out)?;
+    if let Some(dir) = out.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    fs::write(&out, &body).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+    eprintln!(
+        "namespace {} of {}:{} written to {}",
+        release.namespace(),
+        release.image,
+        release.tag,
+        out.display()
+    );
+    Ok(Some(out))
+}
+
 pub(crate) fn fetch_into(
     release: &Release<'_>,
     bases: &[&str],
     dir: &Path,
 ) -> Result<PathBuf, String> {
-    let asset = release.asset();
-    let path = dir.join(&asset);
+    let path = dir.join(release.asset());
     if path.exists() {
         return Ok(path);
     }
-    let tls = ureq::tls::TlsConfig::builder()
-        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-        .build();
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_global(Some(Duration::from_secs(300)))
-            .tls_config(tls)
-            .build(),
-    );
-    let (mut url, mut body) = (String::new(), Err(String::new()));
-    for base in bases {
-        url = format!("{}/{asset}", base.trim_end_matches('/'));
-        eprintln!("--iris {release}: downloading {url} into {}", dir.display());
-        body = get(&agent, &url);
-        if body.is_ok() {
-            break;
-        }
-    }
-    let body = body?;
-    let expected = String::from_utf8_lossy(&get(&agent, &format!("{url}.sha256"))?)
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let digest = format!("{:x}", Sha256::digest(&body));
-    if digest != expected {
-        return Err(format!(
-            "{url} does not match its checksum ({digest} rather than {expected}); nothing saved"
-        ));
-    }
+    let (url, body) = download(release, bases, dir)?;
     let mut text = Vec::new();
     flate2::read::GzDecoder::new(&body[..])
         .read_to_end(&mut text)
@@ -83,6 +120,43 @@ pub(crate) fn fetch_into(
         text.len() / 1_000_000
     );
     Ok(path)
+}
+
+/// The release's gzipped declaration file, checksum verified, and the URL it came from.
+fn download(release: &Release<'_>, bases: &[&str], to: &Path) -> Result<(String, Vec<u8>), String> {
+    let asset = release.asset();
+    let tls = ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(300)))
+            .tls_config(tls)
+            .build(),
+    );
+    let (mut url, mut body) = (String::new(), Err(String::new()));
+    for base in bases {
+        url = format!("{}/{asset}", base.trim_end_matches('/'));
+        eprintln!("--iris {release}: downloading {url} into {}", to.display());
+        body = get(&agent, &url);
+        if body.is_ok() {
+            break;
+        }
+    }
+    let body = body?;
+    let expected = String::from_utf8_lossy(&get(&agent, &format!("{url}.sha256"))?)
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let digest = sha256(&body);
+    if digest != expected {
+        return Err(format!(
+            "{url} does not match its checksum ({digest} rather than {expected}); nothing saved"
+        ));
+    }
+    Ok((url, body))
 }
 
 fn get(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
@@ -160,7 +234,7 @@ mod tests {
         };
         let gz = gzipped(&serde_json::to_string(&declarations).unwrap());
         let asset = release(iris).asset();
-        let sum = format!("{:x}  {asset}\n", Sha256::digest(&gz));
+        let sum = format!("{}  {asset}\n", sha256(&gz));
         server(vec![
             (format!("/{asset}"), gz),
             (format!("/{asset}.sha256"), sum.into_bytes()),
@@ -212,5 +286,51 @@ mod tests {
         assert_eq!(*empty_hits.lock().unwrap(), 1);
         assert_eq!(*hits.lock().unwrap(), 2);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn declare_saves_a_release_gzipped_to_the_file_or_under_its_name_in_the_home() {
+        let (url, _) = serving("2026.2:USER");
+        let home = temp_dir("declare");
+        let file = home.join("given/x.ascot.decls");
+        let declare = |iris, namespace, out| {
+            declare_release_from(iris, namespace, out, &[&url], Some(home.clone()))
+        };
+        assert_eq!(
+            declare("2026.2:USER", None, Some(&file)).unwrap(),
+            Some(file.clone())
+        );
+        let default = home.join(".ascot/iris-community-2026.2.USER.ascot.decls");
+        assert_eq!(
+            declare("iris-community:2026.2:USER", None, None).unwrap(),
+            Some(default.clone())
+        );
+        for path in [&file, &default] {
+            assert_eq!(fs::read(path).unwrap()[..2], [0x1f, 0x8b], "gzipped");
+            assert!(crate::iris::open(path.to_str().unwrap(), None).is_ok());
+        }
+        fs::remove_dir_all(&home).unwrap();
+
+        let err = declare("2026.2", Some("USER"), Some(&file)).unwrap_err();
+        assert!(err.ends_with("iris-community:2026.2:USER"), "{err}");
+        for not_declared in ["none", "x.ascot.decls", "file:///x.ascot.decls"] {
+            let err = declare(not_declared, None, Some(&file)).unwrap_err();
+            assert!(err.contains("declare takes"), "{err}");
+        }
+        assert_eq!(declare("http://localhost:52773", None, None), Ok(None));
+        assert!(!home.exists(), "nothing is written for a refused --iris");
+    }
+
+    #[test]
+    fn declare_saves_nothing_for_a_bad_checksum() {
+        let asset = release("2026.1").asset();
+        let (url, _) = server(vec![
+            (format!("/{asset}"), gzipped("{}")),
+            (format!("/{asset}.sha256"), b"0000 wrong\n".to_vec()),
+        ]);
+        let home = temp_dir("declare-bad");
+        let err = declare_release_from("2026.1", None, None, &[&url], Some(home.clone()));
+        assert!(err.unwrap_err().contains("checksum"));
+        assert!(!home.exists());
     }
 }

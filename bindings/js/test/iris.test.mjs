@@ -89,6 +89,89 @@ test("the diagnostics filter chooses what is reported", async () => {
   await assert.rejects(workspace.setDiagnostics(["off:Z1"]));
 });
 
+test("diagnostics, code actions and symbols come in LSP's shapes", async () => {
+  const workspace = await createWorkspace("none", { command: { form: "long" } });
+  const text = "Class Demo.Shapes\n{\nClassMethod Run() [ Deprecated ]\n{\n w 1\n}\n}\n";
+  await workspace.open("file:///Shapes.cls", text);
+  const [diagnostic, ...rest] = await workspace.diagnostics("file:///Shapes.cls");
+  assert.deepEqual(rest, []);
+  const range = { start: { line: 4, character: 1 }, end: { line: 4, character: 2 } };
+  assert.deepEqual(diagnostic, {
+    message: diagnostic.message,
+    range,
+    relatedInformation: [],
+    severity: 2,
+    code: "S2839",
+    codeDescription: { href: diagnostic.codeDescription.href },
+    source: "ascot",
+  });
+  assert.match(diagnostic.codeDescription.href, /^https:.*\/S2839$/);
+  assert.deepEqual(await workspace.codeActions("file:///Shapes.cls", range), [
+    {
+      title: diagnostic.message,
+      kind: "quickfix",
+      diagnostics: [diagnostic],
+      edit: { changes: { "file:///Shapes.cls": [{ range, newText: "Write" }] } },
+    },
+  ]);
+  const [root, ...others] = await workspace.documentSymbol("file:///Shapes.cls");
+  assert.deepEqual(others, []);
+  assert.deepEqual([root.name, root.kind, root.tags], ["Demo.Shapes", 5, []]);
+  assert.deepEqual(
+    root.children.map(({ name, kind, tags }) => [name, kind, tags]),
+    [["Run", 6, [1]]],
+  );
+  assert.equal(await workspace.documentSymbol("file:///None.cls"), undefined);
+  const found = await workspace.workspaceSymbol("run");
+  assert.deepEqual(found, [
+    {
+      name: "Run",
+      kind: 6,
+      tags: [1],
+      location: { uri: "file:///Shapes.cls", range: root.children[0].selectionRange },
+      containerName: "ClassMethod • Demo.Shapes",
+    },
+  ]);
+});
+
+test("the member query lists the inherited members with their classes", async () => {
+  class Host extends ascot.IrisContext {
+    async getCls(name) {
+      if (name !== "Lib.Stored") return undefined;
+      const kind = { tag: "method", val: { normal: [] } };
+      const member = { doc: "", name: "Save", aliases: [], deprecated: false, final: false, kind };
+      return { doc: "", name, extends: [], members: [member], include: [], propertyClass: [] };
+    }
+  }
+  const workspace = await createWorkspace(new Host());
+  await workspace.open(
+    "Base.cls",
+    "Class Demo.Base Extends Lib.Stored\n{\nMethod Open()\n{\n}\n}\n",
+  );
+  await workspace.open(
+    "Child.cls",
+    "Class Demo.Child Extends Demo.Base\n{\nMethod Close()\n{\n}\n}\n",
+  );
+  const members = async (cls, query) =>
+    (await workspace.queryMem(cls, query)).map((m) => [m.origin, m.name, m.uri]);
+  assert.deepEqual(await members("Demo.Child", ""), [
+    ["Demo.Child", "Close", "Child.cls"],
+    ["Demo.Base", "Open", "Base.cls"],
+    ["Lib.Stored", "Save", undefined],
+  ]);
+  assert.deepEqual(await members("Lib.Stored", "S"), [["Lib.Stored", "Save", undefined]]);
+});
+
+test("setting the style or the filter in force stales nothing", async () => {
+  const style = () => ({ command: { form: "long" } });
+  const workspace = await createWorkspace("none", style(), ["off:hint"]);
+  await workspace.open("T.mac", "ROUTINE T\nTest() {\n w 1\n}\n");
+  assert.deepEqual(await workspace.setStyle(style()), []);
+  assert.deepEqual(await workspace.setDiagnostics(["off:hint"]), []);
+  assert.deepEqual(await workspace.setStyle(style(), "\t"), ["T.mac"]);
+  assert.deepEqual(await workspace.setDiagnostics([]), ["T.mac"]);
+});
+
 test("a style of another format version is refused and the style in force stays", async () => {
   const refused = /this style is format "0\.3\.0"; this ascot reads "0\.1\.0"/;
   await assert.rejects(
@@ -135,7 +218,7 @@ describe(
 
     test("1. current answers: system classes and routines are asked about again at a second call", async () => {
       assert.deepEqual(await check(new FetchAtelier(url)), [
-        ["error", "A6851", "Cannot find label 'NoSuchLabel' in routine '%SYS.API'"],
+        [1, "A6851", "Cannot find label 'NoSuchLabel' in routine '%SYS.API'"],
       ]);
     });
 
@@ -196,8 +279,8 @@ test("the bundled declarations are the default; none is the strictest check", as
   assert.deepEqual(await run("latest"), []);
   // Without an environment, the return type `%Status` is a class outside the workspace too.
   assert.deepEqual(await run("none"), [
-    ["error", "A8061"],
-    ["error", "A2797"],
+    [1, "A8061"],
+    [1, "A2797"],
   ]);
 });
 
@@ -234,14 +317,14 @@ test("a declaration file's bytes are the environment; none is the strictest chec
   assert.deepEqual(await run(new Uint8Array(gzipSync(declarations))), []);
   assert.deepEqual(await run(new TextEncoder().encode(declarations)), []);
   assert.deepEqual(await run("none"), [
-    ["error", "A8061"],
-    ["error", "A8061"],
+    [1, "A8061"],
+    [1, "A8061"],
   ]);
 });
 
 test("a request that fails leaves what it was for taken on trust, saying why", async () => {
   const information = (what) => [
-    "information",
+    3,
     "A4471",
     `Cannot look up ${what} on the IRIS instance (IRIS is down), so it is taken on trust`,
   ];
@@ -260,6 +343,10 @@ test("a request that fails leaves what it was for taken on trust, saying why", a
   const fresh = await createWorkspace(new DeadAtelier(), { command: { form: "long" } });
   await fresh.open(uri, text.replace("Set", "s"));
   assert.equal((await fresh.format(uri)).length, 1);
+  // No list only for no style: the host then formats its own way.
+  assert.deepEqual(await fresh.format("NotOpen.cls"), []);
+  assert.deepEqual(await fresh.setStyle(undefined), [uri]);
+  assert.equal(await fresh.format(uri), undefined);
 });
 
 // Sources are asked in order, the first that holds a document answering for it; a declaration file

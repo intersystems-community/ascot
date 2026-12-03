@@ -272,13 +272,13 @@ three settings everywhere; the `ascot-lsp` plugin asks for them when enabled.
 How inlay hints are spelled is a fourth, for the servers and the binding;
 `analyze` shows none.
 
-| | [IRIS](#documents-on-iris) | [Style](#style) | [Diagnostics](#diagnostics-filter) | [Inlay hints](#inlay-hints) |
+| | [IRIS](#documents-on-iris-and-declaration-files) | [Style](#style) | [Diagnostics](#diagnostics-filter) | [Inlay hints](#inlay-hints) |
 | --- | --- | --- | --- | --- |
 | [CLI](#ascot-as-a-cli-tool), [LSP](#ascot-as-an-lsp-server) | `--iris`, `--iris-namespace` | `--style FILE` | `-d VERB:TARGETS` | |
 | [MCP](#ascot-as-an-mcp-server) (`create_workspace`), [LSP](#ascot-as-an-lsp-server) (`initializationOptions` and `workspace/didChangeConfiguration`) | `iris`, `iris_namespace` | `style` | `diagnostics` | `inlay_hints` |
 | [TS/JS](#typescriptjavascript-npm) (`createWorkspace`) | `env` | `style` | `diagnostics` | `setInlayHints(options)` |
 
-### Documents on IRIS
+### Documents on IRIS and Declaration Files
 
 Classes, routines and include files outside the workspace are resolved against
 IRIS; `iris` says which:
@@ -324,6 +324,17 @@ ascot declare --iris http://user:password@localhost:8080/iris --iris-namespace U
 
 Without the file argument it writes `~/.ascot/<host>-<port>[-<prefix>]-<namespace>.ascot.decls`.
 
+Given a release as `analyze --iris` takes it, it downloads that release's
+pre-built file instead:
+
+```sh
+ascot declare --iris latest .ascot/iris.ascot.decls
+ascot declare --iris irishealth-community:latest:HSLIB hslib.ascot.decls
+```
+
+Without the file argument that is `~/.ascot/<image>-<tag>[.<namespace>].ascot.decls`,
+as `~/.ascot/iris-community-2026.2.ascot.decls`.
+
 ### Style
 
 `style` is a JSON object (for `--style`, a file holding it) saying how code
@@ -343,9 +354,12 @@ warning: R.mac:4:2-8 - Use `Return` to leave a method or procedure; `Quit` is fo
 `{ "indent": { "unit": "    " } }` for four spaces or `"\t"` for a tab: a
 method body's or a label's commands sit one level in, each `{ }` block adds
 one, and a brace on a line of its own sits at its block's depth, as does a
-comment line of its own at the depth of the code around it. Lines of embedded
-SQL, HTML or Python, `#;` comments, a `///` comment at column 0, the lines of a
-longer `/* */` comment and a command's continuation lines are left as written.
+comment line of its own at the depth of the code around it. A line on which a
+command continues sits one level deeper than the command, or than the line
+that opened the parentheses or JSON literal it is in; one that starts with the
+closing bracket sits level with the line that opened it. Lines of embedded
+SQL, HTML or Python, `#;` comments, a `///` comment at column 0 and the lines
+of a longer `/* */` comment are left as written.
 A fix that adds a line needs
 the unit, which indents it; where the style states none, a host such as an
 editor may give its own with the style (`indent_unit` of the MCP
