@@ -138,13 +138,11 @@ pub(crate) const ROUTINE_LINE: usize = 65_535;
 /// The diagnostic of every finding in `text`, which `olc` indexes, added to `diagnostics`, and
 /// every fix: the findings with an edit, each with its diagnostic, in the order of the edits, of
 /// which two may overlap. The pass reads no line end behind a method's last line or the text's:
-/// a line added there ends as that line does in `text`, or as the lines of `text` do. A finding
-/// whose edit could take a line past `limit` keeps no fix.
+/// a line added there ends as that line does in `text`, or as the lines of `text` do.
 pub(crate) fn fixes(
     findings: Vec<Finding>,
     text: &str,
     olc: &OLC,
-    limit: usize,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<(Diagnostic, Edit)> {
     let crlf = |at: usize| match text[at..].split_once('\n') {
@@ -164,8 +162,19 @@ pub(crate) fn fixes(
         diagnostics.push(diagnostic);
     }
     fixes.sort_by_key(|(_, edit)| (edit.start, edit.end));
-    // Edits on one line, or on lines one of them joins, are judged together, by those lines as
-    // written and what each edit adds: whichever of them a host makes, no line passes `limit`.
+    fixes
+}
+
+/// Of `fixes`, those that take no line of `text` past `limit`. Edits on one line, or on lines one
+/// of them joins, are judged together. With `all`, the host makes every edit returned, the first
+/// of two that overlap: they are judged by the lines they leave. Without, by those lines as
+/// written and what each edit adds: whichever of them a host makes, no line passes `limit`.
+pub(crate) fn within(
+    fixes: Vec<(Diagnostic, Edit)>,
+    text: &str,
+    limit: usize,
+    all: bool,
+) -> Vec<(Diagnostic, Edit)> {
     let units = |text: &str| text.encode_utf16().count();
     let grown = |edit: &Edit| units(&edit.text).saturating_sub(units(&text[edit.start..edit.end]));
     let joins = |edit: &Edit| text[edit.start..edit.end].contains('\n');
@@ -180,8 +189,22 @@ pub(crate) fn fixes(
             to = to.max(line_end(next.1.end));
             run.push(next);
         }
-        let made: usize = run.iter().map(|(_, edit)| grown(edit)).sum();
-        let fits = units(text[from..to].trim_end_matches('\r')) + made <= limit;
+        let fits = if all {
+            let (mut left, mut at) = (String::new(), from);
+            for (_, edit) in run.iter() {
+                if edit.start < at {
+                    continue;
+                }
+                left += &text[at..edit.start];
+                left += &edit.text;
+                at = edit.end;
+            }
+            left += &text[at..to];
+            (left.split('\n')).all(|line| units(line.trim_end_matches('\r')) <= limit)
+        } else {
+            let made: usize = run.iter().map(|(_, edit)| grown(edit)).sum();
+            units(text[from..to].trim_end_matches('\r')) + made <= limit
+        };
         within
             .extend((run.into_iter()).filter(|(_, edit)| fits || grown(edit) == 0 && !joins(edit)));
     }
