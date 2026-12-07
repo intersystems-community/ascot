@@ -487,7 +487,7 @@ impl<'a> Pass<'a> {
         for (line, ctx) in lines_of(main).zip(dots) {
             self.command_line(line, ctx);
         }
-        self.new_per_block(lines_of(main).flat_map(before_call), ctx);
+        self.new_per_block(lines_of(main).flat_map(before_call));
     }
 
     fn procedure_body(&mut self, body: &ProcedureBody, ctx: Ctx) {
@@ -501,7 +501,7 @@ impl<'a> Pass<'a> {
             self.command_line(line, ctx);
         }
         let line_1 = body.main.line_1.iter().flat_map(before_call);
-        self.new_per_block(line_1.chain(line_n().flat_map(before_call)), ctx);
+        self.new_per_block(line_1.chain(line_n().flat_map(before_call)));
         self.elements(
             body.subroutines.iter().flat_map(|subs| subs.items.iter()),
             ctx,
@@ -532,41 +532,15 @@ impl<'a> Pass<'a> {
         }
     }
 
-    fn new_per_block<'c>(
-        &mut self,
-        commands: impl Iterator<Item = (&'c Ranged<Command>, bool)>,
-        ctx: Ctx,
-    ) {
+    fn new_per_block<'c>(&mut self, commands: impl Iterator<Item = &'c Ranged<Command>>) {
         let Some(max) = self.style.rules.max_new_per_block else {
             return;
         };
-        let comma = match self.style.rules.space_after_comma {
-            Some(true) => ", ",
-            _ => ",",
-        };
-        let (mut seen, mut before) = (0, None);
-        for (command, dotted) in commands.collect::<Vec<_>>() {
-            let (at, first) = (command.start..command.end, command.start..command.start + 1);
-            let new = match &**command {
-                Command::New(new) if self.own(first.clone()) => Some(new),
-                _ => None,
-            };
-            let plain = new.filter(|new| !dotted && new.pc.is_none());
-            let targets = plain.and_then(|new| Some(new.targets.as_ref()?.prefixed.start));
-            seen += usize::from(new.is_some());
-            if new.is_some() && seen > max as usize {
-                let joins = |&(end, _): &(usize, usize)| {
-                    let units = self.units(end..command.start).unwrap_or_default();
-                    let gap = units.iter().all(|unit| is_blank(unit) || is_break(unit));
-                    let lines = units.iter().any(is_break) && self.pinned(end, ctx);
-                    max > 0 && !units.is_empty() && gap && !lines
-                };
-                let join = before.zip(targets).filter(joins);
-                let fix = join.map(|(end, targets)| self.edit(end..targets, comma.to_string()));
-                let kind = TypeErrorKind::NewPerBlock { max };
-                self.report_fix(kind, at, first, fix.into_iter().collect());
-            }
-            before = targets.map(|_| command.end);
+        let first = |c: &Ranged<Command>| c.start..c.start + 1;
+        let news = commands.filter(|c| matches!(***c, Command::New(_)) && self.own(first(c)));
+        for command in news.skip(max as usize).collect::<Vec<_>>() {
+            let at = command.start..command.end;
+            self.report(TypeErrorKind::NewPerBlock { max }, at, first(command), None);
         }
     }
 
@@ -1421,8 +1395,8 @@ fn commands_of<S>(line: &cos::CommandLine<S>) -> impl Iterator<Item = &Ranged<Co
 }
 
 // A line's commands before a macro call left as written, which may govern the rest of the line.
-fn before_call<S>(line: &cos::CommandLine<S>) -> impl Iterator<Item = (&Ranged<Command>, bool)> {
-    dotted(line).take_while(|(c, _)| !matches!(***c, Command::CallMacro(_)))
+fn before_call<S>(line: &cos::CommandLine<S>) -> impl Iterator<Item = &Ranged<Command>> {
+    commands_of(line).take_while(|c| !matches!(***c, Command::CallMacro(_)))
 }
 
 fn lines_of(main: &RoutineMain) -> impl Iterator<Item = &cos::CommandLine<cos::SGap1>> {

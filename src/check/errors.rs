@@ -2499,8 +2499,7 @@ type_error_kinds! {
     AndOperator { wanted: crate::bindings::AndOperator },
     /// Under `{"maxNewPerBlock":N}`, each `New` past the Nth in one method body, routine body,
     /// label body or `{ }` block is reported. A nested block counts its own `New` commands. Gather
-    /// the names into one `New a, b`, as the formatter does for a `New` that stands right behind
-    /// another.
+    /// the names into one `New a, b`.
     ///
     /// ```objectscript style={"maxNewPerBlock":1}
     /// ROUTINE Demo.NewPerBlock

@@ -123,9 +123,8 @@ enum Command {
     /// and an include file's `;` or `//` comment leave no line and do not count). Without the
     /// `indent` rule's unit, no line is added. Applies the other code-shape rules as STYLE.md
     /// says: `Return` for a `Quit` that leaves a method, a line for each command past the count,
-    /// a postconditional on the command, the and-operator, one `New` per block, a block for a
-    /// brace-less `For`. Fixes what `-d` and the `@ascot:` lines leave reported. Files are
-    /// rewritten in place.
+    /// a postconditional on the command, the and-operator, a block for a brace-less `For`. Fixes
+    /// what `-d` and the `@ascot:` lines leave reported. Files are rewritten in place.
     ///
     /// The files are loaded and checked as `analyze` does: the code is read as IRIS compiles it,
     /// with its macros expanded. What a macro generates and a macro call's arguments are left

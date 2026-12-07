@@ -166,8 +166,7 @@ line sits at the depth `indent` gives it. The other
 [code shape](STYLE.md#code-shape) rules are applied too: a `Quit` that leaves a
 method becomes `Return`, a command past the line's count gets a line of its
 own, an argument's postconditional moves to its command, a condition's comma or
-`&&` is exchanged, a `New` joins the `New` before it, and a brace-less `For`
-gets its block. A fix that keeps its line is made
+`&&` is exchanged, and a brace-less `For` gets its block. A fix that keeps its line is made
 anywhere. A line is added or removed only where no `Label+offset` can reach: in
 a class, in a method that is a procedure block, unless a method that is none
 comes after it by name; in a routine, in a procedure that no label, command
