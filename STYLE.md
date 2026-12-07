@@ -26,9 +26,9 @@ A style is a JSON file passed with `--style <file>` to `ascot analyze`, `format`
 
 ## What format fixes
 
-`ascot format`, the editor's formatting and the quick fixes fix five kinds of finding: keyword `form` and `case`, `spaceAfterComma`, `indent`, `openBrace` and `closeBrace`. A finding the [diagnostics filter](README.md#diagnostics-filter) switches off is not fixed. Every other rule is reported only.
+`ascot format`, the editor's formatting and the quick fixes fix every finding except where its row below says "No fix". A finding the [diagnostics filter](README.md#diagnostics-filter) switches off is not fixed.
 
-A brace fix adds or removes a line, so it is offered only where no `Label+offset` can reach: in a class, a procedure-block method with no other kind of method after it in name order; in a routine, a procedure with no label, command line or comment line outside a procedure after it.
+A fix that adds or removes a line (a brace's, a command's past `maxCommandsPerLine`, a `For`'s block, an argument made a command) is offered only where no `Label+offset` can reach: in a class, a procedure-block method with no other kind of method after it in name order; in a routine, a procedure with no label, command line or comment line outside a procedure after it.
 
 One that adds a line also needs `indent.unit`, or the editor's own unit, to indent it. One that joins lines moves the brace around a `//` or `;` comment where it can (`If x { // why`) and is not offered otherwise.
 
@@ -42,6 +42,7 @@ These are neither reported nor rewritten:
 - Function names, system variables and commas in code no path reaches or after an error that stops a method's check; `analyze` reports the cause.
 - For `indent`: embedded SQL or HTML, `#;` comments, a `///` comment at column 0 and a `/* */` comment of several lines.
 - For the brace rules: a block on the line of a brace-less `If`, `Else` or `For`, which IRIS compiles only on that line.
+- For `maxCommandsPerLine`: the commands after a macro call that IRIS computes when it compiles, such as `$$$ERROR(...)`, on its line.
 
 A fix that would make a line longer than IRIS accepts is not offered.
 
@@ -69,19 +70,19 @@ A style without `version` is read as `"0.1.0"`. An unknown key or value is refus
 |---|---|---|
 | `form` [S2839](docs/unreleased/S2839.md) | `long`, `short` | `s` under `long`, `Set` under `short`. |
 | `case` [S2839](docs/unreleased/S2839.md) | `lower`, `upper`, `pascal` | `SET` under `pascal`, which spells a keyword as the documentation does (`TStart`, `$HOROLOG`, `LB` for `ListBuild`). |
-| `allowPostconditionOnArgument` (commands only) [S6307](docs/unreleased/S6307.md) | boolean | Under `false`, a postconditional on an argument (`Do ^R:x`) instead of the keyword (`Do:x ^R`). |
+| `allowPostconditionOnArgument` (commands only) [S6307](docs/unreleased/S6307.md) | boolean | Under `false`, a postconditional on an argument (`Do ^R:x`) instead of the keyword (`Do:x ^R`). No fix where the argument passes a value IRIS would evaluate before the condition: `Do Log(name):x`. |
 
 ## Code shape
 
 | Key, code | Values | Reports |
 |---|---|---|
-| `allowBracelessControlFlow` [S2684](docs/unreleased/S2684.md) | boolean | Under `false`, an `If`, `Else` or `For` without a `{ }` block: `If x Set y = 1`. No fix: unlike a block, it sets or reads `$TEST`. |
+| `allowBracelessControlFlow` [S2684](docs/unreleased/S2684.md) | boolean | Under `false`, an `If`, `Else` or `For` without a `{ }` block: `If x Set y = 1`. No fix for `If` and `Else`: unlike a block, they set or read `$TEST`. |
 | `allowQuitForReturn` [S4151](docs/unreleased/S4151.md) | boolean | Under `false`, a `Quit` that leaves the method or procedure, not one that leaves a loop or `Try` block. |
 | `allowRequiredAfterOptional` [S6174](docs/unreleased/S6174.md) | boolean | Under `false`, an argument without a default after one with a default: `M(a = "", b)`. No fix: moving it changes every call. |
-| `conditionAnd` [S7442](docs/unreleased/S7442.md) | `double-ampersand`, `comma` | Conditions of `If`, `ElseIf` and `While` joined the other way: `If a, b` under `double-ampersand`, `If a && b` under `comma`. An `&&` with `\|\|` after it is exempt. |
-| `maxNewPerBlock` [S3918](docs/unreleased/S3918.md) | count | Each `New` past the count in one body or `{ }` block. |
+| `conditionAnd` [S7442](docs/unreleased/S7442.md) | `double-ampersand`, `comma` | Conditions of `If`, `ElseIf` and `While` joined the other way: `If a, b` under `double-ampersand`, `If a && b` under `comma`. An `&&` with `\|\|` after it and a comma beside a lone `@x` are exempt. No fix in a brace-less `If`, which sets `$TEST` at each comma. |
+| `maxNewPerBlock` [S3918](docs/unreleased/S3918.md) | count | Each `New` past the count in one body or `{ }` block. No fix: which `New`s belong together is the author's call. |
 | `maxCommandsPerLine` [S5260](docs/unreleased/S5260.md) | count | Each command past the count on one line. A brace-less `If`, `Else` or `For` with what it governs is one. |
-| `requireDescription.minBodyCommands` [S7126](docs/unreleased/S7126.md) | count | A method, or a routine label with an argument list, of at least that many commands and no description: `///` lines right above a method, comment lines right above a label. Commands in blocks count. Private methods are exempt. |
+| `requireDescription.minBodyCommands` [S7126](docs/unreleased/S7126.md) | count | A method, or a routine label with an argument list, of at least that many commands and no description: `///` lines right above a method, comment lines right above a label. Commands in blocks count. Private methods are exempt. No fix. |
 | `openBrace.newlineBefore` [S8215](docs/unreleased/S8215.md) | boolean | `true`: a block's `{` on its own line. `false`: `If x {`. |
 | `openBrace.newlineAfter` [S4933](docs/unreleased/S4933.md) | boolean | `true`: the first command on the line after `{`. `false`: on the same. |
 | `closeBrace.newlineBefore` [S3627](docs/unreleased/S3627.md) | boolean | `true`: `}` on its own line. `false`: on the last command's. |
