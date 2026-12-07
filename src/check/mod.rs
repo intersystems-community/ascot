@@ -3117,7 +3117,6 @@ impl<X: Grammar, Y> CheckExprInner for GenericExpr<X, Y> {
     }
 }
 
-// `base` under `ops`, from left to right.
 fn operate<'a, X: Grammar, Y>(
     base: &Ranged<OpsExpr<X>>,
     ops: &[Ranged<InfixOperation<Y>>],

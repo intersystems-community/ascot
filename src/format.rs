@@ -864,10 +864,9 @@ impl<'a> Pass<'a> {
     }
 
     // `pc` gives an argument's postconditional, and whether IRIS evaluates nothing of the
-    // argument before it. Measured: IRIS runs the arguments one by one and reads each condition
-    // at its turn (`Do A:c,B:c` runs `A` alone when `A` clears `c`), so each can be a command;
-    // the command's own condition it reads once (`Do:c A,B` runs both), so beside one they
-    // stay. A blank in a command's condition is ERROR #1002 outside parentheses.
+    // argument before it. Measured: IRIS reads each argument's condition at its turn (`Do A:c,B:c`
+    // runs `A` alone when `A` clears `c`), so each can be a command; the command's own it reads
+    // once (`Do:c A,B` runs both), so beside one they stay.
     fn argument_postconditionals<T>(
         &mut self,
         command: &Ranged<Command>,
@@ -910,6 +909,7 @@ impl<'a> Pass<'a> {
                 };
                 if let Some(pc) = pc {
                     let blanks = !cos::gap_units(self.slice(pc.start + 1..pc.end)).is_empty();
+                    // A blank in a command's condition is ERROR #1002 outside parentheses.
                     let wrap = blanks || spaced(pc) || own.is_some() && !pc.ops.is_empty();
                     let (open, close) = if wrap { ("(", ")") } else { ("", "") };
                     let colon = if own.is_some() { "&&" } else { ":" };
@@ -931,8 +931,8 @@ impl<'a> Pass<'a> {
         }
     }
 
-    // What `kw`, an `If`, `Else` or `For` that ends at `end`, governs: a block, or the rest of
-    // its line.
+    // What `kw`, an `If`, `Else` or `For`, governs: a block, or the rest of its line. `end` is a
+    // `For`'s.
     fn governed(
         &mut self,
         kw: KeywordUse,
@@ -954,9 +954,7 @@ impl<'a> Pass<'a> {
         }
     }
 
-    // A brace-less `For`'s block, with what the style's rules ask of it once it stands. Measured:
-    // behind `#define Limit ##expression(2) // n`, `For i=1:1:$$$Limit Set n=n+1` is refused
-    // once its block is spread over lines.
+    // A brace-less `For`'s block, with what the style's rules ask of it once it stands.
     fn for_braces(
         &mut self,
         body: Option<&Ranged<Block>>,
