@@ -787,7 +787,7 @@ impl<'a> Pass<'a> {
     }
 
     // The commas, or the `&&`s, the style doesn't want between an `If`'s or `While`'s conditions.
-    // Measured: a `legacy` `If`, without braces, sets `$TEST` behind each comma, for a call to read.
+    // No fix in a `legacy` `If`, without braces (measured: it sets `$TEST` behind each comma).
     fn conditions<B: Grammar>(
         &mut self,
         first: &GenericExpr<B>,
@@ -828,7 +828,7 @@ impl<'a> Pass<'a> {
                         let lines = self.slice(expr.clone()).contains('\n');
                         fix.retain(|_| !lines && !self.behind_kept(expr.end));
                     }
-                    fix.retain(|_| !legacy || calls_nothing(cnd));
+                    fix.retain(|_| !legacy);
                     self.report_fix(kind(), expr, comma..comma + 1, fix);
                 }
             }
@@ -836,9 +836,9 @@ impl<'a> Pass<'a> {
                 // A comma means what `&&` does only with nothing but `&&` behind it in its
                 // condition (measured: `a && b || c` and `a, b || c` differ).
                 let and = |op: &Ranged<InfixOperation<cos::MGap>>| match &**op {
-                    InfixOperation::Other { op: operator, rhs } => {
+                    InfixOperation::Other { op: operator, .. } => {
                         let amp = op.start + operator.prefix.len();
-                        let found = (op.start..op.end, amp, operator.suffix.len(), operand(rhs));
+                        let found = (op.start..op.end, amp, operator.suffix.len());
                         matches!(&**operator, Operator::LA(_)).then_some(found)
                     }
                     InfixOperation::Match { .. } => None,
@@ -846,16 +846,8 @@ impl<'a> Pass<'a> {
                 let conditions = [&first.ops]
                     .into_iter()
                     .chain(remaining.iter().map(|cnd| &cnd.ops));
-                let ands = |ops: &Vec<_>| {
-                    let mut still = true;
-                    let ands = ops.iter().rev().map_while(and).map(move |mut found| {
-                        still &= found.3;
-                        found.3 = still || !legacy;
-                        found
-                    });
-                    ands.collect::<Vec<_>>()
-                };
-                for (at, amp, after, still) in conditions.flat_map(ands) {
+                let ands = |ops: &Vec<_>| ops.iter().rev().map_while(and).collect::<Vec<_>>();
+                for (at, amp, after) in conditions.flat_map(ands) {
                     let before = self.units(at.start..amp).unwrap_or_default();
                     let blanks = before.last().filter(|unit| is_blank(unit));
                     let blanks = blanks.filter(|_| !before.iter().any(is_break));
@@ -865,7 +857,7 @@ impl<'a> Pass<'a> {
                     let spaced = self.style.rules.space_after_comma.filter(|_| blank);
                     spot.end += spaced.map_or(0, |_| after);
                     let comma = if spaced == Some(true) { ", " } else { "," };
-                    self.report(kind(), at, spot, still.then(|| comma.to_string()));
+                    self.report(kind(), at, spot, (!legacy).then(|| comma.to_string()));
                 }
             }
         }
@@ -1312,36 +1304,6 @@ fn plain_ref(entry: &LegacyEntryRef) -> bool {
             label && to.routine.as_ref().is_none_or(plain)
         }
         LegacyEntryRef::Routine(routine) => plain(routine),
-    }
-}
-
-// Whether `expr` is operators over literals and variables: nothing in it reads `$TEST`.
-fn calls_nothing<B, I>(expr: &GenericExpr<B, I>) -> bool {
-    operand(&expr.base)
-        && (expr.ops.iter())
-            .all(|op| matches!(&**op, InfixOperation::Other { rhs, .. } if operand(rhs)))
-}
-
-fn operand<B>(expr: &OpsExpr<B>) -> bool {
-    use cos::{AllowMacro::Plain, ExprOps, ParenedExpr, SpecialVariable, VariableBase};
-    let atom = |atom: &AtomicExpr| match atom {
-        AtomicExpr::Number(_) | AtomicExpr::String(_) => true,
-        AtomicExpr::Variable(cos::Variable { base, subs }) => {
-            matches!(
-                base,
-                Plain(VariableBase::Local(_) | VariableBase::Public(_))
-            ) && (subs.iter().flat_map(|subs| subs.items.iter())).all(|sub| calls_nothing(sub))
-        }
-        AtomicExpr::SpecialVariable { var, .. } => !matches!(**var, SpecialVariable::TEST(_)),
-        _ => false,
-    };
-    match expr {
-        OpsExpr::Prefixed { remaining, .. } => operand(remaining),
-        OpsExpr::Base(ExprOps::Base(base)) => match &**base {
-            ParenedExpr::Normal(base) => atom(base),
-            ParenedExpr::Paren(base) => calls_nothing(base),
-        },
-        OpsExpr::Base(ExprOps::Then { .. }) => false,
     }
 }
 

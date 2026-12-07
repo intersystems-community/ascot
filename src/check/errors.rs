@@ -2478,8 +2478,8 @@ type_error_kinds! {
     /// parentheses around each condition that has operators of its own. A condition that is an
     /// indirection alone, as in `If @test, ready`, keeps its comma: it may hold several
     /// conditions, and before `&&` IRIS would read it as a name. An `If` without braces sets `$TEST`
-    /// behind each comma, so there `If a, $Test` and `If a && $Test` differ: the fix is offered
-    /// only where variables, literals and operators are all that follows.
+    /// behind each comma, so there `If a, $Test` and `If a && $Test` differ, and the
+    /// finding is reported without a fix.
     ///
     /// ```objectscript style={"conditionAnd":"double-ampersand"}
     /// Class Demo.AndOperator
