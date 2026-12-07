@@ -1359,7 +1359,7 @@ impl CheckCommandInner for cos::Command {
                             cos::DoTarget::Plain(entry_ref) => Ok(entry_ref.check(env, flow)?),
                             cos::DoTarget::Case(case) => check_do_case(env, flow, case),
                             cos::DoTarget::Macro(call) => {
-                                check_macro_call(call, env, flow).map(drop)
+                                check_macro_call(call, false, env, flow).map(drop)
                             }
                         })?;
                     }
@@ -1974,7 +1974,7 @@ impl CheckCommandInner for cos::Command {
                 for arg in x.args.iter().flat_map(|args| args.items.iter()) {
                     may_set_bare(arg, flow)?;
                 }
-                check_macro_call(x, env, flow).map(drop)
+                check_macro_call(x, true, env, flow).map(drop)
             }
             cos::Command::ESQL(_, statement, _) => check_embedded_sql(env, flow, statement),
             cos::Command::HTML(_, html, _) => check_embedded_expressions(flow, &html.print()),
@@ -3987,7 +3987,7 @@ impl CheckExprInner for MacroCallStruct {
     ) -> Result<PowerTy, QuasiTypeError> {
         // Anything reaching here survived expansion: a compile-time macro (see
         // `MacroDefinition::is_compile_time`) or an undefined one.
-        check_macro_call(self, env, flow)
+        check_macro_call(self, false, env, flow)
     }
 }
 
@@ -3997,11 +3997,16 @@ impl CheckExprInner for MacroCallStruct {
 // where no message is stored.
 fn check_macro_call<'a>(
     call: &MacroCallStruct,
+    command: bool,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<PowerTy, QuasiTypeError> {
     let name = call.name.print();
-    match env.macro_definition(&name) {
+    let def = env.macro_definition(&name);
+    if def.is_some_and(|def| def.unreadable(command)) {
+        env.soft_diagnostic(TypeErrorKind::ComputedMacro.at(env.range(&call.name.0)));
+    }
+    match def {
         Some(def) if def.splices_text() => {
             for arg in call.args.iter().flat_map(|args| args.items.iter()) {
                 may_set_bare(arg, flow)?;

@@ -2266,6 +2266,31 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Invalid macro argument: {reason}"]
     InvalidMacroArgument { reason: String },
+    /// IRIS computes the code of this macro while it compiles (`##expression`,
+    /// `##safeexpression` or `##function` in the definition), and ascot does not run that
+    /// computation. Where the macro stands as a whole command, joins its result to the text around
+    /// it, or quotes an argument, ascot cannot tell what the code reads, sets or returns. The
+    /// call is untyped, a variable it is given may have been set, and nothing in its code is
+    /// reported. IRIS compiles and runs the call. A method, or a macro without the directive, is
+    /// checked in full.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.ComputedMacro
+    /// {
+    ///
+    /// ClassMethod Count() As %Integer
+    /// {
+    /// #define Fill(%name) ##expression("set %name = 1")
+    ///     $$$Fill(count) //! A3391
+    ///     Quit count
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A3391"]
+    #[severity = Information]
+    #[message = "ascot does not evaluate this macro, which IRIS computes at compile time; its code is not checked"]
+    ComputedMacro,
     /// This constant action is not one `$ZSTRIP` accepts. An action starts with `*` or with any of
     /// `<`, `>` and `=`, then lists mask codes from `A C E L N P U W`. A `'` before a code negates
     /// it, and negated codes follow the plain ones. IRIS compiles the call and raises `<FUNCTION>`

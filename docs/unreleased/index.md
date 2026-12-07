@@ -133,6 +133,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | Code | Message |
 | --- | --- |
 | [A1054](A1054.md) | Cannot find class '{cls}' in the workspace or on the IRIS instance |
+| [A3391](A3391.md) | ascot does not evaluate this macro, which IRIS computes at compile time; its code is not checked |
 | [A3794](A3794.md) | The labels of routine '{routine}' aren't known, so calls into it can't be checked precisely |
 | [A3913](A3913.md) | {what} is beyond what ascot checks |
 | [A4043](A4043.md) | Type checking not implemented for '{what}' |

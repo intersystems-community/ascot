@@ -76,6 +76,21 @@ impl MacroDefinition {
         self.directive("##function").is_some() || self.computed().iter().any(in_string)
     }
 
+    // Whether a call's code is unknown beyond its arguments: computed, and a whole `command`, a
+    // splice of text, or a piece that the text before or behind it continues.
+    pub(crate) fn unreadable(&self, command: bool) -> bool {
+        let glued = |piece: &Range<usize>| {
+            let continues = |c: char, more: &str| c.is_alphanumeric() || more.contains(c);
+            let before = self.body[..piece.start].chars().next_back();
+            let behind = self.body[piece.end..].chars().next();
+            before.is_some_and(|c| continues(c, "%.\")^$"))
+                || behind.is_some_and(|c| continues(c, "%.\"(^$"))
+        };
+        command && self.is_compile_time()
+            || self.splices_text()
+            || self.computed().iter().any(glued)
+    }
+
     // A body `s:guard %first=##safeexpression($$lookupdef(%literalargs,...))`: a Set of the first
     // formal to the default of a class keyword, which IRIS looks up.
     pub(crate) fn sets_keyword_default(&self) -> bool {
