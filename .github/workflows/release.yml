@@ -147,6 +147,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
+      - name: Checksum the archives
+        run: for archive in *.tar.gz *.zip; do sha256sum "$archive" > "$archive.sha256"; done
       - uses: softprops/action-gh-release@v3
         with:
           files: |
@@ -154,7 +156,7 @@ jobs:
             *.zip
             style.json
             *.ascot.decls
-            *.ascot.decls.sha256
+            *.sha256
           generate_release_notes: true
 
       - name: Update the Homebrew tap
