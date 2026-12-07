@@ -388,7 +388,7 @@ impl Server {
     /// a block's braces, its first command and an `Else`, `ElseIf` or `Catch` after it go on a line
     /// of their own or not, where no `Label+offset` can reach; function names, system variables
     /// and a list's commas take the style's spelling and spacing, every line is indented to
-    /// its depth, and the other code-shape findings that have a fix are fixed.
+    /// its depth, and every other finding that has a fix is fixed.
     /// Findings the workspace's `diagnostics` switch off are left as written. The code is
     /// read with its macros expanded, as check() reads it, so
     /// insert the include files first: what a macro generates and a macro call's arguments are

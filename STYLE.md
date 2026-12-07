@@ -28,7 +28,7 @@ A style is a JSON file passed with `--style <file>` to `ascot analyze`, `format`
 
 `ascot format`, the editor's formatting and the quick fixes fix every finding except where its row below says "No fix". A finding the [diagnostics filter](README.md#diagnostics-filter) switches off is not fixed.
 
-A fix that adds or removes a line (a brace's, a command's past `maxCommandsPerLine`, a `For`'s block, an argument made a command) is offered only where no `Label+offset` can reach: in a class, a procedure-block method with no other kind of method after it in name order; in a routine, a procedure with no label, command line or comment line outside a procedure after it.
+A fix that adds or removes a line (a brace's, a command's past `maxCommandsPerLine`) is offered only where no `Label+offset` can reach: in a class, a procedure-block method with no other kind of method after it in name order; in a routine, a procedure with no label, command line or comment line outside a procedure after it.
 
 One that adds a line also needs `indent.unit`, or the editor's own unit, to indent it. One that joins lines moves the brace around a `//` or `;` comment where it can (`If x { // why`) and is not offered otherwise.
 

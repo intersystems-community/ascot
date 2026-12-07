@@ -283,7 +283,7 @@ struct Ctx {
     depth: usize,
     // A dotted line stands right below: the block of an argumentless `Do` on this line.
     dots: bool,
-    // A `For` that governs this line gets its block, and every `For` on the line with it.
+    // A `For` governing this line has a fix, which braces every `For` on the line.
     braced: bool,
 }
 
@@ -1014,7 +1014,7 @@ impl<'a> Pass<'a> {
             if layout && finding.edits.is_empty() {
                 return vec![];
             }
-            // The lines of a command made several, once: each of its arguments holds them.
+            // A command split into lines, once: each of its arguments' findings carries the whole split.
             let first = finding.edits.first().map(|edit| edit.start);
             let lines = code == "S6307" && finding.edits.iter().any(|e| e.text.contains('\n'));
             if layout || code == "S2684" || lines && split != first {
