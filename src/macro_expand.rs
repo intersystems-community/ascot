@@ -62,22 +62,34 @@ impl MacroDefinition {
     fn is_compile_time(&self) -> bool {
         ["##safeexpression", "##expression", "##function"]
             .iter()
-            .any(|directive| self.body.contains(directive))
+            .any(|directive| self.directive(directive).is_some())
     }
 
     // `##function` splices the arguments into code it runs at compile time, inside a string as
     // often as not (`"%s"="*"`), so they need not be expressions.
     pub(crate) fn splices_text(&self) -> bool {
-        self.body.contains("##function")
+        self.directive("##function").is_some()
     }
 
     // The `label^routine` of a body that is one call `$$label^routine(%literalargs)` to compute.
     pub(crate) fn helper(&self) -> Option<&str> {
         let body = self.body.trim();
-        (body.strip_prefix("##safeexpression($$"))
-            .or_else(|| body.strip_prefix("##expression($$"))?
+        (strip_directive(body, "##safeexpression($$"))
+            .or_else(|| strip_directive(body, "##expression($$"))?
             .strip_suffix("(%literalargs))")
     }
+
+    // What follows the first `directive` of the body.
+    fn directive(&self, directive: &str) -> Option<&str> {
+        (self.body.match_indices("##"))
+            .find_map(|(at, _)| strip_directive(&self.body[at..], directive))
+    }
+}
+
+// IRIS reads a directive's name in any case.
+fn strip_directive<'a>(text: &'a str, directive: &str) -> Option<&'a str> {
+    let (start, rest) = text.split_at_checked(directive.len())?;
+    start.eq_ignore_ascii_case(directive).then_some(rest)
 }
 
 pub(crate) type MacroDefinitions = HashMap<String, MacroDefinition>;
