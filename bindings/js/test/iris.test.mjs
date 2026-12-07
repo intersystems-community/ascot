@@ -96,6 +96,7 @@ test("diagnostics, code actions and symbols come in LSP's shapes", async () => {
   const [diagnostic, ...rest] = await workspace.diagnostics("file:///Shapes.cls");
   assert.deepEqual(rest, []);
   const range = { start: { line: 4, character: 1 }, end: { line: 4, character: 2 } };
+  const lineStart = { line: 4, character: 0 };
   assert.deepEqual(diagnostic, {
     message: diagnostic.message,
     range,
@@ -112,6 +113,18 @@ test("diagnostics, code actions and symbols come in LSP's shapes", async () => {
       kind: "quickfix",
       diagnostics: [diagnostic],
       edit: { changes: { "file:///Shapes.cls": [{ range, newText: "Write" }] } },
+    },
+    {
+      title: "Turn off S2839 for this line",
+      kind: "quickfix",
+      diagnostics: [diagnostic],
+      edit: {
+        changes: {
+          "file:///Shapes.cls": [
+            { range: { start: lineStart, end: lineStart }, newText: " #; @ascot: off:S2839\n" },
+          ],
+        },
+      },
     },
   ]);
   const [root, ...others] = await workspace.documentSymbol("file:///Shapes.cls");
@@ -338,7 +351,7 @@ test("a request that fails leaves what it was for taken on trust, saying why", a
   const workspace = await createWorkspace(new DeadAtelier(), { command: { form: "long" } });
   await workspace.open(uri, text.replace("Set", "s"));
   const at = { line: 4, character: 1 };
-  assert.equal((await workspace.codeActions(uri, { start: at, end: at })).length, 1);
+  assert.equal((await workspace.codeActions(uri, { start: at, end: at })).length, 2);
   // So does a format asked for first.
   const fresh = await createWorkspace(new DeadAtelier(), { command: { form: "long" } });
   await fresh.open(uri, text.replace("Set", "s"));

@@ -1013,8 +1013,8 @@ impl WorkspaceStruct {
         checked
     }
 
-    // An action for each code reported in `range` on a statement that an `@ascot:` line can
-    // govern: that line above the statement, and every diagnostic it switches off.
+    // An action for each code reported in `range` on lines that an `@ascot:` line can govern:
+    // that line above them, and every diagnostic it switches off.
     fn turn_offs(
         &self,
         uri: &str,
@@ -1022,12 +1022,12 @@ impl WorkspaceStruct {
         range: bindings::Range,
     ) -> Vec<bindings::CodeAction> {
         let checked = self.reported(uri);
-        let statement = |d: &Diagnostic| checked.line_filters.statement(d.range.start.line);
+        let governed = |d: &Diagnostic| checked.line_filters.governed(d.range.start.line);
         let olc = OLC::new(text);
         let mut offered = HashSet::new();
         (checked.diagnostics.iter())
             .filter(|found| found.range.start <= range.end && range.start <= found.range.end)
-            .filter_map(|found| Some((statement(found)?, &found.code)))
+            .filter_map(|found| Some((governed(found)?, &found.code)))
             .filter(|(lines, code)| offered.insert((*lines.start(), *code)))
             .map(|(lines, code)| {
                 let (line, character) = (*lines.start(), 0);
@@ -1040,7 +1040,7 @@ impl WorkspaceStruct {
                 let new_text = format!("{indent}#; @ascot: off:{code}{line_break}");
                 let off = |d: &&Diagnostic| d.code == *code && lines.contains(&d.range.start.line);
                 bindings::CodeAction {
-                    title: format!("Turn off {code} for this statement"),
+                    title: format!("Turn off {code} for this line"),
                     kind: Some("quickfix".to_string()),
                     diagnostics: checked.diagnostics.iter().filter(off).cloned().collect(),
                     edit: Some(bindings::WorkspaceEdit {
@@ -3891,7 +3891,7 @@ SELECT 1
         };
         // The `{` has two fixes over one text, and the `set` under the `@ascot:` line none.
         let fixes = |workspace: &Workspace| -> String {
-            let actions = style_fixes(&workspace, &uri, whole);
+            let actions = style_fixes(workspace, &uri, whole);
             let offered = actions.iter().map(|action| &*action.diagnostics[0].code);
             let made = workspace.format(uri.clone()).unwrap();
             let made = made.iter().map(|edit| format!("{:?}", edit.new_text));
@@ -3921,7 +3921,7 @@ SELECT 1
         let mut lines = vec![];
         for action in actions.iter().filter(|a| a.title.starts_with("Turn off")) {
             let code = &action.diagnostics[0].code;
-            assert_eq!(action.title, format!("Turn off {code} for this statement"));
+            assert_eq!(action.title, format!("Turn off {code} for this line"));
             assert_eq!(action.kind.as_deref(), Some("quickfix"));
             let edits = &action.edit.as_ref().unwrap().changes[0].1;
             let above = edits[0].range.start.line;
@@ -3944,20 +3944,22 @@ SELECT 1
     fn a_diagnostic_on_a_statement_has_a_quick_fix_that_turns_it_off() {
         let workspace = Workspace::native(None, None);
         let uri = "Off.cls";
-        let text = "Class Test.Off\n{\nProperty P As Test.Missing;\nClassMethod Foo(a) As Test.Gone\n{\n    Set b = undefined\n    If a {\n        Set c = ##class(Test.Missing).%New(\n            undefined)\n    }\n    // @ascot: off:A3139\n    Quit undefined\n}\n}\n";
+        let text = "Class Test.Off\n{\nProperty P As Test.Missing;\nClassMethod Foo(a) As Test.Gone\n{\n    Set b = undefined\n    If undefined {\n        Set c = ##class(Test.Missing).%New(\n            undefined)\n    }\n    // @ascot: off:A3139\n    Quit undefined\n}\n}\n";
         workspace.open(uri.to_string(), text.to_string());
         let lines = |from: (usize, usize), to: (usize, usize)| {
             let (start, end) = (from.into(), to.into());
             turn_offs(&workspace, uri, bindings::Range { start, end })
         };
-        // None on the property or the signature; the statement over two lines has two codes on
-        // its first line and one on its second; a line goes under the `@ascot:` line there is.
+        // None on the property or the signature; the block's opener is turned off without the
+        // block; the command over two lines has two codes on its first line and one on its
+        // second; a line goes under the `@ascot:` line there is.
         assert_eq!(
             lines((0, 0), (13, 0)),
             [
                 "11:    #; @ascot: off:A7095\n",
                 "5:    #; @ascot: off:A5718\n",
                 "5:    #; @ascot: off:A7095\n",
+                "6:    #; @ascot: off:A7095\n",
                 "7:        #; @ascot: off:A5718\n",
                 "7:        #; @ascot: off:A7095\n",
                 "7:        #; @ascot: off:A8061\n",

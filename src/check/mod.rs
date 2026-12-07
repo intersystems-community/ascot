@@ -891,7 +891,7 @@ impl CheckCommand for cos::ProcedureMain {
 type LineN<S> = Prefix<Raw<Vec1<cos::NL>>, VecSep<CommandLine<S>, Raw<Vec1<cos::NL>>>>;
 
 // A directive among the comment lines before a line with commands governs the lines it covers;
-// a range filed with no filter is a statement that a directive line can be put above.
+// a range filed with no filter is a command that a directive line can be put above.
 fn check_lines<'a, S: Print>(
     line_n: &Option<LineN<S>>,
     env: &CodeEnv<'a>,

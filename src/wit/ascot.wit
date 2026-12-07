@@ -786,10 +786,9 @@ interface exported {
         // finding at its position), also where another finding's fix covers the same text: the
         // finding's diagnostic and its one edit, a line it adds indented by the style's `indent`
         // unit or else the host's; none without a style. Then, with or without a style, "Turn off
-        // CODE for this statement" for each code reported in `range` on a statement that an
-        // `@ascot:` line can govern: the line `#; @ascot: off:CODE` above the statement, and every
-        // diagnostic it switches off. Empty when `uri` is not open, doesn't parse or is a routine
-        // IRIS generated.
+        // CODE for this line" for each code reported in `range` on lines that an `@ascot:` line
+        // can govern: the line `#; @ascot: off:CODE` above them, and every diagnostic it switches
+        // off. Empty when `uri` is not open, doesn't parse or is a routine IRIS generated.
         code-actions: func(uri: string, range: range) -> list<code-action>;
     }
 }

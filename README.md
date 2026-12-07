@@ -401,8 +401,8 @@ between are skipped, and several such lines add up. Its values come after the `-
 `// @ascot: off:A5579` above a call drops that one report, and
 `// @ascot: on:A4471` reports that code there even when the workspace turned it
 off. A comment beside code is not a directive. An editor offers the line on a
-diagnostic as the quick fix "Turn off A5579 for this statement", written `#;`,
-a comment IRIS keeps no line for.
+diagnostic as the quick fix "Turn off A5579 for this line", written `#;`, a
+comment IRIS keeps no line for.
 
 ### Inlay Hints
 
