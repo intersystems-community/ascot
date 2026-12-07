@@ -799,8 +799,8 @@ impl<'a> Pass<'a> {
                         _ => "&&",
                     };
                     let mut fix = vec![self.edit(comma..comma + 1, and.to_string())];
-                    let and = |op: &Ranged<InfixOperation<cos::MGap>>| matches!(&**op, InfixOperation::Other { op, .. } if matches!(**op, Operator::LA(_)));
-                    if !cnd.ops.iter().all(and) {
+                    let and = |op: &Ranged<InfixOperation<cos::MGap>>| matches!(&**op, InfixOperation::Other { op, rhs } if matches!(**op, Operator::LA(_)) && !computed(rhs));
+                    if !cnd.ops.iter().all(and) || computed(&cnd.base) {
                         fix.push(self.edit(expr.start..expr.start, "(".to_string()));
                         fix.push(self.edit(expr.end..expr.end, ")".to_string()));
                         // Parentheses around a condition of several lines would set its lines a
@@ -816,10 +816,10 @@ impl<'a> Pass<'a> {
                 // A comma means what `&&` does only with nothing but `&&` behind it in its
                 // condition (measured: `a && b || c` and `a, b || c` differ).
                 let and = |op: &Ranged<InfixOperation<cos::MGap>>| match &**op {
-                    InfixOperation::Other { op: operator, .. } => {
+                    InfixOperation::Other { op: operator, rhs } => {
                         let amp = op.start + operator.prefix.len();
                         let found = (op.start..op.end, amp, operator.suffix.len());
-                        matches!(&**operator, Operator::LA(_)).then_some(found)
+                        (matches!(&**operator, Operator::LA(_)) && !computed(rhs)).then_some(found)
                     }
                     InfixOperation::Match { .. } => None,
                 };
@@ -1258,6 +1258,13 @@ fn described(ws: &str, unit: &str, found: bool) -> String {
         (0, n) => name(n, !tab),
         _ => "spaces and tabs".to_string(),
     }
+}
+
+// Whether `operand` is a macro call left as written, whose text may be a whole expression
+// (measured: with `#define Cmp ##expression("n < 3")`, `x && $$$Cmp` is `(x && n) < 3`).
+fn computed(operand: &impl tygr::Print) -> bool {
+    let text = operand.print();
+    text.trim_start_matches(['\'', '-', '+']).starts_with("$$$")
 }
 
 // Whether a blank or a comment stands beside an operator of `expr`, outside parentheses.
