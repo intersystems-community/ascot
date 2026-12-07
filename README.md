@@ -27,7 +27,7 @@ Use it as a [**CLI** tool](#ascot-as-a-cli-tool), from **AI agents** via
 - **Inlay Hints**: inferred types, argument names, and parameter default
   values shown inline.
 - **Formatting**: code brought to the configured style, spelling, commas,
-  indentation, brace placement and code shape, from every host: `ascot format` on the CLI,
+  indentation and brace placement, from every host: `ascot format` on the CLI,
   `Workspace::format` in the library, the WIT `format` and `code-actions`
   exports, LSP formatting and code actions (a quick fix per style finding that
   has one), and the MCP `format` tool.
@@ -162,12 +162,9 @@ the `command`, `function` and `variable` rules give them, a list's commas take
 the spacing of `spaceAfterComma`, a block's braces, its first command and
 an `Else`, `ElseIf` or `Catch` after it go
 on a line of their own or not as `openBrace` and `closeBrace` say, and each
-line sits at the depth `indent` gives it. The other
-[code shape](STYLE.md#code-shape) rules are applied too: a `Quit` that leaves a
-method becomes `Return`, a command past the line's count gets a line of its
-own, an argument's postconditional moves to its command, a condition's comma or
-`&&` is exchanged, and a brace-less `For` gets its block. A fix that keeps its line is made
-anywhere. A line is added or removed only where no `Label+offset` can reach: in
+line sits at the depth `indent` gives it. A finding of another
+rule is fixed where [STYLE.md](STYLE.md#what-format-fixes) gives it a fix. A fix
+that keeps its line is made anywhere. A line is added or removed only where no `Label+offset` can reach: in
 a class, in a method that is a procedure block, unless a method that is none
 comes after it by name; in a routine, in a procedure that no label, command
 line or comment line outside a procedure follows (a `#;` or `##;` comment, a
