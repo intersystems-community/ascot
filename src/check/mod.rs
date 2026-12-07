@@ -3982,7 +3982,8 @@ impl CheckExprInner for MacroCallStruct {
 
 // Measured on IRIS 2026.2: the helpers named here paste their arguments back as run-time code,
 // an omitted one included, which `$$GetSimpleMessage` then refuses; `macroText` evaluates a
-// blank one and fails; `macroERRORCODE` is its argument alone.
+// blank one and fails; `macroERRORCODE` is its argument alone; `macroGetMessage` is its fourth
+// where no message is stored.
 fn check_macro_call<'a>(
     call: &MacroCallStruct,
     env: &CodeEnv<'a>,
@@ -4010,6 +4011,10 @@ fn check_macro_call<'a>(
             Ok(match ty {
                 None if helper == "macroERRORCODE^%occMsgXML" && given.len() == 1 => {
                     given.remove(0).into()
+                }
+                None if helper == "macroGetMessage^%occMsgXML" => {
+                    let default = given.into_iter().nth(3).unwrap_or("%String".into());
+                    builtins::stored_or(env, "%String", default)?
                 }
                 ty => ty.unwrap_or(Ty::Any.into()),
             })
