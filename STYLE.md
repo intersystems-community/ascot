@@ -42,7 +42,7 @@ These are neither reported nor rewritten:
 - Function names, system variables and commas in code no path reaches or after an error that stops a method's check; `analyze` reports the cause.
 - For `indent`: embedded SQL or HTML, `#;` comments, a `///` comment at column 0 and a `/* */` comment of several lines.
 - For the brace rules: a block on the line of a brace-less `If`, `Else` or `For`, which IRIS compiles only on that line.
-- For `maxCommandsPerLine`: the commands after a macro call that IRIS computes when it compiles, such as `$$$ERROR(...)`, on its line.
+- The rest of a line after a macro call that stands as a command and that IRIS computes when it compiles (`##expression`).
 
 A fix that would make a line longer than IRIS accepts is not offered.
 

@@ -351,25 +351,6 @@ impl<'a> Pass<'a> {
         Some(Edit { start, end, text })
     }
 
-    // Whether a macro call left as written stands before `at` on its line, with no line break of
-    // this walk's edits between.
-    fn behind_kept(&self, at: usize) -> bool {
-        let at = self.base + at;
-        let line = |offset| self.map.expanded_olc.position(offset).line;
-        let kept = &self.map.kept[..self.map.kept.partition_point(|&end| end <= at)];
-        kept.last().is_some_and(|&call| {
-            line(call) == line(at) && !self.breaks.iter().any(|split| (call..=at).contains(split))
-        })
-    }
-
-    // A block whole on a line behind a macro call left as written may be no code to IRIS
-    // (measured: behind `#define N ##expression(42) // n`, `Set n=$$$N If y { Set r=1 }`
-    // compiles, and is refused once the block is spread over lines).
-    fn whole_behind_kept<G>(&self, curry: &CurryBlock<G>) -> bool {
-        let (open, close) = (curry.block.start, self.base + curry.block.end);
-        self.behind_kept(open) && close <= self.line(open).end
-    }
-
     fn slice(&self, span: Span) -> &'a str {
         &self.text[self.base + span.start..self.base + span.end]
     }
@@ -544,10 +525,6 @@ impl<'a> Pass<'a> {
         }
     }
 
-    fn pinned(&self, at: usize, ctx: Ctx) -> bool {
-        !ctx.block || ctx.dots || self.behind_kept(at)
-    }
-
     fn command_line<S>(&mut self, line: &cos::CommandLine<S>, ctx: Ctx) {
         // A dotted line is the block of an argumentless `Do`, which isn't modeled: skipped.
         if !line.periods.is_empty() {
@@ -569,31 +546,34 @@ impl<'a> Pass<'a> {
         let max = self.style.rules.max_commands_per_line.filter(|_| !ctx.line);
         let room = max.map_or(usize::MAX, |max| max as usize);
         let room = std::mem::replace(&mut self.room, room.saturating_sub(commands.len()));
+        // What the document wrote: a macro call is one command, and none counts behind it.
+        let call = |c: &&Ranged<Command>| matches!(***c, Command::CallMacro(_));
+        let end = commands.iter().position(call);
+        let counted = &commands[..end.map_or(commands.len(), |i| i + 1)];
+        let gap = |pair: &[&Ranged<Command>]| pair[0].end..pair[1].start;
+        let later = counted.windows(2).filter(|pair| self.own(gap(pair)));
+        let later = later.skip(max.map_or(usize::MAX, |max| (max as usize).saturating_sub(1)));
+        let later = later.map(|pair| {
+            let (at, mut spot) = (pair[1].start..pair[1].end, gap(pair));
+            let units = self.units(spot.clone()).unwrap_or_default();
+            let stays = units.is_empty() || call(&pair[1]) || !ctx.block || ctx.dots;
+            let indent = self.level(ctx.depth).filter(|_| !stays);
+            let fix = indent.map(|indent| format!("{}{indent}", self.line_break(spot.start)));
+            let blanks = units.last().filter(|unit| is_blank(unit));
+            spot.start += blanks.map_or(spot.len(), |unit| unit.start);
+            (at, spot, fix)
+        });
+        let later: Vec<_> = later.collect();
+        let moved = later.iter().filter(|(.., fix)| fix.is_some());
+        self.breaks
+            .extend(moved.map(|(at, ..)| self.base + at.start));
         for command in commands {
             self.command(command, ctx);
         }
         self.room = room;
-        if let Some(max) = max {
-            // What the document wrote: a macro call is one command, and none counts behind one
-            // left as written.
-            let call = |c: &&Ranged<Command>| matches!(***c, Command::CallMacro(_));
-            let end = commands.iter().position(call);
-            let commands = &commands[..end.map_or(commands.len(), |i| i + 1)];
-            let gap = |pair: &[&Ranged<Command>]| pair[0].end..pair[1].start;
-            let later = commands.windows(2);
-            let later = later.take_while(|pair| !self.behind_kept(pair[0].end));
-            let later = later.filter(|pair| self.own(gap(pair)));
-            let later = later.skip((max as usize).saturating_sub(1));
-            for pair in later.collect::<Vec<_>>() {
-                let (at, mut spot) = (pair[1].start..pair[1].end, gap(pair));
-                let units = self.units(spot.clone()).unwrap_or_default();
-                let stays = units.is_empty() || call(&pair[1]) || self.pinned(spot.start, ctx);
-                let indent = self.level(ctx.depth).filter(|_| !stays);
-                let fix = indent.map(|indent| format!("{}{indent}", self.line_break(spot.start)));
-                let blanks = units.last().filter(|unit| is_blank(unit));
-                spot.start += blanks.map_or(spot.len(), |unit| unit.start);
-                self.report(TypeErrorKind::CommandsPerLine { max }, at, spot, fix);
-            }
+        for (at, spot, fix) in later {
+            let max = max.unwrap_or_default();
+            self.report(TypeErrorKind::CommandsPerLine { max }, at, spot, fix);
         }
     }
 
@@ -826,7 +806,7 @@ impl<'a> Pass<'a> {
                         // Parentheses around a condition of several lines would set its lines a
                         // level deeper for the `indent` rule.
                         let lines = self.slice(expr.clone()).contains('\n');
-                        fix.retain(|_| !lines && !self.behind_kept(expr.end));
+                        fix.retain(|_| !lines);
                     }
                     fix.retain(|_| !legacy);
                     self.report_fix(kind(), expr, comma..comma + 1, fix);
@@ -885,12 +865,10 @@ impl<'a> Pass<'a> {
             (gap.as_ref()).is_none_or(|gap| gap.chars().all(|ch| matches!(ch, ' ' | '\t')))
         };
         let apart = (args.seps.iter()).all(|sep| blank(&sep.prefix) && blank(&sep.suffix));
-        let moves = |(pc, inert): &(&Option<ArgumentPostCondition>, bool)| {
-            (pc.as_ref()).is_none_or(|pc| *inert && !self.behind_kept(pc.end))
-        };
+        let moves = |(pc, inert): &(&Option<ArgumentPostCondition>, bool)| pc.is_none() || *inert;
         let mut fix = vec![];
         if apart && pcs.iter().all(moves) && (own.is_none() || pcs.len() == 1) {
-            let line = !ctx.line && !self.pinned(command.start, ctx);
+            let line = !ctx.line && ctx.block && !ctx.dots;
             let line = self.level(ctx.depth).filter(|_| line);
             let line = line.map(|indent| format!("{}{indent}", self.line_break(command.start)));
             let keyword = rule.expected(&kw).unwrap_or(kw.text.clone());
@@ -901,7 +879,10 @@ impl<'a> Pass<'a> {
                     .map_or(args.start, |i| args.seps[i].suffix.end);
                 let head = match &line {
                     _ if i == 0 => String::new(),
-                    Some(line) if self.room == 0 => format!("{line}{keyword}"),
+                    Some(line) if self.room == 0 => {
+                        self.breaks.push(self.base + from);
+                        format!("{line}{keyword}")
+                    }
                     _ => {
                         self.room = self.room.saturating_sub(1);
                         format!(" {keyword}")
@@ -973,7 +954,7 @@ impl<'a> Pass<'a> {
         // next line is refused, and compiles once it has its block), and an `Else` on the next
         // line is read as part of an `If` on this one.
         let ends = self.base + end <= self.line(from).end;
-        if ctx.braced || ctx.dots || !blank || !ends || self.behind_kept(start) {
+        if ctx.braced || ctx.dots || !blank || !ends {
             return vec![];
         }
         let side = |wanted: Option<bool>, depth| match wanted {
@@ -995,9 +976,6 @@ impl<'a> Pass<'a> {
         let (Some(after), Some(close)) = (after, close) else {
             return vec![];
         };
-        if close == " " && self.behind_kept(end) {
-            return vec![];
-        }
         let found = std::mem::take(&mut self.findings);
         let inner = Ctx {
             depth: ctx.depth + 1,
@@ -1006,6 +984,9 @@ impl<'a> Pass<'a> {
         };
         self.commands(&commands, inner);
         let found = std::mem::replace(&mut self.findings, found);
+        if close == " " && self.behind_call(self.base + end) {
+            return vec![];
+        }
         let mut fix = vec![self.edit(gap, format!("{before}{{{after}"))];
         let mut split = None;
         for finding in found {
@@ -1041,8 +1022,6 @@ impl<'a> Pass<'a> {
     // between each pair of neighbours the style has an opinion on. A `#dim` owns its line, and a
     // dotted line its dots: IRIS refuses a brace joined to either, so that join is not asked for.
     fn curry<G>(&mut self, curry: &CurryBlock<G>, ctx: Ctx) {
-        let line = ctx.line || self.whole_behind_kept(curry);
-        let ctx = Ctx { line, ..ctx };
         self.comments(curry.gap.start, ctx.depth);
         let (open, close) = (curry.block.start, curry.block.end - 1);
         self.indentation(open..open + 1, ctx.depth);
@@ -1116,9 +1095,6 @@ impl<'a> Pass<'a> {
             return;
         };
         let before = rules.and_then(|b| b.newline_before);
-        if wanted && matches!(&**block, Block::Curry(curry) if self.whole_behind_kept(curry)) {
-            return;
-        }
         self.gap(
             wanted,
             close + 1..kw.start,
@@ -1149,8 +1125,14 @@ impl<'a> Pass<'a> {
         let Some(units) = self.units(span.clone()) else {
             return;
         };
+        let (start, end) = (self.base + span.start, self.base + span.end);
+        let line = |offset| self.map.expanded_olc.position(offset).line;
+        let kept = &self.map.kept[..self.map.kept.partition_point(|&end| end <= start)];
+        let held = |&call: &usize| {
+            line(call) == line(start) && !self.breaks.iter().any(|at| (call..=start).contains(at))
+        };
         let last = units.iter().rposition(is_break);
-        if ctx.line || last.is_some() == wanted || !wanted && self.behind_kept(span.start) {
+        if ctx.line || last.is_some() == wanted || !wanted && kept.last().is_some_and(held) {
             return;
         }
         // The gap's last line break parts what stands above it from what stands below.
@@ -1219,7 +1201,7 @@ impl<'a> Pass<'a> {
         let (breaks, found) = (wanted && fix.is_some(), self.findings.len());
         self.report(kind(Break(wanted)), at, spot, fix);
         if breaks && found < self.findings.len() {
-            self.breaks.push(self.base + span.end);
+            self.breaks.push(end);
         }
     }
 }
