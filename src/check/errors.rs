@@ -2366,11 +2366,11 @@ type_error_kinds! {
     },
     /// Under `{"allowBracelessControlFlow":false}`, this `If`, `Else` or `For` governs the rest of
     /// its line instead of a `{ }` block. IRIS compiles this legacy form. Put the commands it
-    /// governs in a block, as in `If x { Set y = 1 }`. The legacy `If` sets `$TEST` and the legacy
-    /// `Else` reads it, while the block forms do neither, so rewriting one by hand needs a look at
-    /// whether `$TEST` is used afterwards. An argumentless `If` becomes `If $TEST { }`, and an
-    /// `Else` that follows no `If`, as after a timed `Lock`, becomes `If '$TEST { }`. A `For`
-    /// uses neither, and the formatter gives it its block.
+    /// governs in a block, as in `If x { Set y = 1 }`. Only a `For` has a fix: the legacy `If`
+    /// sets `$TEST` and the legacy `Else` reads it, while the block forms do neither, so rewriting
+    /// one needs a look at whether `$TEST` is used afterwards. An argumentless `If` becomes
+    /// `If $TEST { }`, and an `Else` that follows no `If`, as after a timed `Lock`, becomes
+    /// `If '$TEST { }`.
     ///
     /// ```objectscript style={"allowBracelessControlFlow":false}
     /// Class Demo.BracelessControlFlow
@@ -2392,8 +2392,7 @@ type_error_kinds! {
     /// Under `{"allowQuitForReturn":false}`, this `Quit` stands in no loop, `Try` or `Catch` block,
     /// and an `If` block does not count as one. Such a `Quit` leaves the method, procedure or
     /// label, which is what `Return` does. Write `Return` instead. Keep `Quit` for leaving a loop,
-    /// `Try` or `Catch` block, where `Return` would leave the whole method. A `Quit` under a
-    /// label inside a loop's block leaves the loop, and is not reported.
+    /// `Try` or `Catch` block, where `Return` would leave the whole method.
     ///
     /// ```objectscript style={"allowQuitForReturn":false}
     /// Class Demo.QuitExits
@@ -2442,11 +2441,10 @@ type_error_kinds! {
     /// `commandGoto` or `commandXecute` sets the rule for that one command. A condition on an
     /// argument skips that argument alone, while one on the keyword, as in `Do:x ^R`, skips the
     /// whole command. Move the condition onto the keyword, and split a command with several
-    /// arguments into one command per argument. IRIS evaluates what an argument passes before
-    /// the argument's postconditional, even when the condition is false, and a postconditional
-    /// on the keyword first: `Do Log(name):verbose` raises `<UNDEFINED>` for an undefined `name`
-    /// whatever `verbose` is. So the formatter moves the condition only where the argument
-    /// passes nothing but literals and names by reference.
+    /// arguments into one command per argument. A fix is offered only where that cannot change
+    /// what runs: IRIS evaluates what an argument passes before the argument's condition, so
+    /// `Do Log(name):verbose` raises `<UNDEFINED>` for an undefined `name` even when `verbose` is
+    /// false, and `Do:verbose Log(name)` does not.
     ///
     /// ```objectscript style={"command":{"allowPostconditionOnArgument":false}}
     /// Class Demo.ArgumentPostconditional
@@ -2472,14 +2470,13 @@ type_error_kinds! {
     /// Under `{"conditionAnd":"double-ampersand"}`, the conditions of an `If`, `ElseIf`, `While` or
     /// `Do ... While` joined by a comma are reported, as in `If a, b`. Under `"comma"`, conditions
     /// joined by `&&` are reported, as in `If a && b`. An `&&` with `||` after it is left alone,
-    /// since `If a && b || c` does not mean `If a, b || c`. Both forms stop at the first false
-    /// condition. ObjectScript evaluates operators left to right, so `If n >= low && n <= high`
-    /// means `((n >= low) && n) <= high`. Join the conditions as the message says, with
-    /// parentheses around each condition that has operators of its own. A condition that is an
-    /// indirection alone, as in `If @test, ready`, keeps its comma: it may hold several
-    /// conditions, and before `&&` IRIS would read it as a name. An `If` without braces sets `$TEST`
-    /// behind each comma, so there `If a, $Test` and `If a && $Test` differ, and the
-    /// finding is reported without a fix.
+    /// since `If a && b || c` does not mean `If a, b || c`, and so is a comma beside a condition
+    /// that is an indirection alone, as in `If @test, ready`, which may hold several conditions.
+    /// Both forms stop at the first false condition. ObjectScript evaluates operators left to
+    /// right, so `If n >= low && n <= high` means `((n >= low) && n) <= high`. Join the conditions
+    /// as the message says, with parentheses around each condition that has operators of its own.
+    /// In an `If` without braces there is no fix: it sets `$TEST` at each comma, so `If a, $Test`
+    /// and `If a && $Test` differ.
     ///
     /// ```objectscript style={"conditionAnd":"double-ampersand"}
     /// Class Demo.AndOperator
@@ -2516,9 +2513,7 @@ type_error_kinds! {
     NewPerBlock { max: u32 },
     /// Under `{"maxCommandsPerLine":N}`, each command past the Nth on one line is reported. An
     /// `If`, `Else` or `For` without braces counts as one command together with the commands it
-    /// governs, a block among them included: IRIS wants such a block whole on its line. A
-    /// command behind a macro that IRIS computes at compile time is not counted, since what the
-    /// macro yields may take the rest of the line. Move the extra commands to lines of their own.
+    /// governs. Move the extra commands to lines of their own.
     ///
     /// ```objectscript style={"maxCommandsPerLine":1}
     /// Class Demo.CommandsPerLine
