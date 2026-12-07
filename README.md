@@ -397,12 +397,12 @@ A comment line of its own reading `// @ascot: VERB:TARGETS …` (or `;` or `#;`
 in place of `//`, or `/* @ascot: … */`), in the same syntax and nothing else in
 the comment, applies to the lines of the command that follows it, not to a
 block that command opens on later lines; blank lines and other comment lines
-between are skipped, and several such lines add up. Its values come after the `-d` ones, so
-`// @ascot: off:A5579` above a call drops that one report, and
+between are skipped, and several such lines add up. Its values come after the
+`-d` ones, so `// @ascot: off:A5579` above a call drops that one report, and
 `// @ascot: on:A4471` reports that code there even when the workspace turned it
-off. A comment beside code is not a directive. An editor offers the line on a
-diagnostic as the quick fix "Turn off A5579 for this line", written `#;`, a
-comment IRIS keeps no line for.
+off. A comment beside code is not a directive. An editor's quick fix "Turn off
+A5579 for this line" inserts this line for you; it writes `#;`, the form that
+adds no line to the compiled routine.
 
 ### Inlay Hints
 

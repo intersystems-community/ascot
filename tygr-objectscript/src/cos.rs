@@ -7193,10 +7193,9 @@ pub struct CommandLine<Start> {
 }
 
 impl<Start: Print> CommandLine<Start> {
-    /// Whether the first command stands on the line this one starts on: no `/* */` comment in
-    /// front of it spans a line break.
-    pub fn starts_on_its_line(&self) -> bool {
-        !self.start_of_line.print().contains('\n')
+    /// The length of the line's text in front of its first command.
+    pub fn lead(&self) -> usize {
+        self.start_of_line.print().len() + self.periods.print().len()
     }
 }
 

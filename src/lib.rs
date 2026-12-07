@@ -3990,6 +3990,19 @@ SELECT 1
     }
 
     #[test]
+    fn a_turn_off_goes_above_a_comment_that_begins_lines_before_its_command() {
+        let workspace = Workspace::native(None, None);
+        let uri = "Off.cls";
+        let text = "Class Test.Off\n{\nClassMethod Foo()\n{\n\tWrite 1\n\t/* multi\n\tline */ Write u1\n}\n}\n";
+        workspace.open(uri.to_string(), text.to_string());
+        let at = bindings::Range::point((6, 15).into());
+        assert_eq!(
+            turn_offs(&workspace, uri, at),
+            ["5:\t#; @ascot: off:A7095\n"]
+        );
+    }
+
+    #[test]
     fn a_diagnostic_on_a_line_a_macro_wrote_has_no_turn_off() {
         let workspace = Workspace::native(None, None);
         let uri = "Off.mac";

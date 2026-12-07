@@ -908,13 +908,15 @@ fn check_lines<'a, S: Print>(
                 pending.0.extend(filter.0);
             }
         }
-        if let Some(range) = line_range(env, line) {
+        if let (Some(range), Some(first)) = (line_range(env, line), commands_of(line).next()) {
             if !pending.0.is_empty() {
                 env.line_filter(range, std::mem::take(&mut pending));
             }
-            let written = |first: &Ranged<Command>| env.written_at(first.start);
-            if line.starts_on_its_line() && commands_of(line).next().is_some_and(written) {
-                env.line_filter(range, Filter::default());
+            // A `/* */` comment in front of the command can begin on an earlier line.
+            let start = first.start - line.lead();
+            if env.written_at(start) && env.written_at(first.start) {
+                let start = env.position(start);
+                env.line_filter(bindings::Range { start, ..range }, Filter::default());
             }
         }
         line.check(env, flow)?;
