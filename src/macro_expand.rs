@@ -70,6 +70,14 @@ impl MacroDefinition {
     pub(crate) fn splices_text(&self) -> bool {
         self.body.contains("##function")
     }
+
+    // The `label^routine` of a body that is one call `$$label^routine(%literalargs)` to compute.
+    pub(crate) fn helper(&self) -> Option<&str> {
+        let body = self.body.trim();
+        (body.strip_prefix("##safeexpression($$"))
+            .or_else(|| body.strip_prefix("##expression($$"))?
+            .strip_suffix("(%literalargs))")
+    }
 }
 
 pub(crate) type MacroDefinitions = HashMap<String, MacroDefinition>;

@@ -1358,7 +1358,9 @@ impl CheckCommandInner for cos::Command {
                         check_pc(&arg.pc, env, flow, |flow| match &arg.entry_ref {
                             cos::DoTarget::Plain(entry_ref) => Ok(entry_ref.check(env, flow)?),
                             cos::DoTarget::Case(case) => check_do_case(env, flow, case),
-                            cos::DoTarget::Macro(call) => check_macro_call(call, env, flow),
+                            cos::DoTarget::Macro(call) => {
+                                check_macro_call(call, env, flow).map(drop)
+                            }
                         })?;
                     }
                     Ok(())
@@ -1965,7 +1967,7 @@ impl CheckCommandInner for cos::Command {
                         flow.invalidate_output(Local::bare(name), Ty::Any.into())?;
                     }
                 }
-                check_macro_call(x, env, flow)
+                check_macro_call(x, env, flow).map(drop)
             }
             cos::Command::ESQL(_, statement, _) => check_embedded_sql(env, flow, statement),
             cos::Command::HTML(_, html, _) => check_embedded_expressions(flow, &html.print()),
@@ -3998,24 +4000,45 @@ impl CheckExprInner for MacroCallStruct {
         flow: &mut Flow<'a>,
     ) -> Result<PowerTy, QuasiTypeError> {
         // Anything reaching here survived expansion: a compile-time macro (see
-        // `MacroDefinition::is_compile_time`), whose value is simply unknown, or an undefined one.
-        check_macro_call(self, env, flow).map(|()| Ty::Any.into())
+        // `MacroDefinition::is_compile_time`) or an undefined one.
+        check_macro_call(self, env, flow)
     }
 }
 
+// Measured on IRIS 2026.2: the helpers named here paste their arguments back as run-time code,
+// an omitted one included, which `$$GetSimpleMessage` then refuses; `macroText` evaluates a
+// blank one and fails; `macroERRORCODE` is its argument alone.
 fn check_macro_call<'a>(
     call: &MacroCallStruct,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-) -> Result<(), QuasiTypeError> {
+) -> Result<PowerTy, QuasiTypeError> {
     let name = call.name.print();
     match env.macro_definition(&name) {
-        Some(def) if def.splices_text() => Ok(()),
-        Some(_) => call
-            .args
-            .iter()
-            .flat_map(|args| args.items.iter())
-            .try_for_each(|arg| check_macro_arg_as_expr(arg, env, flow)),
+        Some(def) if def.splices_text() => Ok(Ty::Any.into()),
+        Some(def) => {
+            let helper = def.helper().unwrap_or_default();
+            let (ty, omitted): (Option<PowerTy>, fn(&str) -> bool) = match helper {
+                "macroERROR^%occMsgXML" | "macroEMBEDERROR^%occMsgXML" => {
+                    (Some("%Status".into()), |arg| arg.trim().is_empty())
+                }
+                "macroText^%occMessages" => (Some("%String".into()), str::is_empty),
+                "macroGetSimpleMessage^%occMsgXML" => (Some("%String".into()), |_| false),
+                _ => (None, |_| false),
+            };
+            let mut given = Vec::new();
+            for (at, arg) in (call.args.iter().flat_map(|args| &args.items)).enumerate() {
+                if at == 0 || !omitted(&arg.print()) {
+                    given.push(check_macro_arg_as_expr(arg, env, flow)?);
+                }
+            }
+            Ok(match ty {
+                None if helper == "macroERRORCODE^%occMsgXML" && given.len() == 1 => {
+                    given.remove(0).into()
+                }
+                ty => ty.unwrap_or(Ty::Any.into()),
+            })
+        }
         None => Err(TypeErrorKind::UndefinedMacro {
             name: name.clone(),
             suggestions: Suggestions(top_similar(&name, env.known_macro_names(), 20)),
@@ -4030,7 +4053,7 @@ fn check_macro_arg_as_expr<'a>(
     arg: &Ranged<cos::MacroArg>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-) -> Result<(), QuasiTypeError> {
+) -> Result<Ty, QuasiTypeError> {
     let expr = ExprEntry::parse(&arg.print()).map_err(|_| {
         QuasiTypeError::from(TypeErrorKind::InvalidMacroArgument {
             reason: "expected an expression".into(),
@@ -4040,7 +4063,7 @@ fn check_macro_arg_as_expr<'a>(
     let styled = env.unstyle(0);
     let ty = expr.to_ty(&env, flow);
     env.restyle(styled);
-    Ok(ty.map(drop)?)
+    Ok(ty?)
 }
 
 impl CheckExprInner for Variable {
