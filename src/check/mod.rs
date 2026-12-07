@@ -1957,22 +1957,27 @@ impl CheckCommandInner for cos::Command {
             {
                 env.unstyle(x.name.0.start);
                 for origin in &inputs[..origins] {
-                    may_set_bare(origin, flow)?;
+                    let (origin, env) = macro_arg_as_target(origin, env)?;
+                    if let Some(Left(local)) = check_target(&origin, &env, flow)? {
+                        flow.invalidate_output(local, Ty::Any.into())?;
+                    }
                 }
-                for input in inputs {
-                    check_macro_arg_as_expr(input, false, env, flow)?;
+                for input in &inputs[origins..] {
+                    check_macro_arg_as_expr(input, None, env, flow)?;
                 }
-                let parsed = <MGapXMGap<Ranged<SetTarget>>>::parse(&target.print());
-                let parsed = parsed.map_err(|_| TypeErrorKind::InvalidMacroArgument {
-                    reason: "expected a variable to set".into(),
-                })?;
-                let (parsed, env) = (parsed.into_inner(), env.shifted(target.start));
-                check_set_target(&parsed, Ty::Any.into(), env.range(&parsed), &env, flow)
+                let (target, env) = macro_arg_as_target(target, env)?;
+                check_set_target(&target, Ty::Any.into(), env.range(&target), &env, flow)
             }
             cos::Command::CallMacro(x) => {
                 env.unstyle(x.name.0.start);
+                // Its body is not read, and may set a variable it is given.
                 for arg in x.args.iter().flat_map(|args| args.items.iter()) {
-                    may_set_bare(arg, flow)?;
+                    let name = arg.print().trim().to_string();
+                    if name.chars().all(|c| c.is_alphanumeric() || c == '%')
+                        && name.starts_with(|c: char| !c.is_numeric())
+                    {
+                        flow.invalidate_output(Local::bare(name), Ty::Any.into())?;
+                    }
                 }
                 check_macro_call(x, true, env, flow).map(drop)
             }
@@ -4002,14 +4007,14 @@ fn check_macro_call<'a>(
     flow: &mut Flow<'a>,
 ) -> Result<PowerTy, QuasiTypeError> {
     let name = call.name.print();
-    let def = env.macro_definition(&name);
-    if def.is_some_and(|def| def.unreadable(command)) {
-        env.soft_diagnostic(TypeErrorKind::ComputedMacro.at(env.range(&call.name.0)));
-    }
-    match def {
-        Some(def) if def.splices_text() => {
-            for arg in call.args.iter().flat_map(|args| args.items.iter()) {
-                may_set_bare(arg, flow)?;
+    match env.macro_definition(&name) {
+        // Its code may read or set any variable.
+        Some(def) if def.unreadable(command) => {
+            env.soft_diagnostic(TypeErrorKind::ComputedMacro.at(env.range(&call.name.0)));
+            if command {
+                flow.forget_all()?;
+            } else {
+                flow.mark_incomplete();
             }
             Ok(Ty::Any.into())
         }
@@ -4020,11 +4025,14 @@ fn check_macro_call<'a>(
                 _ if in_call => (Some("%Status".into()), |arg| arg.trim().is_empty()),
                 "macroText^%occMessages" => (Some("%String".into()), str::is_empty),
                 "macroGetSimpleMessage^%occMsgXML" => (Some("%String".into()), |_| false),
+                "" => (None, |arg| arg.trim().is_empty()),
                 _ => (None, |_| false),
             };
+            let args = call.args.as_ref().map_or(&[][..], |args| &args.items);
             let mut given = Vec::new();
-            for (at, arg) in (call.args.iter().flat_map(|args| &args.items)).enumerate() {
-                if at == 0 || !omitted(&arg.print()) {
+            for (at, arg) in args.iter().enumerate() {
+                if at == 0 && !helper.is_empty() || !omitted(&arg.print()) {
+                    let in_call = in_call.then_some(at + 1 == args.len());
                     given.push(check_macro_arg_as_expr(arg, in_call, env, flow)?);
                 }
             }
@@ -4066,37 +4074,41 @@ fn dictionary_command<'c>(
         .then_some((origins, args))
 }
 
-// A body that is not read may read or set a variable it is given.
-fn may_set_bare(arg: &Ranged<cos::MacroArg>, flow: &mut Flow<'_>) -> Result<(), QuasiTypeError> {
-    let name = arg.print().trim().to_string();
-    if name.chars().all(|c| c.is_alphanumeric() || c == '%')
-        && name.starts_with(|c: char| !c.is_numeric())
-    {
-        flow.invalidate_output(Local::bare(name), Ty::Any.into())?;
-    }
-    Ok(())
+// The `Set` target a macro argument is, with the env that places it in the document.
+fn macro_arg_as_target<'a>(
+    arg: &Ranged<cos::MacroArg>,
+    env: &CodeEnv<'a>,
+) -> Result<(Ranged<SetTarget>, CodeEnv<'a>), QuasiTypeError> {
+    let target = <MGapXMGap<Ranged<SetTarget>>>::parse(&arg.print());
+    let target = target.map_err(|_| TypeErrorKind::InvalidMacroArgument {
+        reason: "expected a variable to set".into(),
+    })?;
+    Ok((target.into_inner(), env.shifted(arg.start)))
 }
 
 // A macro argument is raw text (it is also substituted verbatim into a `#define` body), so it
 // is re-parsed as an expression here, which the env shifted to its start places in the document;
-// `in_call` it is the argument of a call the helper pastes it into, by reference too.
+// `in_call` it is the argument of a call the helper pastes it into, by reference too, and spread
+// (`args...`) where it is the last (`Some(true)`).
 fn check_macro_arg_as_expr<'a>(
     arg: &Ranged<cos::MacroArg>,
-    in_call: bool,
+    in_call: Option<bool>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<Ty, QuasiTypeError> {
-    let invalid = |_| {
+    let text = arg.print();
+    let parsed = if let Some(last) = in_call {
+        let arg = <MGapXMGap<Ranged<cos::MthArg<cos::Ellipsis>>>>::parse(&text).ok();
+        arg.filter(|_| last || !text.trim_end().ends_with("..."))
+            .map(Left)
+    } else {
+        ExprEntry::parse(&text).ok().map(Right)
+    };
+    let parsed = parsed.ok_or_else(|| {
         QuasiTypeError::from(TypeErrorKind::InvalidMacroArgument {
             reason: "expected an expression".into(),
         })
-    };
-    let text = arg.print();
-    let parsed = if in_call {
-        Left(<MGapXMGap<Ranged<cos::MthArg<cos::Ellipsis>>>>::parse(&text).map_err(invalid)?)
-    } else {
-        Right(ExprEntry::parse(&text).map_err(invalid)?)
-    };
+    })?;
     let env = env.shifted(arg.start);
     let styled = env.unstyle(0);
     let ty = match parsed {

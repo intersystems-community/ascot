@@ -2270,9 +2270,9 @@ type_error_kinds! {
     /// `##safeexpression` or `##function` in the definition), and ascot does not run that
     /// computation. Where the macro stands as a whole command, joins its result to the text around
     /// it, or quotes an argument, ascot cannot tell what the code reads, sets or returns. The
-    /// call is untyped, a variable it is given may have been set, and nothing in its code is
-    /// reported. IRIS compiles and runs the call. A method, or a macro without the directive, is
-    /// checked in full.
+    /// call is untyped and its arguments are not checked. After such a command any variable may
+    /// be set, and none is reported as unread. IRIS compiles and runs the call. A method, or a
+    /// macro without the directive, is checked in full.
     ///
     /// ```objectscript compiles
     /// Class Demo.ComputedMacro

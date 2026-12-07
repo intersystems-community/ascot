@@ -66,14 +66,13 @@ impl MacroDefinition {
     }
 
     // `##function` splices the arguments into code it runs at compile time, inside a string as
-    // often as not (`"%s"="*"`), so they need not be expressions; nor need one that a computed
-    // expression names inside a string (`##expression($zhex("%h"))`).
+    // often as not (`"%s"="*"`), so they need not be expressions; nor need one that the body
+    // names inside a string (`##expression($zhex("%h"))`).
     pub(crate) fn splices_text(&self) -> bool {
-        let in_string = |piece: &Range<usize>| {
-            let mut strings = self.body[piece.clone()].split('"').skip(1).step_by(2);
-            strings.any(|string| self.params.iter().flatten().any(|par| string.contains(par)))
-        };
-        self.directive("##function").is_some() || self.computed().iter().any(in_string)
+        let mut strings = self.body.split('"').skip(1).step_by(2);
+        let quoted =
+            |string| (self.params.iter().flatten()).any(|par| find_name(string, par).is_some());
+        self.directive("##function").is_some() || strings.any(quoted)
     }
 
     // Whether a call's code is unknown beyond its arguments: computed, and a whole `command`, a
@@ -91,13 +90,14 @@ impl MacroDefinition {
             || self.computed().iter().any(glued)
     }
 
-    // A body `s:guard %first=##safeexpression($$lookupdef(%literalargs,...))`: a Set of the first
-    // formal to the default of a class keyword, which IRIS looks up.
+    // A body `s:'($d(^oddCOM(...) %first=##safeexpression($$lookupdef(%literalargs,...))`: a Set of
+    // the first formal to the default of a class keyword, which IRIS looks up, unless the guard
+    // found the keyword and filled the formal.
     pub(crate) fn sets_keyword_default(&self) -> bool {
         let set = (self.params.iter().flatten().next()).zip(self.computed().pop());
         set.is_some_and(|(first, value)| {
             let lookup = "##safeexpression($$lookupdef(%literalargs,";
-            self.body.trim_start().starts_with("s:")
+            self.body.trim_start().starts_with("s:'($d(^oddCOM(")
                 && self.body[..value.start].ends_with(&format!(" {first}="))
                 && strip_directive(&self.body[value.start..], lookup).is_some()
                 && value.end == self.body.trim_end().len()
@@ -142,6 +142,14 @@ impl MacroDefinition {
         (self.body.match_indices("##"))
             .find_map(|(at, _)| strip_directive(&self.body[at..], directive))
     }
+}
+
+// Where `text` first has the parameter `name`. Only the whole name: the `%m` that starts `%maps`
+// is not the parameter. What precedes it doesn't matter, since a name can't contain `%`:
+// `%New%args` is `%New` and then the parameter.
+fn find_name(text: &str, name: &str) -> Option<usize> {
+    let whole = |at: &usize| !text[at + name.len()..].starts_with(|c: char| c.is_alphanumeric());
+    text.match_indices(name).map(|(at, _)| at).find(whole)
 }
 
 // IRIS reads a directive's name in any case.
@@ -1394,12 +1402,7 @@ fn substitute_macro_body<'a>(
                     argument: false,
                 })
             };
-            // Only the whole name: the `%m` that starts `%maps` is not the parameter. What
-            // precedes it doesn't matter, since a name can't contain `%`: `%New%args` is
-            // `%New` and then the parameter.
-            while let Some((idx, _)) = rest.match_indices(name.as_str()).find(|(idx, _)| {
-                !rest[idx + name.len()..].starts_with(|c: char| c.is_alphanumeric())
-            }) {
+            while let Some(idx) = find_name(rest, name) {
                 let (mut before, mut after) = (&rest[..idx], &rest[idx + name.len()..]);
                 // IRIS's preprocessor pastes a quoted argument into `$g(%m)` as the string
                 // alone: it drops the `$g(` and the one character after the parameter,
