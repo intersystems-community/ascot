@@ -1009,7 +1009,52 @@ impl WorkspaceStruct {
         };
         checked.fixes = fixes.filter_map(fix).collect();
         checked.diagnostics = (checked.diagnostics.into_iter().filter_map(shown)).collect();
+        checked.line_filters = lines;
         checked
+    }
+
+    // An action for each code reported in `range` on a statement that an `@ascot:` line can
+    // govern: that line above the statement, and every diagnostic it switches off.
+    fn turn_offs(
+        &self,
+        uri: &str,
+        text: &str,
+        range: bindings::Range,
+    ) -> Vec<bindings::CodeAction> {
+        let checked = self.reported(uri);
+        let statement = |d: &Diagnostic| checked.line_filters.statement(d.range.start.line);
+        let olc = OLC::new(text);
+        let mut offered = HashSet::new();
+        (checked.diagnostics.iter())
+            .filter(|found| found.range.start <= range.end && range.start <= found.range.end)
+            .filter_map(|found| Some((statement(found)?, &found.code)))
+            .filter(|(lines, code)| offered.insert((*lines.start(), *code)))
+            .map(|(lines, code)| {
+                let (line, character) = (*lines.start(), 0);
+                let above = bindings::Position { line, character };
+                let line = text[olc.offset(above)..].lines().next().unwrap_or_default();
+                let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+                let line_break = if text.contains("\r\n") { "\r\n" } else { "\n" };
+                // `#;`: IRIS keeps no line for it, so no `Label+offset` moves, it may stand at
+                // column 0, and it does not end a block of dotted lines (measured).
+                let new_text = format!("{indent}#; @ascot: off:{code}{line_break}");
+                let off = |d: &&Diagnostic| d.code == *code && lines.contains(&d.range.start.line);
+                bindings::CodeAction {
+                    title: format!("Turn off {code} for this statement"),
+                    kind: Some("quickfix".to_string()),
+                    diagnostics: checked.diagnostics.iter().filter(off).cloned().collect(),
+                    edit: Some(bindings::WorkspaceEdit {
+                        changes: vec![(
+                            uri.to_string(),
+                            vec![bindings::TextEdit {
+                                range: bindings::Range::point(above),
+                                new_text,
+                            }],
+                        )],
+                    }),
+                }
+            })
+            .collect()
     }
 
     // The fixes a host is shown of `uri`, whose text is `text`: `all` when it makes every one.
@@ -1384,6 +1429,7 @@ impl bindings::GuestWorkspace for Workspace {
                     changes: vec![(uri.clone(), vec![edit.text_edit(&olc)])],
                 }),
             })
+            .chain(this.turn_offs(&uri, &text, range))
             .collect()
     }
 
@@ -2236,7 +2282,7 @@ mod tests {
         workspace.open(edited.clone(), text);
         assert!(!workspace.diagnostics(edited.clone()).is_empty());
         assert!(!workspace.format(edited.clone()).unwrap().is_empty());
-        assert_eq!(workspace.code_actions(edited, set()).len(), 1);
+        assert_eq!(workspace.code_actions(edited, set()).len(), 2);
     }
 
     #[test]
@@ -3649,6 +3695,17 @@ SELECT 1
         Workspace::native(None, Some(style::parse(json).unwrap()))
     }
 
+    // The actions over `range` that fix a style finding.
+    fn style_fixes(
+        workspace: &Workspace,
+        uri: &str,
+        range: bindings::Range,
+    ) -> Vec<bindings::CodeAction> {
+        let mut actions = workspace.code_actions(uri.to_string(), range);
+        actions.retain(|action| !action.title.starts_with("Turn off"));
+        actions
+    }
+
     #[test]
     fn set_style_refuses_a_style_it_cannot_apply_and_the_one_in_force_stays() {
         let workspace =
@@ -3716,7 +3773,7 @@ SELECT 1
         let text = "Class Test.Fix {\nClassMethod Foo() {\n set x = 1\n}\n}\n";
         workspace.open(uri.clone(), text.to_string());
         let at = |line, character| bindings::Range::point((line, character).into());
-        let actions = workspace.code_actions(uri.clone(), at(2, 2));
+        let actions = style_fixes(&workspace, &uri, at(2, 2));
         assert_eq!(actions.len(), 1, "{actions:?}");
         let action = &actions[0];
         assert_eq!(action.kind.as_deref(), Some("quickfix"));
@@ -3749,7 +3806,7 @@ SELECT 1
         let at = bindings::Range::point((3, 11).into());
         let found = workspace.diagnostics(uri.clone());
         assert!(found.iter().any(|d| d.code == "S4933"), "{found:?}");
-        assert!(workspace.code_actions(uri.clone(), at).is_empty());
+        assert!(style_fixes(&workspace, &uri, at).is_empty());
         assert_eq!(workspace.format(uri.clone()), Some(vec![]));
         // Without a style there is nothing to format to; with one, what can't be formatted has no edits.
         assert_eq!(Workspace::new().format(uri.clone()), None);
@@ -3763,7 +3820,7 @@ SELECT 1
         let style = r#"{"openBrace": {"newlineAfter": true}, "indent": {"unit": "    "}}"#;
         let style = style::parse(style).unwrap();
         workspace.set_style(Some(style), None).unwrap();
-        let actions = workspace.code_actions(uri.clone(), at);
+        let actions = style_fixes(&workspace, &uri, at);
         assert_eq!(actions.len(), 1, "{actions:?}");
         assert_eq!(actions[0].diagnostics[0].code, "S4933");
         let edits = &actions[0].edit.as_ref().unwrap().changes[0].1;
@@ -3792,7 +3849,7 @@ SELECT 1
             start: (3, 0).into(),
             end: (4, 0).into(),
         };
-        let offered = workspace.code_actions(uri.clone(), whole);
+        let offered = style_fixes(&workspace, &uri, whole);
         let offered: Vec<_> = (offered.iter().map(|action| &*action.diagnostics[0].code)).collect();
         assert_eq!(offered, ["S6829"]);
         let formatted = format::apply(&text(&written), &workspace.format(uri.clone()).unwrap());
@@ -3815,7 +3872,7 @@ SELECT 1
         let fixes = |code: &str| {
             let found = diagnostics.iter().find(|d| d.code == code);
             let found = found.unwrap_or_else(|| panic!("{diagnostics:?}"));
-            workspace.code_actions(uri.clone(), found.range).len()
+            style_fixes(&workspace, &uri, found.range).len()
         };
         assert_eq!((fixes("S2839"), fixes("S8215")), (1, 0));
     }
@@ -3834,7 +3891,7 @@ SELECT 1
         };
         // The `{` has two fixes over one text, and the `set` under the `@ascot:` line none.
         let fixes = |workspace: &Workspace| -> String {
-            let actions = workspace.code_actions(uri.clone(), whole);
+            let actions = style_fixes(&workspace, &uri, whole);
             let offered = actions.iter().map(|action| &*action.diagnostics[0].code);
             let made = workspace.format(uri.clone()).unwrap();
             let made = made.iter().map(|edit| format!("{:?}", edit.new_text));
@@ -3848,6 +3905,86 @@ SELECT 1
         let off = vec!["off:S8215".to_string()];
         workspace.set_diagnostics(off).unwrap();
         assert_eq!(fixes(&workspace), "S6829;\"    \"");
+    }
+
+    // The line each "Turn off" action over `range` adds, after the number of the line it goes
+    // above; adding it must drop the diagnostics the action names and no other.
+    fn turn_offs(workspace: &Workspace, uri: &str, range: bindings::Range) -> Vec<String> {
+        let text = workspace.borrow().doc_text(uri).unwrap();
+        let shown = |above: Option<u32>| -> Vec<_> {
+            let line = |d: &Diagnostic| d.range.start.line;
+            let moved = |d: &Diagnostic| line(d) + u32::from(above.is_some_and(|l| l <= line(d)));
+            let found = workspace.diagnostics(uri.to_string());
+            found.iter().map(|d| (moved(d), d.code.clone())).collect()
+        };
+        let actions = workspace.code_actions(uri.to_string(), range);
+        let mut lines = vec![];
+        for action in actions.iter().filter(|a| a.title.starts_with("Turn off")) {
+            let code = &action.diagnostics[0].code;
+            assert_eq!(action.title, format!("Turn off {code} for this statement"));
+            assert_eq!(action.kind.as_deref(), Some("quickfix"));
+            let edits = &action.edit.as_ref().unwrap().changes[0].1;
+            let above = edits[0].range.start.line;
+            lines.push(format!("{above}:{}", edits[0].new_text));
+            let named = action
+                .diagnostics
+                .iter()
+                .map(|d| (d.range.start.line + 1, d.code.clone()));
+            let mut kept = shown(Some(above));
+            kept.retain(|d| !named.clone().any(|n| n == *d));
+            workspace.open(uri.to_string(), format::apply(&text, edits));
+            assert_eq!(shown(None), kept, "{}", action.title);
+            workspace.open(uri.to_string(), text.clone());
+        }
+        lines.sort();
+        lines
+    }
+
+    #[test]
+    fn a_diagnostic_on_a_statement_has_a_quick_fix_that_turns_it_off() {
+        let workspace = Workspace::native(None, None);
+        let uri = "Off.cls";
+        let text = "Class Test.Off\n{\nProperty P As Test.Missing;\nClassMethod Foo(a) As Test.Gone\n{\n    Set b = undefined\n    If a {\n        Set c = ##class(Test.Missing).%New(\n            undefined)\n    }\n    // @ascot: off:A3139\n    Quit undefined\n}\n}\n";
+        workspace.open(uri.to_string(), text.to_string());
+        let lines = |from: (usize, usize), to: (usize, usize)| {
+            let (start, end) = (from.into(), to.into());
+            turn_offs(&workspace, uri, bindings::Range { start, end })
+        };
+        // None on the property or the signature; the statement over two lines has two codes on
+        // its first line and one on its second; a line goes under the `@ascot:` line there is.
+        assert_eq!(
+            lines((0, 0), (13, 0)),
+            [
+                "11:    #; @ascot: off:A7095\n",
+                "5:    #; @ascot: off:A5718\n",
+                "5:    #; @ascot: off:A7095\n",
+                "7:        #; @ascot: off:A5718\n",
+                "7:        #; @ascot: off:A7095\n",
+                "7:        #; @ascot: off:A8061\n",
+            ]
+        );
+        assert_eq!(
+            lines((8, 13), (8, 13)),
+            ["7:        #; @ascot: off:A7095\n"]
+        );
+        assert!(lines((2, 15), (2, 15)).is_empty());
+    }
+
+    #[test]
+    fn a_style_finding_can_be_turned_off_and_a_diagnostic_on_a_labels_line_cannot() {
+        let workspace = styled(r#"{"command": {"case": "upper"}}"#);
+        let uri = "Off.mac";
+        let text = "ROUTINE Off\r\nOff ;\r\n Set x = undefined\r\n Do\r\n . SET y = 1\r\n QUIT\r\nlab Set z = 1\r\n QUIT\r\n";
+        workspace.open(uri.to_string(), text.to_string());
+        let (start, end) = ((0, 0).into(), (8, 0).into());
+        assert_eq!(
+            turn_offs(&workspace, uri, bindings::Range { start, end }),
+            [
+                "2: #; @ascot: off:S2839\r\n",
+                "3: #; @ascot: off:A4043\r\n",
+                "3: #; @ascot: off:S2839\r\n",
+            ]
+        );
     }
 
     #[test]

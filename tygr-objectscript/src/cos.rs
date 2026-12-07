@@ -7192,6 +7192,14 @@ pub struct CommandLine<Start> {
     pub commands: Option<VecSep<Ranged<Command>, SGap1>>,
 }
 
+impl<Start: Print> CommandLine<Start> {
+    /// Whether the first command stands on the line this one starts on: no `/* */` comment in
+    /// front of it spans a line break.
+    pub fn starts_on_its_line(&self) -> bool {
+        !self.start_of_line.print().contains('\n')
+    }
+}
+
 // Main Blocks should never ends with '\n'
 // RoutineMain requires some prefixing space, while ProcedureMain does not
 #[derive(Grammar)]

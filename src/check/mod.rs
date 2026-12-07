@@ -890,8 +890,9 @@ impl CheckCommand for cos::ProcedureMain {
 
 type LineN<S> = Prefix<Raw<Vec1<cos::NL>>, VecSep<CommandLine<S>, Raw<Vec1<cos::NL>>>>;
 
-// A directive among the comment lines before a line with commands governs the lines it covers.
-fn check_lines<'a, S>(
+// A directive among the comment lines before a line with commands governs the lines it covers;
+// a range filed with no filter is a statement that a directive line can be put above.
+fn check_lines<'a, S: Print>(
     line_n: &Option<LineN<S>>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
@@ -907,10 +908,13 @@ fn check_lines<'a, S>(
                 pending.0.extend(filter.0);
             }
         }
-        if let Some(range) = line_range(env, line)
-            && !pending.0.is_empty()
-        {
-            env.line_filter(range, std::mem::take(&mut pending));
+        if let Some(range) = line_range(env, line) {
+            if !pending.0.is_empty() {
+                env.line_filter(range, std::mem::take(&mut pending));
+            }
+            if line.starts_on_its_line() {
+                env.line_filter(range, Filter::default());
+            }
         }
         line.check(env, flow)?;
     }

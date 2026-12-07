@@ -2,6 +2,7 @@
 //! severity; and the `@ascot: …` comment lines that say the same for single statements.
 
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::str::FromStr;
 
 use tygr::{Grammar, Parse, Print, StringEq, StringOf1, Suffix, char_class};
@@ -82,7 +83,7 @@ impl Filter {
         let own = diagnostic.severity;
         let line = lines.0.get(&diagnostic.range.start.line).into_iter();
         let mut on = true;
-        for batch in self.0.iter().chain(line.flat_map(|filter| &filter.0)) {
+        for batch in self.0.iter().chain(line.flat_map(|(_, filter)| &filter.0)) {
             if !batch.names(&diagnostic) {
                 continue;
             }
@@ -96,17 +97,33 @@ impl Filter {
     }
 }
 
-/// The filters `@ascot:` directives state for the lines of the statements they govern, by line.
+/// The filters `@ascot:` directives state for the lines of the statements they govern, by line,
+/// each with the lines of the innermost statement over it that a directive line can be put above.
 #[derive(Clone, Default)]
-pub struct LineFilters(HashMap<u32, Filter>);
+pub struct LineFilters(HashMap<u32, (Option<RangeInclusive<u32>>, Filter)>);
+
+impl LineFilters {
+    /// The lines of the innermost statement over `line` that an `@ascot:` line above its first
+    /// line governs.
+    pub fn statement(&self, line: u32) -> Option<RangeInclusive<u32>> {
+        self.0.get(&line)?.0.clone()
+    }
+}
 
 impl FromIterator<(Range, Filter)> for LineFilters {
-    /// A line under several ranges gets their filters in order.
+    /// A line under several ranges gets their filters in order; a range with no filter is a
+    /// statement that a directive line can be put above.
     fn from_iter<I: IntoIterator<Item = (Range, Filter)>>(ranges: I) -> Self {
-        let mut lines: HashMap<u32, Filter> = HashMap::new();
+        let mut lines: HashMap<u32, (Option<RangeInclusive<u32>>, Filter)> = HashMap::new();
         for (range, filter) in ranges {
-            for line in range.start.line..=range.end.line {
-                lines.entry(line).or_default().0.extend(filter.0.clone());
+            let statement = range.start.line..=range.end.line;
+            for line in statement.clone() {
+                let (innermost, stated) = lines.entry(line).or_default();
+                let inner = |outer: &RangeInclusive<u32>| outer.start() <= statement.start();
+                if filter.0.is_empty() && innermost.as_ref().is_none_or(inner) {
+                    *innermost = Some(statement.clone());
+                }
+                stated.0.extend(filter.0.clone());
             }
         }
         Self(lines)
