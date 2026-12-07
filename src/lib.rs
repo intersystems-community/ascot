@@ -4522,7 +4522,7 @@ SELECT 1
     }
 
     #[test]
-    fn a_syntax_error_at_the_end_of_the_text_is_located_in_the_document() {
+    fn a_syntax_error_at_the_end_of_a_line_is_located_in_the_document() {
         let diagnostics = diagnostics_for(&[
             ("Main.mac", "ROUTINE Main\n#include Lib\n set x = (\n"),
             (
@@ -4534,6 +4534,17 @@ SELECT 1
             panic!("{diagnostics:?}")
         };
         assert_eq!(span(error.range), ((3, 0), (3, 0)), "{diagnostics:?}");
+        let diagnostics = diagnostics_for(&[
+            (
+                "Main.mac",
+                "ROUTINE Main\n#include Lib\n set x = \"abc\n quit\n",
+            ),
+            ("Lib.inc", "ROUTINE Lib [Type=INC]\n#define A 1\n"),
+        ]);
+        let [error] = diagnostics.as_slice() else {
+            panic!("{diagnostics:?}")
+        };
+        assert_eq!(span(error.range), ((2, 13), (2, 13)), "{diagnostics:?}");
     }
 
     // Both land right after the closing brace; the `end while` one used to be pushed one
