@@ -921,12 +921,38 @@ fn check_lines<'a, S: Print>(
     Ok(())
 }
 
-// The span of a line's commands, if it has any.
+// The span of a line's commands up to the first brace that opens a block, if it has any.
 fn line_range<S>(env: &CodeEnv<'_>, line: &CommandLine<S>) -> Option<bindings::Range> {
-    let mut commands = commands_of(line);
-    let first = commands.next()?;
-    let end = commands.last().map_or(first.end, |last| last.end);
+    let first = commands_of(line).next()?;
+    let end = match commands_of(line).find_map(|command| first_brace(command)) {
+        Some(brace) => brace + 1,
+        None => commands_of(line).last()?.end,
+    };
     Some(env.span(first.start, end))
+}
+
+// Where the first braced block of `command` opens.
+fn first_brace(command: &Command) -> Option<usize> {
+    let blocks: Vec<&cos::Block> = match command {
+        Command::If(cos::IfCommand {
+            branches: Some(branches),
+            ..
+        }) => once(&*branches.thn)
+            .chain(branches.eifs.iter().map(|branch| &*branch.thn))
+            .chain(branches.els.iter().filter_map(|els| els.body.as_deref()))
+            .collect(),
+        Command::ElseIf(branch) => vec![&branch.thn],
+        Command::Else(branch) => branch.body.as_deref().into_iter().collect(),
+        Command::For(cos::ForCommand { bdy: Some(bdy), .. }) => vec![bdy],
+        Command::Try(try_command) => vec![&try_command.b1],
+        Command::While(while_command) => return Some(while_command.bdy.block.start),
+        Command::DoWhile(do_while) => return Some(do_while.iter.block.start),
+        _ => vec![],
+    };
+    blocks.into_iter().find_map(|block| match block {
+        cos::Block::Curry(block) => Some(block.block.start),
+        cos::Block::Command(commands) => commands.items.iter().find_map(|c| first_brace(c)),
+    })
 }
 
 impl CheckCommand for cos::ProcedureBody {
