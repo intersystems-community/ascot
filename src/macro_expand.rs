@@ -76,6 +76,19 @@ impl MacroDefinition {
         self.directive("##function").is_some() || self.computed().iter().any(in_string)
     }
 
+    // A body `s:guard %first=##safeexpression($$lookupdef(%literalargs,...))`: a Set of the first
+    // formal to the default of a class keyword, which IRIS looks up.
+    pub(crate) fn sets_keyword_default(&self) -> bool {
+        let set = (self.params.iter().flatten().next()).zip(self.computed().pop());
+        set.is_some_and(|(first, value)| {
+            let lookup = "##safeexpression($$lookupdef(%literalargs,";
+            self.body.trim_start().starts_with("s:")
+                && self.body[..value.start].ends_with(&format!(" {first}="))
+                && strip_directive(&self.body[value.start..], lookup).is_some()
+                && value.end == self.body.trim_end().len()
+        })
+    }
+
     // Each `##expression(...)` and `##safeexpression(...)` of the body, one inside another left out.
     fn computed(&self) -> Vec<Range<usize>> {
         let mut pieces: Vec<Range<usize>> = Vec::new();

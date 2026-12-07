@@ -1952,6 +1952,23 @@ impl CheckCommandInner for cos::Command {
                     Ok(())
                 })
             }
+            cos::Command::CallMacro(x)
+                if let Some((origins, [target, inputs @ ..])) = dictionary_command(x, env) =>
+            {
+                env.unstyle(x.name.0.start);
+                for origin in &inputs[..origins] {
+                    may_set_bare(origin, flow)?;
+                }
+                for input in inputs {
+                    check_macro_arg_as_expr(input, false, env, flow)?;
+                }
+                let parsed = <MGapXMGap<Ranged<SetTarget>>>::parse(&target.print());
+                let parsed = parsed.map_err(|_| TypeErrorKind::InvalidMacroArgument {
+                    reason: "expected a variable to set".into(),
+                })?;
+                let (parsed, env) = (parsed.into_inner(), env.shifted(target.start));
+                check_set_target(&parsed, Ty::Any.into(), env.range(&parsed), &env, flow)
+            }
             cos::Command::CallMacro(x) => {
                 env.unstyle(x.name.0.start);
                 for arg in x.args.iter().flat_map(|args| args.items.iter()) {
@@ -4023,6 +4040,25 @@ fn check_macro_call<'a>(
         }
         .into()),
     }
+}
+
+// The arguments of a class-dictionary command, and how many of those behind the first are an
+// origin. Measured on IRIS 2026.2 in 501 runs: the command leaves its first argument defined and
+// reads the others, but an origin, which it sets when that is undefined and the member inherited.
+fn dictionary_command<'c>(
+    call: &'c MacroCallStruct,
+    env: &CodeEnv<'_>,
+) -> Option<(usize, &'c [Ranged<cos::MacroArg>])> {
+    let name = call.name.print();
+    let origins = match name.as_str() {
+        "comClassKeyGetLvar" | "comMemberKeyGetLvar" | "comSubMemberKeyGetLvar" => 0,
+        "comMemberKeyGetLO" | "comSubMemberKeyGetLO" => 1,
+        _ => return None,
+    };
+    let args = call.args.as_ref()?.items.as_slice();
+    let def = env.macro_definition(&name)?;
+    (def.sets_keyword_default() && def.params.as_ref()?.len() == args.len())
+        .then_some((origins, args))
 }
 
 // A body that is not read may read or set a variable it is given.
