@@ -12,7 +12,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    ops::Deref,
+    ops::{Deref, Range},
     sync::Arc,
 };
 
@@ -66,9 +66,39 @@ impl MacroDefinition {
     }
 
     // `##function` splices the arguments into code it runs at compile time, inside a string as
-    // often as not (`"%s"="*"`), so they need not be expressions.
+    // often as not (`"%s"="*"`), so they need not be expressions; nor need one that a computed
+    // expression names inside a string (`##expression($zhex("%h"))`).
     pub(crate) fn splices_text(&self) -> bool {
-        self.directive("##function").is_some()
+        let in_string = |piece: &Range<usize>| {
+            let mut strings = self.body[piece.clone()].split('"').skip(1).step_by(2);
+            strings.any(|string| self.params.iter().flatten().any(|par| string.contains(par)))
+        };
+        self.directive("##function").is_some() || self.computed().iter().any(in_string)
+    }
+
+    // Each `##expression(...)` and `##safeexpression(...)` of the body, one inside another left out.
+    fn computed(&self) -> Vec<Range<usize>> {
+        let mut pieces: Vec<Range<usize>> = Vec::new();
+        for (at, _) in self.body.match_indices("##") {
+            let rest = &self.body[at..];
+            let code = strip_directive(rest, "##safeexpression(")
+                .or_else(|| strip_directive(rest, "##expression("));
+            if let Some(code) = code.filter(|_| pieces.last().is_none_or(|piece| piece.end <= at)) {
+                let (mut depth, mut quoted) = (1, false);
+                let end = code.find(|c| {
+                    match c {
+                        '"' => quoted = !quoted,
+                        '(' if !quoted => depth += 1,
+                        ')' if !quoted => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                });
+                pieces
+                    .push(at..self.body.len() - code.len() + end.map_or(code.len(), |end| end + 1));
+            }
+        }
+        pieces
     }
 
     // The `label^routine` of a body that is one call `$$label^routine(%literalargs)` to compute.

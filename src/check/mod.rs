@@ -1954,14 +1954,8 @@ impl CheckCommandInner for cos::Command {
             }
             cos::Command::CallMacro(x) => {
                 env.unstyle(x.name.0.start);
-                // Its body is not read, and may set a variable it is given.
                 for arg in x.args.iter().flat_map(|args| args.items.iter()) {
-                    let name = arg.print().trim().to_string();
-                    if name.chars().all(|c| c.is_alphanumeric() || c == '%')
-                        && name.starts_with(|c: char| !c.is_numeric())
-                    {
-                        flow.invalidate_output(Local::bare(name), Ty::Any.into())?;
-                    }
+                    may_set_bare(arg, flow)?;
                 }
                 check_macro_call(x, env, flow).map(drop)
             }
@@ -3991,13 +3985,17 @@ fn check_macro_call<'a>(
 ) -> Result<PowerTy, QuasiTypeError> {
     let name = call.name.print();
     match env.macro_definition(&name) {
-        Some(def) if def.splices_text() => Ok(Ty::Any.into()),
+        Some(def) if def.splices_text() => {
+            for arg in call.args.iter().flat_map(|args| args.items.iter()) {
+                may_set_bare(arg, flow)?;
+            }
+            Ok(Ty::Any.into())
+        }
         Some(def) => {
             let helper = def.helper().unwrap_or_default();
+            let in_call = ["macroERROR^%occMsgXML", "macroEMBEDERROR^%occMsgXML"].contains(&helper);
             let (ty, omitted): (Option<PowerTy>, fn(&str) -> bool) = match helper {
-                "macroERROR^%occMsgXML" | "macroEMBEDERROR^%occMsgXML" => {
-                    (Some("%Status".into()), |arg| arg.trim().is_empty())
-                }
+                _ if in_call => (Some("%Status".into()), |arg| arg.trim().is_empty()),
                 "macroText^%occMessages" => (Some("%String".into()), str::is_empty),
                 "macroGetSimpleMessage^%occMsgXML" => (Some("%String".into()), |_| false),
                 _ => (None, |_| false),
@@ -4005,7 +4003,7 @@ fn check_macro_call<'a>(
             let mut given = Vec::new();
             for (at, arg) in (call.args.iter().flat_map(|args| &args.items)).enumerate() {
                 if at == 0 || !omitted(&arg.print()) {
-                    given.push(check_macro_arg_as_expr(arg, env, flow)?);
+                    given.push(check_macro_arg_as_expr(arg, in_call, env, flow)?);
                 }
             }
             Ok(match ty {
@@ -4027,21 +4025,43 @@ fn check_macro_call<'a>(
     }
 }
 
+// A body that is not read may read or set a variable it is given.
+fn may_set_bare(arg: &Ranged<cos::MacroArg>, flow: &mut Flow<'_>) -> Result<(), QuasiTypeError> {
+    let name = arg.print().trim().to_string();
+    if name.chars().all(|c| c.is_alphanumeric() || c == '%')
+        && name.starts_with(|c: char| !c.is_numeric())
+    {
+        flow.invalidate_output(Local::bare(name), Ty::Any.into())?;
+    }
+    Ok(())
+}
+
 // A macro argument is raw text (it is also substituted verbatim into a `#define` body), so it
-// is re-parsed as an expression here, which the env shifted to its start places in the document.
+// is re-parsed as an expression here, which the env shifted to its start places in the document;
+// `in_call` it is the argument of a call the helper pastes it into, by reference too.
 fn check_macro_arg_as_expr<'a>(
     arg: &Ranged<cos::MacroArg>,
+    in_call: bool,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<Ty, QuasiTypeError> {
-    let expr = ExprEntry::parse(&arg.print()).map_err(|_| {
+    let invalid = |_| {
         QuasiTypeError::from(TypeErrorKind::InvalidMacroArgument {
             reason: "expected an expression".into(),
         })
-    })?;
-    let (expr, env) = (expr.into_inner(), env.shifted(arg.start));
+    };
+    let text = arg.print();
+    let parsed = if in_call {
+        Left(<MGapXMGap<Ranged<cos::MthArg<cos::Ellipsis>>>>::parse(&text).map_err(invalid)?)
+    } else {
+        Right(ExprEntry::parse(&text).map_err(invalid)?)
+    };
+    let env = env.shifted(arg.start);
     let styled = env.unstyle(0);
-    let ty = expr.to_ty(&env, flow);
+    let ty = match parsed {
+        Left(arg) => builtins::check_args_any(&env, flow, once(&arg.into_inner().map(Some))),
+        Right(expr) => expr.into_inner().to_ty(&env, flow),
+    };
     env.restyle(styled);
     Ok(ty?)
 }
