@@ -4521,6 +4521,21 @@ SELECT 1
         assert_eq!(range, ((2, 4), (2, 19)), "{diagnostics:?}");
     }
 
+    #[test]
+    fn a_syntax_error_at_the_end_of_the_text_is_located_in_the_document() {
+        let diagnostics = diagnostics_for(&[
+            ("Main.mac", "ROUTINE Main\n#include Lib\n set x = (\n"),
+            (
+                "Lib.inc",
+                "ROUTINE Lib [Type=INC]\n#define A 1\n#define B 2\n#define C 3\n",
+            ),
+        ]);
+        let [error] = diagnostics.as_slice() else {
+            panic!("{diagnostics:?}")
+        };
+        assert_eq!(span(error.range), ((3, 0), (3, 0)), "{diagnostics:?}");
+    }
+
     // Both land right after the closing brace; the `end while` one used to be pushed one
     // character further, past the newline, onto the next line.
     #[test]
