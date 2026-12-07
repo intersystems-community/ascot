@@ -912,7 +912,8 @@ fn check_lines<'a, S: Print>(
             if !pending.0.is_empty() {
                 env.line_filter(range, std::mem::take(&mut pending));
             }
-            if line.starts_on_its_line() {
+            let written = |first: &Ranged<Command>| env.written_at(first.start);
+            if line.starts_on_its_line() && commands_of(line).next().is_some_and(written) {
                 env.line_filter(range, Filter::default());
             }
         }

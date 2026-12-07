@@ -3990,6 +3990,23 @@ SELECT 1
     }
 
     #[test]
+    fn a_diagnostic_on_a_line_a_macro_wrote_has_no_turn_off() {
+        let workspace = Workspace::native(None, None);
+        let uri = "Off.mac";
+        let text = "ROUTINE Off\n#define Tail } Catch ex { ##continue\n Do ##class(No.A).Run() ##continue\n }\nOff ;\n Try {\n  Set b = 1\n $$$Tail\n Do ##class(No.B).Run()\n Quit\n";
+        workspace.open(uri.to_string(), text.to_string());
+        let found = workspace.diagnostics(uri.to_string());
+        let lines: Vec<_> = found.iter().map(|d| d.range.start.line).collect();
+        assert!(lines.contains(&7) && lines.contains(&8), "{found:?}");
+        let (start, end) = ((0, 0).into(), (10, 0).into());
+        let offered = turn_offs(&workspace, uri, bindings::Range { start, end });
+        assert!(
+            offered.iter().all(|line| line.starts_with("8:")),
+            "{offered:?}"
+        );
+    }
+
+    #[test]
     fn a_brace_joins_a_line_ending_in_a_macro_call_unless_iris_computes_it() {
         let workspace = styled(r#"{"closeBrace": {"newlineBefore": false}}"#);
         let uri = "Macro.cls".to_string();

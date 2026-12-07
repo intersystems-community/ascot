@@ -2401,6 +2401,16 @@ impl<'a> CodeEnv<'a> {
         Some(fidelity)
     }
 
+    // Whether the text at `offset` of the body is the document's own or begins a macro call, not
+    // what a macro's body or an include wrote.
+    pub(crate) fn written_at(&self, offset: usize) -> bool {
+        match self.base.source_map {
+            None => true,
+            Some(map) => (map.map_point(offset + self.offset))
+                .is_some_and(|(_, fidelity)| fidelity != Fidelity::Inexact),
+        }
+    }
+
     // The type check's style finding at `at`: `fix` in place of `spot` satisfies the rule. A
     // priming pass records nothing, as for hints.
     pub(crate) fn finding(&self, kind: TypeErrorKind, at: Span, spot: Span, fix: &str) {
