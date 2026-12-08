@@ -1359,7 +1359,7 @@ impl CheckCommandInner for cos::Command {
                             cos::DoTarget::Plain(entry_ref) => Ok(entry_ref.check(env, flow)?),
                             cos::DoTarget::Case(case) => check_do_case(env, flow, case),
                             cos::DoTarget::Macro(call) => {
-                                check_macro_call(call, env, flow).map(drop)
+                                check_macro_call(call, false, env, flow).map(drop)
                             }
                         })?;
                     }
@@ -1956,6 +1956,22 @@ impl CheckCommandInner for cos::Command {
                     Ok(())
                 })
             }
+            cos::Command::CallMacro(x)
+                if let Some((origins, [target, inputs @ ..])) = dictionary_command(x, env) =>
+            {
+                env.unstyle(x.name.0.start);
+                for origin in &inputs[..origins] {
+                    let (origin, env) = macro_arg_as_target(origin, env)?;
+                    if let Some(Left(local)) = check_target(&origin, &env, flow)? {
+                        flow.invalidate_output(local, Ty::Any.into())?;
+                    }
+                }
+                for input in &inputs[origins..] {
+                    check_macro_arg_as_expr(input, None, env, flow)?;
+                }
+                let (target, env) = macro_arg_as_target(target, env)?;
+                check_set_target(&target, Ty::Any.into(), env.range(&target), &env, flow)
+            }
             cos::Command::CallMacro(x) => {
                 env.unstyle(x.name.0.start);
                 // Its body is not read, and may set a variable it is given.
@@ -1967,7 +1983,7 @@ impl CheckCommandInner for cos::Command {
                         flow.invalidate_output(Local::bare(name), Ty::Any.into())?;
                     }
                 }
-                check_macro_call(x, env, flow).map(drop)
+                check_macro_call(x, true, env, flow).map(drop)
             }
             cos::Command::ESQL(_, statement, _) => check_embedded_sql(env, flow, statement),
             cos::Command::HTML(_, html, _) => check_embedded_expressions(flow, &html.print()),
@@ -4000,40 +4016,57 @@ impl CheckExprInner for MacroCallStruct {
     ) -> Result<PowerTy, QuasiTypeError> {
         // Anything reaching here survived expansion: a compile-time macro (see
         // `MacroDefinition::is_compile_time`) or an undefined one.
-        check_macro_call(self, env, flow)
+        check_macro_call(self, false, env, flow)
     }
 }
 
 // Measured on IRIS 2026.2: the helpers named here paste their arguments back as run-time code,
 // an omitted one included, which `$$GetSimpleMessage` then refuses; `macroText` evaluates a
-// blank one and fails; `macroERRORCODE` is its argument alone.
+// blank one and fails; `macroERRORCODE` is its argument alone; `macroGetMessage` is its fourth
+// where no message is stored.
 fn check_macro_call<'a>(
     call: &MacroCallStruct,
+    command: bool,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<PowerTy, QuasiTypeError> {
     let name = call.name.print();
     match env.macro_definition(&name) {
-        Some(def) if def.splices_text() => Ok(Ty::Any.into()),
+        // Its code may read or set any variable.
+        Some(def) if def.unreadable(command) => {
+            env.soft_diagnostic(TypeErrorKind::ComputedMacro.at(env.range(&call.name.0)));
+            if command {
+                flow.forget_all()?;
+            } else {
+                flow.mark_incomplete();
+            }
+            Ok(Ty::Any.into())
+        }
         Some(def) => {
             let helper = def.helper().unwrap_or_default();
+            let in_call = ["macroERROR^%occMsgXML", "macroEMBEDERROR^%occMsgXML"].contains(&helper);
             let (ty, omitted): (Option<PowerTy>, fn(&str) -> bool) = match helper {
-                "macroERROR^%occMsgXML" | "macroEMBEDERROR^%occMsgXML" => {
-                    (Some("%Status".into()), |arg| arg.trim().is_empty())
-                }
+                _ if in_call => (Some("%Status".into()), |arg| arg.trim().is_empty()),
                 "macroText^%occMessages" => (Some("%String".into()), str::is_empty),
                 "macroGetSimpleMessage^%occMsgXML" => (Some("%String".into()), |_| false),
+                "" => (None, |arg| arg.trim().is_empty()),
                 _ => (None, |_| false),
             };
+            let args = call.args.as_ref().map_or(&[][..], |args| &args.items);
             let mut given = Vec::new();
-            for (at, arg) in (call.args.iter().flat_map(|args| &args.items)).enumerate() {
-                if at == 0 || !omitted(&arg.print()) {
-                    given.push(check_macro_arg_as_expr(arg, env, flow)?);
+            for (at, arg) in args.iter().enumerate() {
+                if at == 0 && !helper.is_empty() || !omitted(&arg.print()) {
+                    let in_call = in_call.then_some(at + 1 == args.len());
+                    given.push(check_macro_arg_as_expr(arg, in_call, env, flow)?);
                 }
             }
             Ok(match ty {
                 None if helper == "macroERRORCODE^%occMsgXML" && given.len() == 1 => {
                     given.remove(0).into()
+                }
+                None if helper == "macroGetMessage^%occMsgXML" => {
+                    let default = given.into_iter().nth(3).unwrap_or("%String".into());
+                    builtins::stored_or(env, "%String", default)?
                 }
                 ty => ty.unwrap_or(Ty::Any.into()),
             })
@@ -4046,21 +4079,66 @@ fn check_macro_call<'a>(
     }
 }
 
+// The arguments of a class-dictionary command, and how many of those behind the first are an
+// origin. Measured on IRIS 2026.2 in 501 runs: the command leaves its first argument defined and
+// reads the others, but an origin, which it sets when that is undefined and the member inherited.
+fn dictionary_command<'c>(
+    call: &'c MacroCallStruct,
+    env: &CodeEnv<'_>,
+) -> Option<(usize, &'c [Ranged<cos::MacroArg>])> {
+    let name = call.name.print();
+    let origins = match name.as_str() {
+        "comClassKeyGetLvar" | "comMemberKeyGetLvar" | "comSubMemberKeyGetLvar" => 0,
+        "comMemberKeyGetLO" | "comSubMemberKeyGetLO" => 1,
+        _ => return None,
+    };
+    let args = call.args.as_ref()?.items.as_slice();
+    let def = env.macro_definition(&name)?;
+    (def.sets_keyword_default() && def.params.as_ref()?.len() == args.len())
+        .then_some((origins, args))
+}
+
+// The `Set` target a macro argument is, with the env that places it in the document.
+fn macro_arg_as_target<'a>(
+    arg: &Ranged<cos::MacroArg>,
+    env: &CodeEnv<'a>,
+) -> Result<(Ranged<SetTarget>, CodeEnv<'a>), QuasiTypeError> {
+    let target = <MGapXMGap<Ranged<SetTarget>>>::parse(&arg.print());
+    let target = target.map_err(|_| TypeErrorKind::InvalidMacroArgument {
+        reason: "expected a variable to set".into(),
+    })?;
+    Ok((target.into_inner(), env.shifted(arg.start)))
+}
+
 // A macro argument is raw text (it is also substituted verbatim into a `#define` body), so it
-// is re-parsed as an expression here, which the env shifted to its start places in the document.
+// is re-parsed as an expression here, which the env shifted to its start places in the document;
+// `in_call` it is the argument of a call the helper pastes it into, by reference too, and spread
+// (`args...`) where it is the last (`Some(true)`).
 fn check_macro_arg_as_expr<'a>(
     arg: &Ranged<cos::MacroArg>,
+    in_call: Option<bool>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<Ty, QuasiTypeError> {
-    let expr = ExprEntry::parse(&arg.print()).map_err(|_| {
+    let text = arg.print();
+    let parsed = if let Some(last) = in_call {
+        let arg = <MGapXMGap<Ranged<cos::MthArg<cos::Ellipsis>>>>::parse(&text).ok();
+        arg.filter(|_| last || !text.trim_end().ends_with("..."))
+            .map(Left)
+    } else {
+        ExprEntry::parse(&text).ok().map(Right)
+    };
+    let parsed = parsed.ok_or_else(|| {
         QuasiTypeError::from(TypeErrorKind::InvalidMacroArgument {
             reason: "expected an expression".into(),
         })
     })?;
-    let (expr, env) = (expr.into_inner(), env.shifted(arg.start));
+    let env = env.shifted(arg.start);
     let styled = env.unstyle(0);
-    let ty = expr.to_ty(&env, flow);
+    let ty = match parsed {
+        Left(arg) => builtins::check_args_any(&env, flow, once(&arg.into_inner().map(Some))),
+        Right(expr) => expr.into_inner().to_ty(&env, flow),
+    };
     env.restyle(styled);
     Ok(ty?)
 }
