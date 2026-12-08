@@ -236,7 +236,7 @@ struct CachedCheck {
     line_filters: diagnostic_filter::LineFilters,
     // Every style finding that has a fix, with its edit, in the edits' order; two may overlap.
     // Shared, since every lookup of the document clones its check.
-    fixes: Arc<[(Diagnostic, format::Edit)]>,
+    fixes: Arc<[(Diagnostic, Vec<format::Edit>)]>,
 }
 
 #[derive(Default)]
@@ -895,10 +895,15 @@ impl WorkspaceStruct {
                 diagnostics.extend(self.duplicate_class_name_diagnostic(uri, cls.name.range));
                 diagnostics.extend(env.soft_diagnostics());
                 let found = doc_env.findings.take();
-                let fixes = format::fixes(found, &text, &olc, &mut diagnostics).into();
+                let mut fixes = format::fixes(found, &text, &olc, &mut diagnostics);
                 let hints = doc_env.inlay_hints.into_inner();
                 let hover_types = doc_env.hover_types.into_inner();
-                let line_filters = doc_env.line_filters.into_inner().into_iter().collect();
+                let comments = doc_env.comments.into_inner();
+                let continued = doc_env.continued.into_inner();
+                let places = doc_env.places.into_inner();
+                let line_filters =
+                    diagnostic_filter::LineFilters::new(&text, &comments, &continued, &places);
+                fixes.retain(|(_, edits)| !line_filters.parts(&text, edits));
                 let references = env.references();
                 self.record_deps(uri, env.touched_names());
                 CachedCheck {
@@ -907,7 +912,7 @@ impl WorkspaceStruct {
                     references,
                     hover_types,
                     line_filters,
-                    fixes,
+                    fixes: fixes.into(),
                 }
             }
             DocDetails::Rtn(rtn, None) => {
@@ -918,13 +923,13 @@ impl WorkspaceStruct {
                 diagnostics.extend(env.soft_diagnostics());
                 let mut diagnostics = rtn.map.relocate_diagnostics(diagnostics, uri);
                 diagnostics.extend(rtn.map.unresolved.iter().cloned());
-                let mut fixes = Arc::default();
+                let mut fixes = vec![];
+                let text = self.doc_text(uri).unwrap_or_default();
                 if let Some(style) = &self.style {
-                    let text = self.doc_text(uri).unwrap_or_default();
                     let mut found = format::findings_rtn(&rtn.routine, &rtn.map, style);
                     found.extend(doc_env.findings.take());
                     let olc = OLC::new(&text);
-                    fixes = format::fixes(found, &text, &olc, &mut diagnostics).into();
+                    fixes = format::fixes(found, &text, &olc, &mut diagnostics);
                 }
                 // Hints only strictly inside source text; hovers and references at its edges too.
                 let hints = doc_env
@@ -961,9 +966,25 @@ impl WorkspaceStruct {
                         .include_directives()
                         .filter_map(|(range, name)| Some((range, self.inc_definition(name)?))),
                 );
-                let line_filters = (doc_env.line_filters.into_inner().into_iter())
-                    .filter_map(|(range, filter)| Some((rtn.map.map_lsp_range(range)?.0, filter)))
+                let continued: Vec<_> = (doc_env.continued.into_inner().into_iter())
+                    .filter_map(|range| Some(rtn.map.map_lsp_range(range)?.0))
+                    .chain(rtn.map.joined())
                     .collect();
+                let comments = doc_env.comments.into_inner();
+                // Measured on IRIS 2026.2: a routine of type INT refuses a `#;` line, and its `;`
+                // and `//` lines are lines of the compiled routine.
+                let int = (rtn.routine.header.type_spec.as_ref()).is_some_and(|spec| {
+                    matches!(spec.routine_type(), Some(cos::RoutineType::Int(_)))
+                });
+                let below_header = bindings::Range {
+                    start: (1, 0).into(),
+                    end: (u32::MAX as usize, 0).into(),
+                };
+                let places = [(below_header, diagnostic_filter::Place::Code)];
+                let places = if int { &[][..] } else { &places[..] };
+                let line_filters =
+                    diagnostic_filter::LineFilters::new(&text, &comments, &continued, places);
+                fixes.retain(|(_, edits)| !line_filters.parts(&text, edits));
                 let mut deps = env.touched_names();
                 deps.extend(include_names(&rtn.map.include_names));
                 self.record_deps(uri, deps);
@@ -973,7 +994,7 @@ impl WorkspaceStruct {
                     references,
                     hover_types,
                     line_filters,
-                    fixes,
+                    fixes: fixes.into(),
                 }
             }
             // An include that parses has nothing to check on its own -- see `DocDetails::Inc`.
@@ -1004,8 +1025,8 @@ impl WorkspaceStruct {
         let lines = std::mem::take(&mut checked.line_filters);
         let shown = |diagnostic| self.diagnostic_filter.apply(&lines, diagnostic);
         let fixes = checked.fixes.iter();
-        let fix = |(found, edit): &(Diagnostic, format::Edit)| {
-            Some((shown(found.clone())?, edit.clone()))
+        let fix = |(found, edits): &(Diagnostic, Vec<format::Edit>)| {
+            Some((shown(found.clone())?, edits.clone()))
         };
         checked.fixes = fixes.filter_map(fix).collect();
         checked.diagnostics = (checked.diagnostics.into_iter().filter_map(shown)).collect();
@@ -1013,8 +1034,9 @@ impl WorkspaceStruct {
         checked
     }
 
-    // An action for each code reported in `range` on lines that an `@ascot:` line can govern:
-    // that line above them, and every diagnostic it switches off.
+    // An action for each code reported in `range` on a line that an `@ascot:` line can govern:
+    // that line above the first of the lines governed with it, in the comment IRIS takes there,
+    // and every diagnostic it switches off.
     fn turn_offs(
         &self,
         uri: &str,
@@ -1022,23 +1044,20 @@ impl WorkspaceStruct {
         range: bindings::Range,
     ) -> Vec<bindings::CodeAction> {
         let checked = self.reported(uri);
-        let governed = |d: &Diagnostic| checked.line_filters.governed(d.range.start.line);
+        let above = |d: &Diagnostic| checked.line_filters.above(d.range.start.line);
         let olc = OLC::new(text);
         let mut offered = HashSet::new();
         (checked.diagnostics.iter())
             .filter(|found| found.range.start <= range.end && range.start <= found.range.end)
-            .filter_map(|found| Some((governed(found)?, &found.code)))
-            .filter(|(lines, code)| offered.insert((*lines.start(), *code)))
-            .map(|(lines, code)| {
-                let (line, character) = (*lines.start(), 0);
-                let above = bindings::Position { line, character };
-                let line = text[olc.offset(above)..].lines().next().unwrap_or_default();
-                let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+            .filter_map(|found| Some((above(found)?, &found.code)))
+            .filter(|((line, _), code)| offered.insert((*line, *code)))
+            .map(|((line, place), code)| {
+                let at = bindings::Position { line, character: 0 };
+                let below = text[olc.offset(at)..].lines().next().unwrap_or_default();
+                let indent = &below[..below.len() - below.trim_start_matches([' ', '\t']).len()];
                 let line_break = if text.contains("\r\n") { "\r\n" } else { "\n" };
-                // `#;`: IRIS keeps no line for it, so no `Label+offset` moves, it may stand at
-                // column 0, and it does not end a block of dotted lines (measured).
-                let new_text = format!("{indent}#; @ascot: off:{code}{line_break}");
-                let off = |d: &&Diagnostic| d.code == *code && lines.contains(&d.range.start.line);
+                let new_text = format!("{indent}{}{line_break}", place.off(code));
+                let off = |d: &&Diagnostic| d.code == *code && above(d) == Some((line, place));
                 bindings::CodeAction {
                     title: format!("Turn off {code} for this line"),
                     kind: Some("quickfix".to_string()),
@@ -1047,7 +1066,7 @@ impl WorkspaceStruct {
                         changes: vec![(
                             uri.to_string(),
                             vec![bindings::TextEdit {
-                                range: bindings::Range::point(above),
+                                range: bindings::Range::point(at),
                                 new_text,
                             }],
                         )],
@@ -1058,7 +1077,7 @@ impl WorkspaceStruct {
     }
 
     // The fixes a host is shown of `uri`, whose text is `text`: `all` when it makes every one.
-    fn fixes(&self, uri: &str, text: &str, all: bool) -> Vec<(Diagnostic, format::Edit)> {
+    fn fixes(&self, uri: &str, text: &str, all: bool) -> Vec<(Diagnostic, Vec<format::Edit>)> {
         let limit = match DocKind::from_uri(uri) {
             Some(DocKind::Cls) => format::CLASS_LINE,
             _ => format::ROUTINE_LINE,
@@ -1404,9 +1423,7 @@ impl bindings::GuestWorkspace for Workspace {
         if this.ensure_details(&uri).is_err() {
             return Some(vec![]);
         }
-        let mut edits: Vec<_> = fixes.iter().map(|(_, edit)| edit).collect();
-        // Of two edits that overlap, one run makes the first.
-        edits.dedup_by(|next, kept| next.start < kept.end);
+        let edits = format::made(&fixes);
         Some(edits.iter().map(|edit| edit.text_edit(&olc)).collect())
     }
 
@@ -1421,12 +1438,15 @@ impl bindings::GuestWorkspace for Workspace {
         let fixes = this.fixes(&uri, &text, false);
         (fixes.iter())
             .filter(|(found, _)| found.range.start <= range.end && range.start <= found.range.end)
-            .map(|(diagnostic, edit)| bindings::CodeAction {
+            .map(|(diagnostic, edits)| bindings::CodeAction {
                 title: diagnostic.message.clone(),
                 kind: Some("quickfix".to_string()),
                 diagnostics: vec![diagnostic.clone()],
                 edit: Some(bindings::WorkspaceEdit {
-                    changes: vec![(uri.clone(), vec![edit.text_edit(&olc)])],
+                    changes: vec![(
+                        uri.clone(),
+                        edits.iter().map(|edit| edit.text_edit(&olc)).collect(),
+                    )],
                 }),
             })
             .chain(this.turn_offs(&uri, &text, range))
@@ -2282,7 +2302,8 @@ mod tests {
         workspace.open(edited.clone(), text);
         assert!(!workspace.diagnostics(edited.clone()).is_empty());
         assert!(!workspace.format(edited.clone()).unwrap().is_empty());
-        assert_eq!(workspace.code_actions(edited, set()).len(), 2);
+        // IRIS takes no comment in an `.int` routine without giving it a line: no turn-off.
+        assert_eq!(workspace.code_actions(edited, set()).len(), 1);
     }
 
     #[test]
@@ -3829,6 +3850,21 @@ SELECT 1
     }
 
     #[test]
+    fn a_quick_fix_holds_every_edit_of_its_fix() {
+        let workspace = styled(r#"{"command": {"allowPostconditionOnArgument": false}}"#);
+        let uri = "Fix.mac".to_string();
+        let text = "ROUTINE Fix\nRun(x)\n do Step:x\n quit\nStep quit\n";
+        workspace.open(uri.clone(), text.to_string());
+        let actions = style_fixes(&workspace, &uri, bindings::Range::point((2, 9).into()));
+        assert_eq!(actions.len(), 1, "{actions:?}");
+        let edits = &actions[0].edit.as_ref().unwrap().changes[0].1;
+        assert_eq!(edits.len(), 2, "{edits:?}");
+        let fixed = text.replace("do Step:x", "do:x Step");
+        assert_eq!(format::apply(text, edits), fixed);
+        assert_eq!(workspace.format(uri).as_ref(), Some(edits));
+    }
+
+    #[test]
     fn near_the_length_limit_formatting_counts_what_a_lines_edits_remove_and_a_quick_fix_does_not()
     {
         let workspace = styled(r#"{"spaceAfterComma": true, "indent": {"unit": "    "}}"#);
@@ -3950,13 +3986,15 @@ SELECT 1
             let (start, end) = (from.into(), to.into());
             turn_offs(&workspace, uri, bindings::Range { start, end })
         };
-        // None on the property or the signature; the block's opener is turned off without the
-        // block; the command over two lines has two codes on its first line and one on its
-        // second; a line goes under the `@ascot:` line there is.
+        // `//` above a member or a signature, `#;` in a body; the command over two lines has two
+        // codes on its first line and one on its second.
         assert_eq!(
             lines((0, 0), (13, 0)),
             [
                 "11:    #; @ascot: off:A7095\n",
+                "2:// @ascot: off:A8061\n",
+                "3:// @ascot: off:A5718\n",
+                "3:// @ascot: off:A8061\n",
                 "5:    #; @ascot: off:A5718\n",
                 "5:    #; @ascot: off:A7095\n",
                 "6:    #; @ascot: off:A7095\n",
@@ -3969,11 +4007,11 @@ SELECT 1
             lines((8, 13), (8, 13)),
             ["7:        #; @ascot: off:A7095\n"]
         );
-        assert!(lines((2, 15), (2, 15)).is_empty());
+        assert_eq!(lines((2, 15), (2, 15)), ["2:// @ascot: off:A8061\n"]);
     }
 
     #[test]
-    fn a_style_finding_can_be_turned_off_and_a_diagnostic_on_a_labels_line_cannot() {
+    fn a_style_finding_and_a_diagnostic_on_a_labels_line_can_be_turned_off() {
         let workspace = styled(r#"{"command": {"case": "upper"}}"#);
         let uri = "Off.mac";
         let text = "ROUTINE Off\r\nOff ;\r\n Set x = undefined\r\n Do\r\n . SET y = 1\r\n QUIT\r\nlab Set z = 1\r\n QUIT\r\n";
@@ -3985,8 +4023,32 @@ SELECT 1
                 "2: #; @ascot: off:S2839\r\n",
                 "3: #; @ascot: off:A4043\r\n",
                 "3: #; @ascot: off:S2839\r\n",
+                "6:#; @ascot: off:S2839\r\n",
             ]
         );
+    }
+
+    #[test]
+    fn a_turn_off_is_the_comment_iris_takes_at_its_place_or_none() {
+        let workspace = styled(r#"{"indent": {"unit": "    "}}"#);
+        let uri = "Off.cls";
+        let text = "Class Test.Off Extends Test.Missing\n{\nClassMethod Foo(a)\n{\n    If a {\n        Quit\n  }\n    Quit\n}\nClassMethod Bar() [ Language = python ]\n{\n  return 1\n}\nClassMethod Baz() [ CodeMode = expression ]\n{\n  undefined\n}\n}\n";
+        workspace.open(uri.to_string(), text.to_string());
+        let found = workspace.diagnostics(uri.to_string());
+        let lines: Vec<_> = found.iter().map(|d| d.range.start.line).collect();
+        assert_eq!(lines, [0, 14, 6, 14], "{found:?}");
+        let (start, end) = ((0, 0).into(), (18, 0).into());
+        // None in a body that is one expression: IRIS takes no comment there.
+        assert_eq!(
+            turn_offs(&workspace, uri, bindings::Range { start, end }),
+            ["0:/* @ascot: off:A8061 */\n", "6:  #; @ascot: off:S6829\n"]
+        );
+        let uri = "Off.inc";
+        let text = "ROUTINE Off [Type=INC]\n#define Off undefined\n";
+        workspace.open(uri.to_string(), text.to_string());
+        assert!(workspace.diagnostics(uri.to_string()).is_empty());
+        let actions = workspace.code_actions(uri.to_string(), bindings::Range { start, end });
+        assert!(actions.is_empty());
     }
 
     #[test]
@@ -4003,7 +4065,7 @@ SELECT 1
     }
 
     #[test]
-    fn a_diagnostic_on_a_line_a_macro_wrote_has_no_turn_off() {
+    fn a_diagnostic_a_macro_wrote_is_turned_off_above_the_call() {
         let workspace = Workspace::native(None, None);
         let uri = "Off.mac";
         let text = "ROUTINE Off\n#define Tail } Catch ex { ##continue\n Do ##class(No.A).Run() ##continue\n }\nOff ;\n Try {\n  Set b = 1\n $$$Tail\n Do ##class(No.B).Run()\n Quit\n";
@@ -4013,9 +4075,9 @@ SELECT 1
         assert!(lines.contains(&7) && lines.contains(&8), "{found:?}");
         let (start, end) = ((0, 0).into(), (10, 0).into());
         let offered = turn_offs(&workspace, uri, bindings::Range { start, end });
-        assert!(
-            offered.iter().all(|line| line.starts_with("8:")),
-            "{offered:?}"
+        assert_eq!(
+            offered,
+            ["7: #; @ascot: off:A8061\n", "8: #; @ascot: off:A8061\n"]
         );
     }
 
@@ -4688,6 +4750,32 @@ SELECT 1
         let range = span(expands_to.location.range);
         assert_eq!(expands_to.location.uri, "Lib.inc", "{diagnostics:?}");
         assert_eq!(range, ((2, 4), (2, 19)), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn a_syntax_error_at_the_end_of_a_line_is_located_in_the_document() {
+        let diagnostics = diagnostics_for(&[
+            ("Main.mac", "ROUTINE Main\n#include Lib\n set x = (\n"),
+            (
+                "Lib.inc",
+                "ROUTINE Lib [Type=INC]\n#define A 1\n#define B 2\n#define C 3\n",
+            ),
+        ]);
+        let [error] = diagnostics.as_slice() else {
+            panic!("{diagnostics:?}")
+        };
+        assert_eq!(span(error.range), ((3, 0), (3, 0)), "{diagnostics:?}");
+        let diagnostics = diagnostics_for(&[
+            (
+                "Main.mac",
+                "ROUTINE Main\n#include Lib\n set x = \"abc\n quit\n",
+            ),
+            ("Lib.inc", "ROUTINE Lib [Type=INC]\n#define A 1\n"),
+        ]);
+        let [error] = diagnostics.as_slice() else {
+            panic!("{diagnostics:?}")
+        };
+        assert_eq!(span(error.range), ((2, 13), (2, 13)), "{diagnostics:?}");
     }
 
     // Both land right after the closing brace; the `end while` one used to be pushed one

@@ -2266,6 +2266,31 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Invalid macro argument: {reason}"]
     InvalidMacroArgument { reason: String },
+    /// IRIS computes the code of this macro while it compiles (`##expression`,
+    /// `##safeexpression` or `##function` in the definition), and ascot does not run that
+    /// computation. Where the macro stands as a whole command, joins its result to the text around
+    /// it, or quotes an argument, ascot cannot tell what the code reads, sets or returns. The
+    /// call is untyped and its arguments are not checked. After such a command any variable may
+    /// be set, and none is reported as unread. IRIS compiles and runs the call. A method, or a
+    /// macro without the directive, is checked in full.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.ComputedMacro
+    /// {
+    ///
+    /// ClassMethod Count() As %Integer
+    /// {
+    /// #define Fill(%name) ##expression("set %name = 1")
+    ///     $$$Fill(count) //! A3391
+    ///     Quit count
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A3391"]
+    #[severity = Information]
+    #[message = "ascot does not evaluate this macro, which IRIS computes at compile time; its code is not checked"]
+    ComputedMacro,
     /// This constant action is not one `$ZSTRIP` accepts. An action starts with `*` or with any of
     /// `<`, `>` and `=`, then lists mask codes from `A C E L N P U W`. A `'` before a code negates
     /// it, and negated codes follow the plain ones. IRIS compiles the call and raises `<FUNCTION>`
@@ -2366,10 +2391,11 @@ type_error_kinds! {
     },
     /// Under `{"allowBracelessControlFlow":false}`, this `If`, `Else` or `For` governs the rest of
     /// its line instead of a `{ }` block. IRIS compiles this legacy form. Put the commands it
-    /// governs in a block, as in `If x { Set y = 1 }`. The legacy `If` sets `$TEST` and the legacy
-    /// `Else` reads it, while the block forms do neither, so rewriting one by hand needs a look at
-    /// whether `$TEST` is used afterwards. An argumentless `If` becomes `If $TEST { }`, and an
-    /// `Else` that follows no `If`, as after a timed `Lock`, becomes `If '$TEST { }`.
+    /// governs in a block, as in `If x { Set y = 1 }`. Only a `For` has a fix: the legacy `If`
+    /// sets `$TEST` and the legacy `Else` reads it, while the block forms do neither, so rewriting
+    /// one needs a look at whether `$TEST` is used afterwards. An argumentless `If` becomes
+    /// `If $TEST { }`, and an `Else` that follows no `If`, as after a timed `Lock`, becomes
+    /// `If '$TEST { }`.
     ///
     /// ```objectscript style={"allowBracelessControlFlow":false}
     /// Class Demo.BracelessControlFlow
@@ -2440,7 +2466,10 @@ type_error_kinds! {
     /// `commandGoto` or `commandXecute` sets the rule for that one command. A condition on an
     /// argument skips that argument alone, while one on the keyword, as in `Do:x ^R`, skips the
     /// whole command. Move the condition onto the keyword, and split a command with several
-    /// arguments into one command per argument.
+    /// arguments into one command per argument. A fix is offered only where that cannot change
+    /// what runs: IRIS evaluates what an argument passes before the argument's condition, so
+    /// `Do Log(name):verbose` raises `<UNDEFINED>` for an undefined `name` even when `verbose` is
+    /// false, and `Do:verbose Log(name)` does not.
     ///
     /// ```objectscript style={"command":{"allowPostconditionOnArgument":false}}
     /// Class Demo.ArgumentPostconditional
@@ -2466,10 +2495,13 @@ type_error_kinds! {
     /// Under `{"conditionAnd":"double-ampersand"}`, the conditions of an `If`, `ElseIf`, `While` or
     /// `Do ... While` joined by a comma are reported, as in `If a, b`. Under `"comma"`, conditions
     /// joined by `&&` are reported, as in `If a && b`. An `&&` with `||` after it is left alone,
-    /// since `If a && b || c` does not mean `If a, b || c`. Both forms stop at the first false
-    /// condition. ObjectScript evaluates operators left to right, so `If n >= low && n <= high`
-    /// means `((n >= low) && n) <= high`. Join the conditions as the message says, with parentheses
-    /// around each condition that has operators of its own.
+    /// since `If a && b || c` does not mean `If a, b || c`, and so is a comma beside a lone
+    /// indirection, as in `If @test, ready`, since `@test` may hold several conditions.
+    /// Both forms stop at the first false condition. ObjectScript evaluates operators left to
+    /// right, so `If n >= low && n <= high` means `((n >= low) && n) <= high`. Join the conditions
+    /// as the message says, with parentheses around each condition that has operators of its own.
+    /// In an `If` without braces there is no fix: it sets `$TEST` at each comma, so `If a, $TEST`
+    /// and `If a && $TEST` differ.
     ///
     /// ```objectscript style={"conditionAnd":"double-ampersand"}
     /// Class Demo.AndOperator

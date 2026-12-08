@@ -98,31 +98,12 @@ pub struct NL {
     newline: StringEq!("\n"),
 }
 
-/// The comments on lines of their own in `gap`, the newlines and comment lines a `Raw<Vec1<NL>>`
-/// holds between two command lines, each as its text after `//`, `;` or `#;`, or inside a `/* */`
-/// that is the whole line.
-pub fn line_comments(gap: &str) -> Vec<String> {
-    let Ok(lines) = Vec1::<NL>::parse(gap) else {
-        return vec![];
-    };
-    // The first newline ends the code line before the gap.
-    (lines.iter().skip(1))
-        .filter_map(|nl| match &nl.comment {
-            Some(comment) => Some(comment.content.print()),
-            None => range_comment(&nl.gap),
-        })
-        .collect()
-}
-
-// The text inside a one-line range comment that is all this gap holds beside spaces.
-fn range_comment(gap: &SGap) -> Option<String> {
-    let units = Vec::<SGapUnit>::parse(gap).ok()?;
-    let mut comments = (units.iter()).filter(|unit| !matches!(unit, SGapUnit::Space(_)));
-    let (Some(SGapUnit::RangeComment(comment)), None) = (comments.next(), comments.next()) else {
-        return None;
-    };
-    let text = comment.0.strip_prefix("/*")?.strip_suffix("*/")?;
-    (!text.contains('\n')).then(|| text.to_string())
+/// The text of `comment` after its `//`, `;` or `#;`, or inside its `/* */`.
+pub fn comment_text(comment: &str) -> Option<String> {
+    match Either::<LineComment, RangeComment>::parse(comment).ok()? {
+        Either::Left(line) => Some(line.content.print()),
+        Either::Right(range) => Some(range.0.strip_prefix("/*")?.strip_suffix("*/")?.to_string()),
+    }
 }
 
 /// What the text between two neighbours on a command line or on two holds.
@@ -776,7 +757,9 @@ impl SetTarget {
     }
 }
 
-pub type PostCondition = Ranged<Prefix<StringEq!(":"), ExpressionAfterColon>>;
+pub type PostCondition<E = ExpressionAfterColon> = Ranged<Prefix<StringEq!(":"), E>>;
+
+pub type ArgumentPostCondition = PostCondition<ExpressionAfterArgument>;
 
 #[derive(Grammar)]
 pub struct GlobalRef {
@@ -1360,7 +1343,7 @@ pub enum MergeArgument {
 #[derive(Grammar)]
 pub struct DoArgument {
     pub entry_ref: DoTarget,
-    pub pc: Option<PostCondition>,
+    pub pc: Option<ArgumentPostCondition>,
 }
 
 // What `Do` runs: an entry reference, or `$Case(x, value:entry, ..., :entry)` choosing one, each
@@ -1395,7 +1378,7 @@ pub struct DoCaseArm {
 #[derive(Grammar)]
 pub struct GoToArg {
     pub location: AllowCase<Location>,
-    pub pc: Option<PostCondition>,
+    pub pc: Option<ArgumentPostCondition>,
 }
 
 #[derive(Grammar)]
@@ -3691,6 +3674,36 @@ pub enum Member {
     XData(XData),
 }
 
+impl Member {
+    /// The length of the member's declaration: all of it, or what stands in front of its body.
+    pub fn header_len(&self) -> usize {
+        let printed =
+            |parts: &[&dyn Print]| -> usize { parts.iter().map(|part| part.print().len()).sum() };
+        match self {
+            Member::Method(method) => printed(&[&method.header]),
+            Member::Query(Query { body, .. }) | Member::Trigger(Trigger { body, .. }) => {
+                printed(&[self]) - printed(&[body])
+            }
+            Member::Storage(Storage {
+                open,
+                content,
+                close,
+                ..
+            })
+            | Member::XData(XData::XML(XDataOfXML {
+                open,
+                content,
+                close,
+                ..
+            })) => printed(&[self]) - printed(&[open, content, close]),
+            Member::XData(XData::Other(xdata)) => {
+                printed(&[self]) - printed(&[&xdata.open, &xdata.content, &xdata.close])
+            }
+            _ => printed(&[self]),
+        }
+    }
+}
+
 #[derive(Grammar)]
 pub struct MemberList {
     open: (Space, StringEq!("{")),
@@ -4253,7 +4266,7 @@ impl TryFrom<StringOf1<IsAlphabetic>> for UnknownCommand {
 #[derive(Grammar)]
 pub struct XecuteArg {
     pub arg: XecuteArgEnum,
-    pub pc: Option<PostCondition>,
+    pub pc: Option<ArgumentPostCondition>,
 }
 
 #[derive(Grammar)]
@@ -6879,6 +6892,19 @@ impl Deref for ExpressionAfterColon {
     }
 }
 
+// An argument's postconditional takes blanks behind its colon and before an operator, which a
+// command's does not (measured: `Do Step:x > 2` runs; `Do:x > 2 Step` is ERROR #1002).
+#[derive(Grammar)]
+pub struct ExpressionAfterArgument(GenericExpr<SGap, SGap>);
+
+impl Deref for ExpressionAfterArgument {
+    type Target = GenericExpr<SGap, SGap>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 #[derive(Grammar)]
 pub struct GenericExpr<BeforeFirst = (), BetweenInfix = MGap> {
     pub base: Ranged<OpsExpr<BeforeFirst>>,
@@ -6892,7 +6918,9 @@ impl Expr {
             _ => None,
         }
     }
+}
 
+impl<BeforeFirst, BetweenInfix> GenericExpr<BeforeFirst, BetweenInfix> {
     // The one atom this is, under no operator and in no parentheses.
     pub fn as_atomic(&self) -> Option<&AtomicExpr> {
         if !self.ops.is_empty() {
@@ -7190,13 +7218,6 @@ pub struct CommandLine<Start> {
     // some old routines contain no space between the last dot and the first command
     pub periods: Vec<(StringEq!("."), SGap)>,
     pub commands: Option<VecSep<Ranged<Command>, SGap1>>,
-}
-
-impl<Start: Print> CommandLine<Start> {
-    /// The length of the line's text in front of its first command.
-    pub fn lead(&self) -> usize {
-        self.start_of_line.print().len() + self.periods.print().len()
-    }
 }
 
 // Main Blocks should never ends with '\n'

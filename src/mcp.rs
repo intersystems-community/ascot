@@ -387,9 +387,10 @@ impl Server {
     /// `create_workspace`), as `ascot format` does: command keywords take the style's spelling, and
     /// a block's braces, its first command and an `Else`, `ElseIf` or `Catch` after it go on a line
     /// of their own or not, where no `Label+offset` can reach; function names, system variables
-    /// and a list's commas take the style's spelling and spacing, and every line is indented to
-    /// its depth. Findings the workspace's `diagnostics` switch off are left as written. The code
-    /// is read with its macros expanded, as check() reads it, so
+    /// and a list's commas take the style's spelling and spacing, every line is indented to
+    /// its depth, and every other finding that has a fix is fixed.
+    /// Findings the workspace's `diagnostics` switch off are left as written. The code is
+    /// read with its macros expanded, as check() reads it, so
     /// insert the include files first: what a macro generates and a macro call's arguments are
     /// left alone, and so is a body from the first macro that has no definition. Returns the
     /// formatted text, to write to the file and `insert` again, and the edits that produce it.

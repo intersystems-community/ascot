@@ -162,8 +162,9 @@ the `command`, `function` and `variable` rules give them, a list's commas take
 the spacing of `spaceAfterComma`, a block's braces, its first command and
 an `Else`, `ElseIf` or `Catch` after it go
 on a line of their own or not as `openBrace` and `closeBrace` say, and each
-line sits at the depth `indent` gives it. Keywords, commas and indentation are fixed
-anywhere. A line is added or removed only where no `Label+offset` can reach: in
+line sits at the depth `indent` gives it. A finding of another
+rule is fixed where [STYLE.md](STYLE.md#what-format-fixes) gives it a fix. A fix
+that keeps its line is made anywhere. A line is added or removed only where no `Label+offset` can reach: in
 a class, in a method that is a procedure block, unless a method that is none
 comes after it by name; in a routine, in a procedure that no label, command
 line or comment line outside a procedure follows (a `#;` or `##;` comment, a
@@ -171,7 +172,9 @@ line or comment line outside a procedure follows (a `#;` or `##;` comment, a
 not count). A line is added only under a style with an `indent` unit, which
 indents it. No fix makes a line longer than IRIS takes: 65,535 characters in a
 routine, 32,767 in a class. What `-d` or an `@ascot:` line
-[switches off](#diagnostics-filter) is not reported and so not fixed.
+[switches off](#diagnostics-filter) is not reported and so not fixed, and no
+fix changes a line break between an `@ascot:` line and the end of the lines it
+applies to.
 `--check` writes nothing and exits non-zero listing the files that would change.
 
 The files are loaded and checked as `analyze` loads and checks them, `--root`
@@ -395,14 +398,22 @@ longer fails a build.
 
 A comment line of its own reading `// @ascot: VERB:TARGETS …` (or `;` or `#;`
 in place of `//`, or `/* @ascot: … */`), in the same syntax and nothing else in
-the comment, applies to the lines of the command that follows it, not to a
-block that command opens on later lines; blank lines and other comment lines
-between are skipped, and several such lines add up. Its values come after the
-`-d` ones, so `// @ascot: off:A5579` above a call drops that one report, and
+the comment, applies to what is reported on the next line that holds code,
+whatever stands there: a command, a `}`, a label, a member of a class. A
+command or declaration that starts on that line is covered as far as its own
+text goes on, not the block or body it opens. Blank lines and other comment
+lines between are skipped, and several such lines add up. Its values come after
+the `-d` ones, so `// @ascot: off:A5579` above a call drops that one report, and
 `// @ascot: on:A4471` reports that code there even when the workspace turned it
-off. A comment beside code is not a directive. An editor's quick fix "Turn off
-A5579 for this line" inserts this line for you; it writes `#;`, the form that
-adds no line to the compiled routine.
+off. A comment beside code is not a directive. IRIS takes only `//` and
+`/* */` as comments between the members of a class, and only `/* */` above the
+`Class` line.
+
+An editor's quick fix "Turn off A5579 for this line" inserts this line for you,
+in the form that IRIS takes there and that leaves the compiled routine as it
+is: `#;` in code, `//` above a member, `/* */` above the `Class` line. Where no
+form does, as in an `.int` routine or a method that is one expression, there
+is no such quick fix.
 
 ### Inlay Hints
 

@@ -1,12 +1,11 @@
 //! `--diagnostics` and `create_workspace`'s `diagnostics`: which codes are reported, and at what
-//! severity; and the `@ascot: …` comment lines that say the same for single statements.
+//! severity; and the `@ascot: …` comment lines that say the same for single lines.
 
 use std::collections::HashMap;
-use std::ops::RangeInclusive;
 use std::str::FromStr;
 
 use tygr::{Grammar, Parse, Print, StringEq, StringOf1, Suffix, char_class};
-use tygr_objectscript::cos::VecSep;
+use tygr_objectscript::cos::{self, VecSep};
 
 use crate::bindings::{Diagnostic, DiagnosticSeverity, Range};
 use crate::check::TypeErrorKind;
@@ -81,9 +80,9 @@ impl Filter {
     /// comes after this filter's values.
     pub fn apply(&self, lines: &LineFilters, mut diagnostic: Diagnostic) -> Option<Diagnostic> {
         let own = diagnostic.severity;
-        let line = lines.0.get(&diagnostic.range.start.line).into_iter();
+        let line = lines.lines.get(&diagnostic.range.start.line).into_iter();
         let mut on = true;
-        for batch in self.0.iter().chain(line.flat_map(|(_, filter)| &filter.0)) {
+        for batch in self.0.iter().chain(line.flat_map(|filter| &filter.0)) {
             if !batch.names(&diagnostic) {
                 continue;
             }
@@ -97,34 +96,158 @@ impl Filter {
     }
 }
 
-/// The filters `@ascot:` directives state for the lines of the statements they govern, by line,
-/// each with the lines of the command over it that a directive line can be put above.
-#[derive(Clone, Default)]
-pub struct LineFilters(HashMap<u32, (Option<RangeInclusive<u32>>, Filter)>);
+/// Where a comment line of its own can stand, by the comment IRIS takes there and compiles
+/// nothing for (measured on IRIS 2026.2): `#;` in ObjectScript code, `//` above a member of a
+/// class, `/* */` above the `Class` line.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Place {
+    Code,
+    Member,
+    Header,
+}
 
-impl LineFilters {
-    /// The lines with `line` that an `@ascot:` line above their first governs.
-    pub fn governed(&self, line: u32) -> Option<RangeInclusive<u32>> {
-        self.0.get(&line)?.0.clone()
+impl Place {
+    /// The comment that turns `code` off for the line below it.
+    pub fn off(self, code: &str) -> String {
+        match self {
+            Place::Code => format!("#; @ascot: off:{code}"),
+            Place::Member => format!("// @ascot: off:{code}"),
+            Place::Header => format!("/* @ascot: off:{code} */"),
+        }
     }
 }
 
-impl FromIterator<(Range, Filter)> for LineFilters {
-    /// A line under several ranges gets their filters in order; a range with no filter is a
-    /// command that a directive line can be put above.
-    fn from_iter<I: IntoIterator<Item = (Range, Filter)>>(ranges: I) -> Self {
-        let mut lines: HashMap<u32, (Option<RangeInclusive<u32>>, Filter)> = HashMap::new();
-        for (range, filter) in ranges {
-            let governed = range.start.line..=range.end.line;
-            for line in governed.clone() {
-                let (above, stated) = lines.entry(line).or_default();
-                if filter.0.is_empty() {
-                    *above = Some(governed.clone());
-                }
-                stated.0.extend(filter.0.clone());
+/// The filters `@ascot:` directives state for the lines they govern, by line; the spans of text
+/// from each run of directives to the end of what it governs; and for each line a directive can
+/// govern, the line to put one above and the place that is.
+#[derive(Clone, Default)]
+pub struct LineFilters {
+    lines: HashMap<u32, Filter>,
+    groups: Vec<std::ops::Range<usize>>,
+    above: Vec<Option<(u32, Place)>>,
+}
+
+impl LineFilters {
+    /// What the directives among `comments`, spans of `text`, state: each a comment alone on its
+    /// line, for the next line that holds more than comments and the lines `continued` joins to
+    /// it, where a command or a declaration that starts there goes on. A comment line can stand
+    /// in `places`.
+    pub fn new(
+        text: &str,
+        comments: &[std::ops::Range<usize>],
+        continued: &[Range],
+        places: &[(Range, Place)],
+    ) -> Self {
+        let starts: Vec<usize> = (std::iter::once(0))
+            .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+            .collect();
+        let line_of = |at: usize| starts.partition_point(|start| *start <= at) - 1;
+        let end_of = |line: usize| starts.get(line + 1).map_or(text.len(), |next| next - 1);
+        let mut directives: HashMap<usize, Filter> = HashMap::new();
+        let mut joined: HashMap<usize, usize> = HashMap::new();
+        let mut join = |first: usize, last: usize| {
+            let reach = joined.entry(first).or_insert(last);
+            *reach = last.max(*reach);
+        };
+        for range in continued {
+            join(range.start.line as usize, range.end.line as usize);
+        }
+        let mut code = text.as_bytes().to_vec();
+        for comment in comments {
+            let Some(written) = text.get(comment.clone()) else {
+                continue;
+            };
+            let (line, last) = (line_of(comment.start), line_of(comment.end));
+            join(line, last);
+            code[comment.clone()].fill(b' ');
+            let alone = last == line
+                && text[starts[line]..comment.start].trim().is_empty()
+                && text[comment.end..end_of(line)].trim().is_empty();
+            let stated = ((alone && written.contains("@ascot:")).then_some(written))
+                .and_then(cos::comment_text)
+                .and_then(|stated| Filter::directive(&stated));
+            if let Some(filter) = stated {
+                directives.insert(line, filter);
             }
         }
-        Self(lines)
+        let holds_code = |line: usize| !code[starts[line]..end_of(line)].trim_ascii().is_empty();
+        let last_of = |line: usize| {
+            let (mut last, mut at) = (line, line);
+            while at <= last {
+                last = last.max(joined.get(&at).copied().unwrap_or(at));
+                at += 1;
+            }
+            last.min(starts.len() - 1)
+        };
+        let mut lines: HashMap<u32, Filter> = HashMap::new();
+        let mut groups = vec![];
+        let mut pending = Filter::default();
+        let mut first = 0;
+        for (line, start) in starts.iter().enumerate() {
+            if let Some(filter) = directives.remove(&line) {
+                if pending.0.is_empty() {
+                    first = *start;
+                }
+                pending.0.extend(filter.0);
+            } else if !pending.0.is_empty() && holds_code(line) {
+                let last = last_of(line);
+                for governed in line..=last {
+                    let filter = lines.entry(governed as u32).or_default();
+                    filter.0.extend(pending.0.clone());
+                }
+                groups.push(first..end_of(last));
+                pending = Filter::default();
+            }
+        }
+        let mut sorted = comments.to_vec();
+        sorted.sort_by_key(|comment| comment.start);
+        // A comment that begins on an earlier line and ends in front of the code is stepped over.
+        let over = |line: usize| {
+            let before = sorted.partition_point(|comment| comment.start < starts[line]);
+            let open = before.checked_sub(1).map(|i| &sorted[i]);
+            open.filter(|comment| starts[line] < comment.end)
+                .map(|comment| line_of(comment.start))
+        };
+        let mut above = vec![None; starts.len()];
+        let mut line = 0;
+        while line < starts.len() {
+            let last = if holds_code(line) {
+                last_of(line)
+            } else {
+                line
+            };
+            if holds_code(line) {
+                let at = std::iter::successors(Some(line), |at| over(*at)).last();
+                let at = at.unwrap_or(line) as u32;
+                let stands = |(lines, _): &&(Range, Place)| {
+                    (lines.start.line..=lines.end.line).contains(&at)
+                };
+                let place = places.iter().find(stands).map(|(_, place)| (at, *place));
+                above[line..=last].fill(place);
+            }
+            line = last + 1;
+        }
+        Self {
+            lines,
+            groups,
+            above,
+        }
+    }
+
+    /// The line to put a directive above for it to govern `line`, and the place that is.
+    pub fn above(&self, line: u32) -> Option<(u32, Place)> {
+        *self.above.get(line as usize)?
+    }
+
+    /// Whether one of `edits` changes a line break of `text` between a directive and the end of
+    /// what it governs: it would part the two, or bring other code under the directive.
+    pub(crate) fn parts(&self, text: &str, edits: &[crate::format::Edit]) -> bool {
+        edits.iter().any(|edit| {
+            let touched =
+                |group: &std::ops::Range<usize>| group.start <= edit.end && edit.start <= group.end;
+            (text[edit.start..edit.end].contains('\n') || edit.text.contains('\n'))
+                && self.groups.iter().any(touched)
+        })
     }
 }
 

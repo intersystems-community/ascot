@@ -215,6 +215,9 @@ pub(crate) struct ClassDetails {
     // it instead of at the class's declaration -- `None` only when there's no `Include` at all,
     // in which case `include_names` is also empty and this is never read.
     pub(crate) include_range: Option<bindings::Range>,
+    // The comments between the class's declarations, and each declaration in front of its body.
+    pub(crate) comments: Vec<std::ops::Range<usize>>,
+    pub(crate) headers: Vec<bindings::Range>,
 }
 
 // The class keywords the checker reads; the rest of the list is parsed and dropped.
@@ -812,9 +815,21 @@ impl TryFrom<&str> for ClassDetails {
             }
         }
         let class_procedure_block = keywords.procedure_block.unwrap_or(true);
+        let mut comments = gap_comments(&cls.gap_start, 0);
+        let mut at = cls.gap_start.0.as_str().len();
+        for directive in &cls.directives {
+            at += directive.print().len();
+            let gap = directive.gap();
+            comments.extend(gap_comments(gap, at - gap.0.as_str().len()));
+        }
+        let declared = cls.extends.print().len() + cls.keyword_list.print().len();
+        let mut headers = vec![olc.span(at, cls.name.end + declared)];
         let mut members = Members::default();
         for (before_member, member) in cls.member_list.members.into_item_sep() {
             let doc = extract_document_comments(before_member.0.as_str());
+            let gap = before_member.0.as_str();
+            comments.extend(gap_comments(&before_member, member.start - gap.len()));
+            headers.push(olc.span(member.start, member.start + member.header_len()));
             let range = olc.range(&member);
             let undocumented_member = undocumented_in(&member, &olc);
             let type_names = type_names(&member, &olc);
@@ -846,8 +861,21 @@ impl TryFrom<&str> for ClassDetails {
             include_names,
             imports,
             include_range,
+            comments,
+            headers,
         })
     }
+}
+
+// The comments in `gap`, which starts at `at`.
+fn gap_comments(gap: &cos::ImportIncludeGap, at: usize) -> Vec<std::ops::Range<usize>> {
+    use cos::DocumentLevelWhitespace::{L, R};
+    let gap = gap.0.as_str();
+    let units = Vec::<Ranged<cos::DocumentLevelWhitespace>>::parse(gap).unwrap_or_default();
+    let comments = units.iter().filter(|unit| matches!(***unit, L(_) | R(_)));
+    comments
+        .map(|unit| at + unit.start..at + unit.start + gap[unit.start..unit.end].trim_end().len())
+        .collect()
 }
 
 // A form of the member the documentation doesn't give, which IRIS compiles: `list Of` before a

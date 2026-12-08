@@ -12,7 +12,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    ops::Deref,
+    ops::{Deref, Range},
     sync::Arc,
 };
 
@@ -62,22 +62,100 @@ impl MacroDefinition {
     fn is_compile_time(&self) -> bool {
         ["##safeexpression", "##expression", "##function"]
             .iter()
-            .any(|directive| self.body.contains(directive))
+            .any(|directive| self.directive(directive).is_some())
     }
 
     // `##function` splices the arguments into code it runs at compile time, inside a string as
-    // often as not (`"%s"="*"`), so they need not be expressions.
+    // often as not (`"%s"="*"`), so they need not be expressions; nor need one that the body
+    // names inside a string (`##expression($zhex("%h"))`).
     pub(crate) fn splices_text(&self) -> bool {
-        self.body.contains("##function")
+        let mut strings = self.body.split('"').skip(1).step_by(2);
+        let quoted =
+            |string| (self.params.iter().flatten()).any(|par| find_name(string, par).is_some());
+        self.directive("##function").is_some() || strings.any(quoted)
+    }
+
+    // Whether a call's code is unknown beyond its arguments: computed, and a whole `command`, a
+    // splice of text, or a piece that the text before or behind it continues.
+    pub(crate) fn unreadable(&self, command: bool) -> bool {
+        let glued = |piece: &Range<usize>| {
+            let continues = |c: char, more: &str| c.is_alphanumeric() || more.contains(c);
+            let before = self.body[..piece.start].chars().next_back();
+            let behind = self.body[piece.end..].chars().next();
+            before.is_some_and(|c| continues(c, "%.\")^$"))
+                || behind.is_some_and(|c| continues(c, "%.\"(^$"))
+        };
+        command && self.is_compile_time()
+            || self.splices_text()
+            || self.computed().iter().any(glued)
+    }
+
+    // A body `s:'($d(^oddCOM(...) %first=##safeexpression($$lookupdef(%literalargs,...))`: a Set of
+    // the first formal to the default of a class keyword, which IRIS looks up, unless the guard
+    // found the keyword and filled the formal.
+    pub(crate) fn sets_keyword_default(&self) -> bool {
+        let set = (self.params.iter().flatten().next()).zip(self.computed().pop());
+        set.is_some_and(|(first, value)| {
+            let lookup = "##safeexpression($$lookupdef(%literalargs,";
+            self.body.trim_start().starts_with("s:'($d(^oddCOM(")
+                && self.body[..value.start].ends_with(&format!(" {first}="))
+                && strip_directive(&self.body[value.start..], lookup).is_some()
+                && value.end == self.body.trim_end().len()
+        })
+    }
+
+    // Each `##expression(...)` and `##safeexpression(...)` of the body, one inside another left out.
+    fn computed(&self) -> Vec<Range<usize>> {
+        let mut pieces: Vec<Range<usize>> = Vec::new();
+        for (at, _) in self.body.match_indices("##") {
+            let rest = &self.body[at..];
+            let code = strip_directive(rest, "##safeexpression(")
+                .or_else(|| strip_directive(rest, "##expression("));
+            if let Some(code) = code.filter(|_| pieces.last().is_none_or(|piece| piece.end <= at)) {
+                let (mut depth, mut quoted) = (1, false);
+                let end = code.find(|c| {
+                    match c {
+                        '"' => quoted = !quoted,
+                        '(' if !quoted => depth += 1,
+                        ')' if !quoted => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                });
+                pieces
+                    .push(at..self.body.len() - code.len() + end.map_or(code.len(), |end| end + 1));
+            }
+        }
+        pieces
     }
 
     // The `label^routine` of a body that is one call `$$label^routine(%literalargs)` to compute.
     pub(crate) fn helper(&self) -> Option<&str> {
         let body = self.body.trim();
-        (body.strip_prefix("##safeexpression($$"))
-            .or_else(|| body.strip_prefix("##expression($$"))?
+        (strip_directive(body, "##safeexpression($$"))
+            .or_else(|| strip_directive(body, "##expression($$"))?
             .strip_suffix("(%literalargs))")
     }
+
+    // What follows the first `directive` of the body.
+    fn directive(&self, directive: &str) -> Option<&str> {
+        (self.body.match_indices("##"))
+            .find_map(|(at, _)| strip_directive(&self.body[at..], directive))
+    }
+}
+
+// Where `text` first has the parameter `name`. Only the whole name: the `%m` that starts `%maps`
+// is not the parameter. What precedes it doesn't matter, since a name can't contain `%`:
+// `%New%args` is `%New` and then the parameter.
+fn find_name(text: &str, name: &str) -> Option<usize> {
+    let whole = |at: &usize| !text[at + name.len()..].starts_with(|c: char| c.is_alphanumeric());
+    text.match_indices(name).map(|(at, _)| at).find(whole)
+}
+
+// IRIS reads a directive's name in any case.
+fn strip_directive<'a>(text: &'a str, directive: &str) -> Option<&'a str> {
+    let (start, rest) = text.split_at_checked(directive.len())?;
+    start.eq_ignore_ascii_case(directive).then_some(rest)
 }
 
 pub(crate) type MacroDefinitions = HashMap<String, MacroDefinition>;
@@ -252,6 +330,10 @@ pub struct SourceMap {
     include_directives: Vec<(std::ops::Range<usize>, String)>,
     // Every `#include` name this expansion asked for, resolved or not, nested ones included.
     pub(crate) include_names: HashSet<String>,
+    // The comments of the top-level file's own text, as source spans, and whatever else the
+    // preprocessor reads as one piece over several lines: a macro call, a `#define` continued.
+    pub(crate) comments: Vec<std::ops::Range<usize>>,
+    joined: Vec<std::ops::Range<usize>>,
 }
 
 impl SourceMap {
@@ -259,6 +341,11 @@ impl SourceMap {
         self.include_directives
             .iter()
             .map(|(span, name)| (self.source_olc.span(span.start, span.end), name.as_str()))
+    }
+
+    pub(crate) fn joined(&self) -> impl Iterator<Item = bindings::Range> {
+        let span = |span: &std::ops::Range<usize>| self.source_olc.span(span.start, span.end);
+        self.joined.iter().map(span)
     }
 
     // `None` past the expanded text.
@@ -282,7 +369,9 @@ impl SourceMap {
         &self,
         range: bindings::Range,
     ) -> Option<(bindings::Range, Fidelity)> {
-        let expanded = self.offset(range.start)?..self.offset(range.end)?;
+        let start = self.offset(range.start)?;
+        // A syntax error's range is one character wide, also at the end of a line or of the text.
+        let expanded = start..self.offset(range.end).unwrap_or(start);
         let (source, fidelity) = self.map_range(expanded)?;
         Some((self.source_olc.span(source.start, source.end), fidelity))
     }
@@ -528,7 +617,9 @@ impl SourceMap {
         Fidelity,
         Vec<bindings::DiagnosticRelatedInformation>,
     )> {
-        let expanded = self.offset(range.start)?..self.offset(range.end)?;
+        let start = self.offset(range.start)?;
+        // A syntax error's range is one character wide, also at the end of a line or of the text.
+        let expanded = start..self.offset(range.end).unwrap_or(start);
         let (origin, leaf, fidelity) = self.locate_range(expanded)?;
         let mut chain = vec![(&origin.uri, leaf)];
         let ancestors = std::iter::successors(origin.parent.as_deref(), |o| o.parent.as_deref());
@@ -653,6 +744,7 @@ impl WorkspaceStruct {
         } = RoutineWithMacro::parse(src)?;
         let header_text = header.print();
         dones.push(&header_text, &Origin::top_level(0..header_text.len()), true);
+        dones.note_own(src, &macroed_units);
         // A `.int` is the compiler's own output: already expanded, nothing to do here.
         if header
             .type_spec
@@ -1253,6 +1345,7 @@ impl WorkspaceStruct {
         let text = format!("{header}{body}");
         let result = (|| -> Result<(), tygr::Error> {
             let units = <Vec<Ranged<MacroedUnit>>>::parse(&text)?;
+            dones.note_own(&text, &units);
             let (in_header, in_body): (Vec<_>, Vec<_>) =
                 units.iter().partition(|x| x.end <= header.len());
             for x in in_header {
@@ -1324,12 +1417,7 @@ fn substitute_macro_body<'a>(
                     argument: false,
                 })
             };
-            // Only the whole name: the `%m` that starts `%maps` is not the parameter. What
-            // precedes it doesn't matter, since a name can't contain `%`: `%New%args` is
-            // `%New` and then the parameter.
-            while let Some((idx, _)) = rest.match_indices(name.as_str()).find(|(idx, _)| {
-                !rest[idx + name.len()..].starts_with(|c: char| c.is_alphanumeric())
-            }) {
+            while let Some(idx) = find_name(rest, name) {
                 let (mut before, mut after) = (&rest[..idx], &rest[idx + name.len()..]);
                 // IRIS's preprocessor pastes a quoted argument into `$g(%m)` as the string
                 // alone: it drops the `$g(` and the one character after the parameter,
@@ -1427,6 +1515,8 @@ struct DoneList {
     failed_includes: Vec<FailedInclude>,
     include_directives: Vec<(std::ops::Range<usize>, String)>,
     include_names: HashSet<String>,
+    comments: Vec<std::ops::Range<usize>>,
+    joined: Vec<std::ops::Range<usize>>,
     // Macros `#define`d in an earlier method's body, by the method's name: usable, but warned.
     body_macros: HashMap<String, String>,
 }
@@ -1460,6 +1550,26 @@ impl DoneList {
         self.text.push_str(text);
         self.map
             .push((start..self.text.len(), origin.clone(), precise));
+    }
+
+    // Of `units`, which make up `text`, the top-level file's own: the comments, and whatever else
+    // the preprocessor reads as one piece over several lines.
+    fn note_own<'u>(
+        &mut self,
+        text: &str,
+        units: impl IntoIterator<Item = &'u Ranged<MacroedUnit>>,
+    ) {
+        for unit in units {
+            match &**unit {
+                MacroedUnit::Redex(MacroRedex::RC(_) | MacroRedex::LC(_)) => {
+                    self.comments.push(unit.start..unit.end)
+                }
+                MacroedUnit::Redex(_) if text[unit.start..unit.end].contains('\n') => {
+                    self.joined.push(unit.start..unit.end)
+                }
+                _ => {}
+            }
+        }
     }
 
     // Appends an expansion made apart (see `expand_arg`), its pieces mapped as they were.
@@ -1520,6 +1630,8 @@ impl DoneList {
             unresolved: Vec::new(),
             include_directives: self.include_directives,
             include_names: self.include_names,
+            comments: self.comments,
+            joined: self.joined,
         };
         // Reported against the document checked: one from an included file sits at the top-level
         // `#include` that pulled it in, the hops down as related information.

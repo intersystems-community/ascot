@@ -186,7 +186,7 @@ and a symbol kind are its numbers, a deprecated symbol has its `tags: [1]`, and 
 | `documentSymbol(uri)`                           | LSP `DocumentSymbol[] \| undefined`: the class or routine over its members or labels        |
 | `workspaceSymbol(query)`                        | LSP `SymbolInformation[]`: what has the query in its name, ignoring ASCII case              |
 | `format(uri)`                                   | `TextEdit[]`; `undefined` exactly when no style is in force, for the host to format itself  |
-| `codeActions(uri, range)`                       | LSP `CodeAction[]`: a style finding's fix; a line that turns a code off for its command     |
+| `codeActions(uri, range)`                       | LSP `CodeAction[]`: a style finding's fix; a line that turns a code off for the next line   |
 | `queryCls(query)`                               | `[uri, ClassInfo][]` for classes by prefix                                                  |
 | `queryMem(cls, query)`                          | `MemberInfo[]`: a class's members by prefix, the inherited ones included                    |
 
