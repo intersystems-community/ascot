@@ -4080,13 +4080,16 @@ SELECT 1
     fn a_turn_off_goes_above_a_comment_that_begins_lines_before_its_command() {
         let workspace = Workspace::native(None, None);
         let uri = "Off.cls";
-        let text = "Class Test.Off\n{\nClassMethod Foo()\n{\n\tWrite 1\n\t/* multi\n\tline */ Write u1\n}\n}\n";
+        let text = "Class Test.Off\n{\nClassMethod Foo()\n{\n\tWrite 1\n\t/* multi\n\tline */ Write u1 /* multi\n\tline */ Write u2\n}\n}\n";
         workspace.open(uri.to_string(), text.to_string());
         let at = bindings::Range::point((6, 15).into());
         assert_eq!(
             turn_offs(&workspace, uri, at),
             ["5:\t#; @ascot: off:A7095\n"]
         );
+        // None for `u2`: a line above `Write u1` governs that command, not what follows the comment.
+        let at = bindings::Range::point((7, 15).into());
+        assert!(turn_offs(&workspace, uri, at).is_empty());
     }
 
     #[test]

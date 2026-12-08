@@ -215,11 +215,14 @@ impl LineFilters {
                 line
             };
             if holds_code(line) {
-                let at = std::iter::successors(Some(line), |at| over(*at)).last();
-                let at = at.unwrap_or(line) as u32;
+                // Code in front of such a comment is what a line above it would govern.
+                let free = |at: usize| at == line || !holds_code(at);
+                let at = std::iter::successors(Some(line), |at| over(*at).filter(|_| free(*at)));
+                let at = at.last().unwrap_or(line);
                 let stands = |(lines, _): &&(Range, Place)| {
-                    (lines.start.line..=lines.end.line).contains(&at)
+                    free(at) && (lines.start.line..=lines.end.line).contains(&(at as u32))
                 };
+                let at = at as u32;
                 let place = places.iter().find(stands).map(|(_, place)| (at, *place));
                 above[line..=last].fill(place);
             }
