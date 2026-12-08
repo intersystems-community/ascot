@@ -340,6 +340,19 @@ impl MethodDetails {
             doc_olc: env.olc(),
             body_start_offset: self.header_start,
         };
+        // Measured on IRIS 2026.2: a `#;` line above the body's `{` is refused, one above a `}` on a
+        // line of its own gives the routine a line, and a body that is one expression takes none.
+        let code = matches!(language, None | Some(bindings::Language::Objectscript))
+            && !matches!(
+                mode,
+                Some(cos::CodeMode::Expression(_) | cos::CodeMode::Call(_))
+            );
+        let last = self.body.it.trim_end().len();
+        if let Some(first) = (self.body.it.find('\n')).filter(|first| code && *first < last) {
+            let body = self.header_start + header_len;
+            let lines = env.olc().span(body + first + 1, body + last);
+            env.places.borrow_mut().push((lines, Place::Code));
+        }
         for diagnostic in &source_map.unresolved {
             let mut diagnostic = diagnostic.clone();
             diagnostic.range = shifter.range(diagnostic.range);
@@ -505,11 +518,6 @@ impl MethodDetails {
             .chain(source_map.joined())
             .map(|range| shifter.range(range));
         env.continued.borrow_mut().extend(continued);
-        let places = method_env.places.into_inner().into_iter();
-        let places = places.filter_map(|(range, place)| {
-            Some((shifter.range(source_map.map_lsp_range(range)?.0), place))
-        });
-        env.places.borrow_mut().extend(places);
         env.commands.set(method_env.commands.get());
         let found = method_env.findings.into_inner().into_iter();
         let shifted = found.map(|finding| finding.shifted(self.header_start));
@@ -556,7 +564,6 @@ impl<'b> CheckCommand for MethodBody<'b> {
                 Option::None | Option::Some(cos::CodeMode::Code(..)),
                 body,
             ) => {
-                env.code(body.it);
                 let body = <cos::ProcedureBody>::parse(body)
                     .map_err(|err| syntax_error(env, err, body))?;
                 env.shape(&body);

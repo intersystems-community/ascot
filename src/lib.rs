@@ -4082,6 +4082,25 @@ SELECT 1
     }
 
     #[test]
+    fn a_body_that_begins_or_ends_with_included_text_has_its_turn_offs() {
+        let workspace = Workspace::native(None, None);
+        let inc = "ROUTINE Inc [Type=INC]\n#define One 1\n";
+        workspace.open("Inc.inc".to_string(), inc.to_string());
+        let uri = "Off.cls";
+        let text = "Class Test.Off\n{\nClassMethod Foo()\n{\n#include Inc\n\tWrite u1\n}\nClassMethod Bar()\n{\n\tWrite u2\n#include Inc\n}\nClassMethod Gen() [ CodeMode = objectgenerator ]\n{\n#if u3\n#endif\n\tQuit 1\n}\n}\n";
+        workspace.open(uri.to_string(), text.to_string());
+        let (start, end) = ((0, 0).into(), (19, 0).into());
+        assert_eq!(
+            turn_offs(&workspace, uri, bindings::Range { start, end }),
+            [
+                "14:#; @ascot: off:A5540\n",
+                "5:\t#; @ascot: off:A7095\n",
+                "9:\t#; @ascot: off:A7095\n",
+            ]
+        );
+    }
+
+    #[test]
     fn a_brace_joins_a_line_ending_in_a_macro_call_unless_iris_computes_it() {
         let workspace = styled(r#"{"closeBrace": {"newlineBefore": false}}"#);
         let uri = "Macro.cls".to_string();

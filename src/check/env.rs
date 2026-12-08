@@ -2587,16 +2587,6 @@ impl<'a> CodeEnv<'a> {
         self.base.continued.borrow_mut().extend(continued);
     }
 
-    // The body this env is for is ObjectScript code, `body`. Measured on IRIS 2026.2: a `#;` line
-    // above its `{` is refused, and one above a `}` on a line of its own gives the routine a line.
-    pub fn code(&self, body: &str) {
-        let last = body.trim_end().len();
-        if let Some(first) = body.find('\n').filter(|first| *first < last) {
-            let lines = (self.span(first + 1, last), Place::Code);
-            self.base.places.borrow_mut().push(lines);
-        }
-    }
-
     // The command at `range` is an SQL statement: its lines are the command's, and what the
     // document's comments look like there is none.
     pub fn sql(&self, range: bindings::Range) {
