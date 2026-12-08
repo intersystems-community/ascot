@@ -3986,15 +3986,15 @@ SELECT 1
             let (start, end) = (from.into(), to.into());
             turn_offs(&workspace, uri, bindings::Range { start, end })
         };
-        // `//` above a member or a signature, `#;` in a body; the command over two lines has two
+        // `///` above a member or a signature, `#;` in a body; the command over two lines has two
         // codes on its first line and one on its second.
         assert_eq!(
             lines((0, 0), (13, 0)),
             [
                 "11:    #; @ascot: off:A7095\n",
-                "2:// @ascot: off:A8061\n",
-                "3:// @ascot: off:A5718\n",
-                "3:// @ascot: off:A8061\n",
+                "2:/// @ascot: off:A8061\n",
+                "3:/// @ascot: off:A5718\n",
+                "3:/// @ascot: off:A8061\n",
                 "5:    #; @ascot: off:A5718\n",
                 "5:    #; @ascot: off:A7095\n",
                 "6:    #; @ascot: off:A7095\n",
@@ -4007,7 +4007,7 @@ SELECT 1
             lines((8, 13), (8, 13)),
             ["7:        #; @ascot: off:A7095\n"]
         );
-        assert_eq!(lines((2, 15), (2, 15)), ["2:// @ascot: off:A8061\n"]);
+        assert_eq!(lines((2, 15), (2, 15)), ["2:/// @ascot: off:A8061\n"]);
     }
 
     #[test]
@@ -4041,7 +4041,7 @@ SELECT 1
         // None in a body that is one expression: IRIS takes no comment there.
         assert_eq!(
             turn_offs(&workspace, uri, bindings::Range { start, end }),
-            ["0:/* @ascot: off:A8061 */\n", "6:  #; @ascot: off:S6829\n"]
+            ["0:/// @ascot: off:A8061\n", "6:  #; @ascot: off:S6829\n"]
         );
         let uri = "Off.inc";
         let text = "ROUTINE Off [Type=INC]\n#define Off undefined\n";
@@ -4049,6 +4049,31 @@ SELECT 1
         assert!(workspace.diagnostics(uri.to_string()).is_empty());
         let actions = workspace.code_actions(uri.to_string(), bindings::Range { start, end });
         assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn a_turn_off_at_a_definition_is_the_last_line_of_its_description() {
+        let workspace = Workspace::native(None, None);
+        let uri = "Off.cls";
+        let text = "Include Missing\nImport Test\n\n/// Described.\nClass Test.Off Extends Test.Missing\n{\nParameter A As NOTATYPE = \"x\";\n/// Described.\nProperty B As Test.Missing;\nIndex C On Missing;\nQuery D() As Test.Missing\n{\n}\nXData F [ Bogus ]\n{\n}\nRelationship I As Test.Missing [ Cardinality = one, Inverse = Off ];\n/// Described.\nMethod J() As Test.Missing\n{\n    Quit \"\"\n}\n}\n";
+        workspace.open(uri.to_string(), text.to_string());
+        let (start, end) = ((0, 0).into(), (23, 0).into());
+        let found = workspace.diagnostics(uri.to_string());
+        assert!(found.iter().any(|d| d.range.start.line == 0), "{found:?}");
+        // None on the `Include` line: IRIS moves a `///` line there down to the `Class` line.
+        assert_eq!(
+            turn_offs(&workspace, uri, bindings::Range { start, end }),
+            [
+                "10:/// @ascot: off:A8061\n",
+                "13:/// @ascot: off:A9322\n",
+                "16:/// @ascot: off:A8061\n",
+                "18:/// @ascot: off:A8061\n",
+                "4:/// @ascot: off:A8061\n",
+                "6:/// @ascot: off:A8317\n",
+                "8:/// @ascot: off:A8061\n",
+                "9:/// @ascot: off:A9360\n",
+            ]
+        );
     }
 
     #[test]

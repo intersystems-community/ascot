@@ -96,23 +96,21 @@ impl Filter {
     }
 }
 
-/// Where a comment line of its own can stand, by the comment IRIS takes there and compiles
-/// nothing for (measured on IRIS 2026.2): `#;` in ObjectScript code, `//` above a member of a
-/// class, `/* */` above the `Class` line.
+/// Where an `@ascot:` line can stand, by the line IRIS takes and keeps there and compiles
+/// nothing for (measured on IRIS 2026.2): a `#;` comment in ObjectScript code, a `///`
+/// description line above the `Class` line or a member of a class.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Place {
     Code,
-    Member,
-    Header,
+    Definition,
 }
 
 impl Place {
-    /// The comment that turns `code` off for the line below it.
+    /// The line that turns `code` off for the line below it.
     pub fn off(self, code: &str) -> String {
         match self {
             Place::Code => format!("#; @ascot: off:{code}"),
-            Place::Member => format!("// @ascot: off:{code}"),
-            Place::Header => format!("/* @ascot: off:{code} */"),
+            Place::Definition => format!("/// @ascot: off:{code}"),
         }
     }
 }
@@ -131,7 +129,7 @@ impl LineFilters {
     /// What the directives among `comments`, spans of `text`, state: each a comment or a `///`
     /// description line alone on its line, for the next line that holds more than comments and
     /// the lines `continued` joins to it, where a command or a declaration that starts there
-    /// goes on. A comment line can stand in `places`.
+    /// goes on. An `@ascot:` line can stand in `places`.
     pub fn new(
         text: &str,
         comments: &[std::ops::Range<usize>],

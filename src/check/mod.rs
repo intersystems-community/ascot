@@ -4866,12 +4866,9 @@ pub(crate) fn check_cls(
         .borrow_mut()
         .extend(cls.comments.iter().cloned());
     env.continued.borrow_mut().extend(&cls.headers);
-    let mut headers = cls.headers.iter().map(|header| header.start);
-    // Above the class's own line stand its `Include` and `Import` lines.
-    let (start, class) = ((0, 0).into(), headers.next());
-    let class = class.map(|end| (bindings::Range { start, end }, Place::Header));
-    let members = headers.map(|start| (bindings::Range::point(start), Place::Member));
-    (env.places.borrow_mut()).extend(class.into_iter().chain(members));
+    let definitions = cls.headers.iter().map(|header| header.start);
+    let definitions = definitions.map(|start| (bindings::Range::point(start), Place::Definition));
+    env.places.borrow_mut().extend(definitions);
     let mut diagnostics = Vec::new();
     for issue in &cls.keyword_issues {
         diagnostics.push(class_keyword_issue(issue).into());
