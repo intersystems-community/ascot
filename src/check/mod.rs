@@ -1416,57 +1416,61 @@ impl CheckCommandInner for cos::Command {
                         .as_ref()
                         .ok_or_else(|| unimplemented("Goto without arguments"))?
                         .deref();
-                    let [GoToArg { location, pc }] = args.items(env).as_slice() else {
-                        return Err(unimplemented("Only goto with exactly one arg is supported"));
-                    };
-                    check_pc(pc, env, flow, |flow| match location {
-                        AllowCase::Plain(cos::Location(location)) => {
-                            // A block's Goto must name a line the compiler can place: a label of
-                            // the block, or another routine's entry. An indirect name or an
-                            // offset is known only when the line runs.
-                            let indirect = ("An indirect GOTO", "ERROR #1049");
-                            match location {
-                                AllowIndirection::Plain(location) => {
-                                    if let LegacyEntryRef::Label(lor) = location.deref()
-                                        && lor.routine.is_none()
-                                    {
-                                        let refused = match (lor.label.deref(), &lor.offset) {
-                                            (AllowIndirection::Indirection(_), _) => Some(indirect),
-                                            (_, Some(_)) => {
-                                                Some(("A GOTO with a line offset", "<NOLINE>"))
-                                            }
-                                            _ => None,
-                                        };
-                                        if let Some((what, iris)) = refused {
-                                            refused_in_block(env, what, iris, flow.range());
-                                        }
-                                        let label = lor.label.print();
-                                        if env.goto_leaves_block(&label) {
-                                            return Err(
-                                                TypeErrorKind::GotoOutOfBlock { label }.into()
-                                            );
-                                        }
-                                        // A nested label reached by Goto returns for the body.
-                                        if let Some(entry) = env.label_entry(&label)
-                                            && entry.nested
+                    // Measured: IRIS takes the arguments one by one, each under its own condition.
+                    (args.items(env).into_iter()).try_for_each(|GoToArg { location, pc }| {
+                        check_pc(pc, env, flow, |flow| match location {
+                            AllowCase::Plain(cos::Location(location)) => {
+                                // A block's Goto must name a line the compiler can place: a label of
+                                // the block, or another routine's entry. An indirect name or an
+                                // offset is known only when the line runs.
+                                let indirect = ("An indirect GOTO", "ERROR #1049");
+                                match location {
+                                    AllowIndirection::Plain(location) => {
+                                        if let LegacyEntryRef::Label(lor) = location.deref()
+                                            && lor.routine.is_none()
                                         {
-                                            flow.share_output(&entry.output);
+                                            let refused = match (lor.label.deref(), &lor.offset) {
+                                                (AllowIndirection::Indirection(_), _) => {
+                                                    Some(indirect)
+                                                }
+                                                (_, Some(_)) => {
+                                                    Some(("A GOTO with a line offset", "<NOLINE>"))
+                                                }
+                                                _ => None,
+                                            };
+                                            if let Some((what, iris)) = refused {
+                                                refused_in_block(env, what, iris, flow.range());
+                                            }
+                                            let label = lor.label.print();
+                                            if env.goto_leaves_block(&label) {
+                                                return Err(TypeErrorKind::GotoOutOfBlock {
+                                                    label,
+                                                }
+                                                .into());
+                                            }
+                                            // A nested label reached by Goto returns for the body.
+                                            if let Some(entry) = env.label_entry(&label)
+                                                && entry.nested
+                                            {
+                                                flow.share_output(&entry.output);
+                                            }
                                         }
+                                        let _ =
+                                            check_legacy_label_call(env, flow, location, &None)?;
                                     }
-                                    let _ = check_legacy_label_call(env, flow, location, &None)?;
+                                    AllowIndirection::Indirection(indir) => {
+                                        let (what, iris) = indirect;
+                                        refused_in_block(env, what, iris, flow.range());
+                                        let _ = indir.to_ty(env, flow)?;
+                                    }
                                 }
-                                AllowIndirection::Indirection(indir) => {
-                                    let (what, iris) = indirect;
-                                    refused_in_block(env, what, iris, flow.range());
-                                    let _ = indir.to_ty(env, flow)?;
-                                }
+                                Ok(flow.handle_void()?)
                             }
-                            Ok(flow.handle_void()?)
-                        }
-                        AllowCase::Case(_, kw, cases) => {
-                            report_style(env, [kw.spelled()], &[]);
-                            check_goto_case(env, flow, cases)
-                        }
+                            AllowCase::Case(_, kw, cases) => {
+                                report_style(env, [kw.spelled()], &[]);
+                                check_goto_case(env, flow, cases)
+                            }
+                        })
                     })
                 })
             }
@@ -2369,24 +2373,35 @@ fn split_on_conjunction<'a, X: Grammar, Y: Grammar>(
             if_true.split_on(ty.into_inner(), report_always)
         }))
     }
-    let conjuncts: Option<Vec<_>> = expr
-        .ops
-        .iter()
-        .map(|op| match op.deref() {
-            InfixOperation::Other { op, rhs } if matches!(op.deref(), cos::Operator::LA(_)) => {
-                Some(rhs)
-            }
-            _ => None,
-        })
-        .collect();
-    let Some(conjuncts) = conjuncts.filter(|conjuncts| !conjuncts.is_empty()) else {
+    // The `&&`s that end the expression join what stands before them: operators run from left to
+    // right, so `a = 1 && b` is `(a = 1) && b`.
+    let conjuncts = expr.ops.iter().rev().map_while(|op| match op.deref() {
+        InfixOperation::Other { op, rhs } if matches!(op.deref(), cos::Operator::LA(_)) => {
+            Some(rhs)
+        }
+        _ => None,
+    });
+    let conjuncts: Vec<_> = conjuncts.collect();
+    if conjuncts.is_empty() {
         let whole = *expr.deref();
         let ty = expr.to_ranged_power_ty(env, if_true)?;
         return split(ty, &|| whole.print(), env, if_true, report_always);
+    }
+    let head = &expr.ops[..expr.ops.len() - conjuncts.len()];
+    let text = || expr.base.print() + &head.iter().map(Print::print).collect::<String>();
+    let range = || {
+        env.range(&Ranged::new(
+            expr.start,
+            (),
+            head.last().map_or(expr.base.end, |op| op.end),
+        ))
     };
-    let ty = expr.base.to_ranged_power_ty(env, if_true)?;
-    let mut if_false = split(ty, &|| expr.base.print(), env, if_true, report_always)?;
-    let mut conjuncts = conjuncts.into_iter();
+    let ty = if_true.with_range(range(), |flow| {
+        let ty = operate(&expr.base, head, env, flow);
+        ty.map_err(|err| err.with_expr_text(text).into_error(range))
+    })?;
+    let mut if_false = split(ty, &text, env, if_true, report_always)?;
+    let mut conjuncts = conjuncts.into_iter().rev();
     while let Some(rhs) = conjuncts.next().filter(|_| if_true.is_live()) {
         let ty = rhs.to_ranged_power_ty(env, if_true)?;
         let flow = split(ty, &|| rhs.print(), env, if_true, report_always)?;
@@ -2395,8 +2410,8 @@ fn split_on_conjunction<'a, X: Grammar, Y: Grammar>(
     Ok(if_false)
 }
 
-fn check_pc<'a>(
-    pc: &Option<cos::PostCondition>,
+fn check_pc<'a, X: Grammar, Y: Grammar>(
+    pc: &Option<cos::PostCondition<impl Deref<Target = GenericExpr<X, Y>>>>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
     and_then: impl FnOnce(&mut Flow<'a>) -> Result<(), QuasiTypeError>,
@@ -3098,33 +3113,42 @@ impl<X: Grammar, Y> CheckExprInner for GenericExpr<X, Y> {
         env: &CodeEnv<'a>,
         flow: &mut Flow<'a>,
     ) -> Result<PowerTy, QuasiTypeError> {
-        let mut ty = self.base.to_ranged_power_ty(env, flow)?;
-        let start = ty.start;
-        let mut prev_class = None;
-        // Only the first operand is a single node with its own literal text — once an operator
-        // has run, the accumulated `ty` is a synthesized value spanning multiple nodes.
-        let mut lhs_text: Option<&dyn Fn() -> String> = Some(&|| self.base.print());
-        for op in &self.ops {
-            let end = op.end;
-            let class = precedence_of(op.deref());
-            // Only a lower-precedence operator immediately followed by a higher-precedence
-            // one actually diverges from math convention (`+` then `*` regroups under
-            // left-to-right evaluation; `*` then `+` doesn't, since the multiplication is
-            // already a complete sub-expression by the time the addition sees it).
-            if let (Some(prev), Some(class)) = (prev_class, class)
-                && prev < class
-            {
-                flow.add_soft_diagnostic(TypeErrorKind::MixedPrecedence.into());
-            }
-            prev_class = class;
-            ty = Ranged::new(
-                start,
-                check_infix(ty, lhs_text.take(), op.deref(), env, flow)?,
-                end,
-            );
-        }
-        Ok(ty.into_inner())
+        Ok(operate(&self.base, &self.ops, env, flow)?.into_inner())
     }
+}
+
+fn operate<'a, X: Grammar, Y>(
+    base: &Ranged<OpsExpr<X>>,
+    ops: &[Ranged<InfixOperation<Y>>],
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<Ranged<PowerTy>, QuasiTypeError> {
+    let mut ty = base.to_ranged_power_ty(env, flow)?;
+    let start = ty.start;
+    let mut prev_class = None;
+    // Only the first operand is a single node with its own literal text — once an operator
+    // has run, the accumulated `ty` is a synthesized value spanning multiple nodes.
+    let mut lhs_text: Option<&dyn Fn() -> String> = Some(&|| base.print());
+    for op in ops {
+        let end = op.end;
+        let class = precedence_of(op.deref());
+        // Only a lower-precedence operator immediately followed by a higher-precedence
+        // one actually diverges from math convention (`+` then `*` regroups under
+        // left-to-right evaluation; `*` then `+` doesn't, since the multiplication is
+        // already a complete sub-expression by the time the addition sees it).
+        if let (Some(prev), Some(class)) = (prev_class, class)
+            && prev < class
+        {
+            flow.add_soft_diagnostic(TypeErrorKind::MixedPrecedence.into());
+        }
+        prev_class = class;
+        ty = Ranged::new(
+            start,
+            check_infix(ty, lhs_text.take(), op.deref(), env, flow)?,
+            end,
+        );
+    }
+    Ok(ty)
 }
 
 // Loosest to tightest, matching conventional math/language precedence — never ObjectScript's

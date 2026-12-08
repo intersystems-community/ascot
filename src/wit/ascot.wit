@@ -784,7 +784,7 @@ interface exported {
         format: func(uri: string) -> option<list<text-edit>>;
         // A quick fix for each style finding in `range` that has one (an empty range picks the
         // finding at its position), also where another finding's fix covers the same text: the
-        // finding's diagnostic and its one edit, a line it adds indented by the style's `indent`
+        // finding's diagnostic and its edits, a line it adds indented by the style's `indent`
         // unit or else the host's. Empty when `uri` is not open, doesn't parse, has no style or
         // is a routine IRIS generated.
         code-actions: func(uri: string, range: range) -> list<code-action>;

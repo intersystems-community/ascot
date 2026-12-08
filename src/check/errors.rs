@@ -2366,10 +2366,11 @@ type_error_kinds! {
     },
     /// Under `{"allowBracelessControlFlow":false}`, this `If`, `Else` or `For` governs the rest of
     /// its line instead of a `{ }` block. IRIS compiles this legacy form. Put the commands it
-    /// governs in a block, as in `If x { Set y = 1 }`. The legacy `If` sets `$TEST` and the legacy
-    /// `Else` reads it, while the block forms do neither, so rewriting one by hand needs a look at
-    /// whether `$TEST` is used afterwards. An argumentless `If` becomes `If $TEST { }`, and an
-    /// `Else` that follows no `If`, as after a timed `Lock`, becomes `If '$TEST { }`.
+    /// governs in a block, as in `If x { Set y = 1 }`. Only a `For` has a fix: the legacy `If`
+    /// sets `$TEST` and the legacy `Else` reads it, while the block forms do neither, so rewriting
+    /// one needs a look at whether `$TEST` is used afterwards. An argumentless `If` becomes
+    /// `If $TEST { }`, and an `Else` that follows no `If`, as after a timed `Lock`, becomes
+    /// `If '$TEST { }`.
     ///
     /// ```objectscript style={"allowBracelessControlFlow":false}
     /// Class Demo.BracelessControlFlow
@@ -2440,7 +2441,10 @@ type_error_kinds! {
     /// `commandGoto` or `commandXecute` sets the rule for that one command. A condition on an
     /// argument skips that argument alone, while one on the keyword, as in `Do:x ^R`, skips the
     /// whole command. Move the condition onto the keyword, and split a command with several
-    /// arguments into one command per argument.
+    /// arguments into one command per argument. A fix is offered only where that cannot change
+    /// what runs: IRIS evaluates what an argument passes before the argument's condition, so
+    /// `Do Log(name):verbose` raises `<UNDEFINED>` for an undefined `name` even when `verbose` is
+    /// false, and `Do:verbose Log(name)` does not.
     ///
     /// ```objectscript style={"command":{"allowPostconditionOnArgument":false}}
     /// Class Demo.ArgumentPostconditional
@@ -2466,10 +2470,13 @@ type_error_kinds! {
     /// Under `{"conditionAnd":"double-ampersand"}`, the conditions of an `If`, `ElseIf`, `While` or
     /// `Do ... While` joined by a comma are reported, as in `If a, b`. Under `"comma"`, conditions
     /// joined by `&&` are reported, as in `If a && b`. An `&&` with `||` after it is left alone,
-    /// since `If a && b || c` does not mean `If a, b || c`. Both forms stop at the first false
-    /// condition. ObjectScript evaluates operators left to right, so `If n >= low && n <= high`
-    /// means `((n >= low) && n) <= high`. Join the conditions as the message says, with parentheses
-    /// around each condition that has operators of its own.
+    /// since `If a && b || c` does not mean `If a, b || c`, and so is a comma beside a lone
+    /// indirection, as in `If @test, ready`, since `@test` may hold several conditions.
+    /// Both forms stop at the first false condition. ObjectScript evaluates operators left to
+    /// right, so `If n >= low && n <= high` means `((n >= low) && n) <= high`. Join the conditions
+    /// as the message says, with parentheses around each condition that has operators of its own.
+    /// In an `If` without braces there is no fix: it sets `$TEST` at each comma, so `If a, $TEST`
+    /// and `If a && $TEST` differ.
     ///
     /// ```objectscript style={"conditionAnd":"double-ampersand"}
     /// Class Demo.AndOperator

@@ -236,7 +236,7 @@ struct CachedCheck {
     line_filters: diagnostic_filter::LineFilters,
     // Every style finding that has a fix, with its edit, in the edits' order; two may overlap.
     // Shared, since every lookup of the document clones its check.
-    fixes: Arc<[(Diagnostic, format::Edit)]>,
+    fixes: Arc<[(Diagnostic, Vec<format::Edit>)]>,
 }
 
 #[derive(Default)]
@@ -1004,8 +1004,8 @@ impl WorkspaceStruct {
         let lines = std::mem::take(&mut checked.line_filters);
         let shown = |diagnostic| self.diagnostic_filter.apply(&lines, diagnostic);
         let fixes = checked.fixes.iter();
-        let fix = |(found, edit): &(Diagnostic, format::Edit)| {
-            Some((shown(found.clone())?, edit.clone()))
+        let fix = |(found, edits): &(Diagnostic, Vec<format::Edit>)| {
+            Some((shown(found.clone())?, edits.clone()))
         };
         checked.fixes = fixes.filter_map(fix).collect();
         checked.diagnostics = (checked.diagnostics.into_iter().filter_map(shown)).collect();
@@ -1013,7 +1013,7 @@ impl WorkspaceStruct {
     }
 
     // The fixes a host is shown of `uri`, whose text is `text`: `all` when it makes every one.
-    fn fixes(&self, uri: &str, text: &str, all: bool) -> Vec<(Diagnostic, format::Edit)> {
+    fn fixes(&self, uri: &str, text: &str, all: bool) -> Vec<(Diagnostic, Vec<format::Edit>)> {
         let limit = match DocKind::from_uri(uri) {
             Some(DocKind::Cls) => format::CLASS_LINE,
             _ => format::ROUTINE_LINE,
@@ -1359,9 +1359,7 @@ impl bindings::GuestWorkspace for Workspace {
         if this.ensure_details(&uri).is_err() {
             return Some(vec![]);
         }
-        let mut edits: Vec<_> = fixes.iter().map(|(_, edit)| edit).collect();
-        // Of two edits that overlap, one run makes the first.
-        edits.dedup_by(|next, kept| next.start < kept.end);
+        let edits = format::made(&fixes);
         Some(edits.iter().map(|edit| edit.text_edit(&olc)).collect())
     }
 
@@ -1376,12 +1374,15 @@ impl bindings::GuestWorkspace for Workspace {
         let fixes = this.fixes(&uri, &text, false);
         (fixes.iter())
             .filter(|(found, _)| found.range.start <= range.end && range.start <= found.range.end)
-            .map(|(diagnostic, edit)| bindings::CodeAction {
+            .map(|(diagnostic, edits)| bindings::CodeAction {
                 title: diagnostic.message.clone(),
                 kind: Some("quickfix".to_string()),
                 diagnostics: vec![diagnostic.clone()],
                 edit: Some(bindings::WorkspaceEdit {
-                    changes: vec![(uri.clone(), vec![edit.text_edit(&olc)])],
+                    changes: vec![(
+                        uri.clone(),
+                        edits.iter().map(|edit| edit.text_edit(&olc)).collect(),
+                    )],
                 }),
             })
             .collect()
@@ -3768,6 +3769,21 @@ SELECT 1
         assert_eq!(actions[0].diagnostics[0].code, "S4933");
         let edits = &actions[0].edit.as_ref().unwrap().changes[0].1;
         assert_eq!(edits[0].new_text, "\n        ");
+        assert_eq!(workspace.format(uri).as_ref(), Some(edits));
+    }
+
+    #[test]
+    fn a_quick_fix_holds_every_edit_of_its_fix() {
+        let workspace = styled(r#"{"command": {"allowPostconditionOnArgument": false}}"#);
+        let uri = "Fix.mac".to_string();
+        let text = "ROUTINE Fix\nRun(x)\n do Step:x\n quit\nStep quit\n";
+        workspace.open(uri.clone(), text.to_string());
+        let actions = workspace.code_actions(uri.clone(), bindings::Range::point((2, 9).into()));
+        assert_eq!(actions.len(), 1, "{actions:?}");
+        let edits = &actions[0].edit.as_ref().unwrap().changes[0].1;
+        assert_eq!(edits.len(), 2, "{edits:?}");
+        let fixed = text.replace("do Step:x", "do:x Step");
+        assert_eq!(format::apply(text, edits), fixed);
         assert_eq!(workspace.format(uri).as_ref(), Some(edits));
     }
 
