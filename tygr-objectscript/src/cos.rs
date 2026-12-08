@@ -98,31 +98,12 @@ pub struct NL {
     newline: StringEq!("\n"),
 }
 
-/// The comments on lines of their own in `gap`, the newlines and comment lines a `Raw<Vec1<NL>>`
-/// holds between two command lines, each as its text after `//`, `;` or `#;`, or inside a `/* */`
-/// that is the whole line.
-pub fn line_comments(gap: &str) -> Vec<String> {
-    let Ok(lines) = Vec1::<NL>::parse(gap) else {
-        return vec![];
-    };
-    // The first newline ends the code line before the gap.
-    (lines.iter().skip(1))
-        .filter_map(|nl| match &nl.comment {
-            Some(comment) => Some(comment.content.print()),
-            None => range_comment(&nl.gap),
-        })
-        .collect()
-}
-
-// The text inside a one-line range comment that is all this gap holds beside spaces.
-fn range_comment(gap: &SGap) -> Option<String> {
-    let units = Vec::<SGapUnit>::parse(gap).ok()?;
-    let mut comments = (units.iter()).filter(|unit| !matches!(unit, SGapUnit::Space(_)));
-    let (Some(SGapUnit::RangeComment(comment)), None) = (comments.next(), comments.next()) else {
-        return None;
-    };
-    let text = comment.0.strip_prefix("/*")?.strip_suffix("*/")?;
-    (!text.contains('\n')).then(|| text.to_string())
+/// The text of `comment` after its `//`, `;` or `#;`, or inside its `/* */`.
+pub fn comment_text(comment: &str) -> Option<String> {
+    match Either::<LineComment, RangeComment>::parse(comment).ok()? {
+        Either::Left(line) => Some(line.content.print()),
+        Either::Right(range) => Some(range.0.strip_prefix("/*")?.strip_suffix("*/")?.to_string()),
+    }
 }
 
 /// What the text between two neighbours on a command line or on two holds.
@@ -3689,6 +3670,36 @@ pub enum Member {
     Storage(Storage),
     Trigger(Trigger),
     XData(XData),
+}
+
+impl Member {
+    /// The length of the member's declaration: all of it, or what stands in front of its body.
+    pub fn header_len(&self) -> usize {
+        let printed =
+            |parts: &[&dyn Print]| -> usize { parts.iter().map(|part| part.print().len()).sum() };
+        match self {
+            Member::Method(method) => printed(&[&method.header]),
+            Member::Query(Query { body, .. }) | Member::Trigger(Trigger { body, .. }) => {
+                printed(&[self]) - printed(&[body])
+            }
+            Member::Storage(Storage {
+                open,
+                content,
+                close,
+                ..
+            })
+            | Member::XData(XData::XML(XDataOfXML {
+                open,
+                content,
+                close,
+                ..
+            })) => printed(&[self]) - printed(&[open, content, close]),
+            Member::XData(XData::Other(xdata)) => {
+                printed(&[self]) - printed(&[&xdata.open, &xdata.content, &xdata.close])
+            }
+            _ => printed(&[self]),
+        }
+    }
 }
 
 #[derive(Grammar)]

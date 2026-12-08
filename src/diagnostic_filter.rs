@@ -1,11 +1,11 @@
 //! `--diagnostics` and `create_workspace`'s `diagnostics`: which codes are reported, and at what
-//! severity; and the `@ascot: …` comment lines that say the same for single statements.
+//! severity; and the `@ascot: …` comment lines that say the same for single lines.
 
 use std::collections::HashMap;
 use std::str::FromStr;
 
 use tygr::{Grammar, Parse, Print, StringEq, StringOf1, Suffix, char_class};
-use tygr_objectscript::cos::VecSep;
+use tygr_objectscript::cos::{self, VecSep};
 
 use crate::bindings::{Diagnostic, DiagnosticSeverity, Range};
 use crate::check::TypeErrorKind;
@@ -80,7 +80,7 @@ impl Filter {
     /// comes after this filter's values.
     pub fn apply(&self, lines: &LineFilters, mut diagnostic: Diagnostic) -> Option<Diagnostic> {
         let own = diagnostic.severity;
-        let line = lines.0.get(&diagnostic.range.start.line).into_iter();
+        let line = lines.lines.get(&diagnostic.range.start.line).into_iter();
         let mut on = true;
         for batch in self.0.iter().chain(line.flat_map(|filter| &filter.0)) {
             if !batch.names(&diagnostic) {
@@ -96,20 +96,88 @@ impl Filter {
     }
 }
 
-/// The filters `@ascot:` directives state for the lines of the statements they govern, by line.
+/// The filters `@ascot:` directives state for the lines they govern, by line, and the spans of
+/// text from each run of directives to the end of what it governs.
 #[derive(Clone, Default)]
-pub struct LineFilters(HashMap<u32, Filter>);
+pub struct LineFilters {
+    lines: HashMap<u32, Filter>,
+    groups: Vec<std::ops::Range<usize>>,
+}
 
-impl FromIterator<(Range, Filter)> for LineFilters {
-    /// A line under several ranges gets their filters in order.
-    fn from_iter<I: IntoIterator<Item = (Range, Filter)>>(ranges: I) -> Self {
-        let mut lines: HashMap<u32, Filter> = HashMap::new();
-        for (range, filter) in ranges {
-            for line in range.start.line..=range.end.line {
-                lines.entry(line).or_default().0.extend(filter.0.clone());
+impl LineFilters {
+    /// What the directives among `comments`, spans of `text`, state: each a comment alone on its
+    /// line, for the next line that holds more than comments and the lines `continued` joins to
+    /// it, where a command or a declaration that starts there goes on.
+    pub fn new(text: &str, comments: &[std::ops::Range<usize>], continued: &[Range]) -> Self {
+        let starts: Vec<usize> = (std::iter::once(0))
+            .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+            .collect();
+        let line_of = |at: usize| starts.partition_point(|start| *start <= at) - 1;
+        let end_of = |line: usize| starts.get(line + 1).map_or(text.len(), |next| next - 1);
+        let mut directives: HashMap<usize, Filter> = HashMap::new();
+        let mut joined: HashMap<usize, usize> = HashMap::new();
+        let mut join = |first: usize, last: usize| {
+            let reach = joined.entry(first).or_insert(last);
+            *reach = last.max(*reach);
+        };
+        for range in continued {
+            join(range.start.line as usize, range.end.line as usize);
+        }
+        let mut code = text.as_bytes().to_vec();
+        for comment in comments {
+            let Some(written) = text.get(comment.clone()) else {
+                continue;
+            };
+            let (line, last) = (line_of(comment.start), line_of(comment.end));
+            join(line, last);
+            code[comment.clone()].fill(b' ');
+            let alone = last == line
+                && text[starts[line]..comment.start].trim().is_empty()
+                && text[comment.end..end_of(line)].trim().is_empty();
+            let stated = ((alone && written.contains("@ascot:")).then_some(written))
+                .and_then(cos::comment_text)
+                .and_then(|stated| Filter::directive(&stated));
+            if let Some(filter) = stated {
+                directives.insert(line, filter);
             }
         }
-        Self(lines)
+        let mut lines: HashMap<u32, Filter> = HashMap::new();
+        let mut groups = vec![];
+        let mut pending = Filter::default();
+        let mut first = 0;
+        for line in 0..starts.len() {
+            if let Some(filter) = directives.remove(&line) {
+                if pending.0.is_empty() {
+                    first = starts[line];
+                }
+                pending.0.extend(filter.0);
+            } else if !pending.0.is_empty()
+                && !code[starts[line]..end_of(line)].trim_ascii().is_empty()
+            {
+                let mut last = line;
+                let mut at = line;
+                while at <= last {
+                    last = last.max(joined.get(&at).copied().unwrap_or(at));
+                    at += 1;
+                }
+                for governed in line..=last {
+                    let filter = lines.entry(governed as u32).or_default();
+                    filter.0.extend(pending.0.clone());
+                }
+                groups.push(first..end_of(last));
+                pending = Filter::default();
+            }
+        }
+        Self { lines, groups }
+    }
+
+    /// Whether `edit` changes a line break of `text` between a directive and the end of what it
+    /// governs: it would part the two, or bring other code under the directive.
+    pub(crate) fn parts(&self, text: &str, edit: &crate::format::Edit) -> bool {
+        let touched =
+            |group: &std::ops::Range<usize>| group.start <= edit.end && edit.start <= group.end;
+        (text[edit.start..edit.end].contains('\n') || edit.text.contains('\n'))
+            && self.groups.iter().any(touched)
     }
 }
 

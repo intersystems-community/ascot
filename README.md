@@ -171,7 +171,9 @@ line or comment line outside a procedure follows (a `#;` or `##;` comment, a
 not count). A line is added only under a style with an `indent` unit, which
 indents it. No fix makes a line longer than IRIS takes: 65,535 characters in a
 routine, 32,767 in a class. What `-d` or an `@ascot:` line
-[switches off](#diagnostics-filter) is not reported and so not fixed.
+[switches off](#diagnostics-filter) is not reported and so not fixed, and no
+fix changes a line break between an `@ascot:` line and the end of the lines it
+applies to.
 `--check` writes nothing and exits non-zero listing the files that would change.
 
 The files are loaded and checked as `analyze` loads and checks them, `--root`
@@ -395,12 +397,15 @@ longer fails a build.
 
 A comment line of its own reading `// @ascot: VERB:TARGETS …` (or `;` or `#;`
 in place of `//`, or `/* @ascot: … */`), in the same syntax and nothing else in
-the comment, applies to the lines of the command that follows it, not to a
-block that command opens on later lines; blank lines and other comment lines
-between are skipped, and several such lines add up. Its values come after the `-d` ones, so
-`// @ascot: off:A5579` above a call drops that one report, and
+the comment, applies to what is reported on the next line that holds code,
+whatever stands there: a command, a `}`, a label, a member of a class. A
+command or declaration that starts on that line is covered as far as its own
+text goes on, not the block or body it opens. Blank lines and other comment
+lines between are skipped, and several such lines add up. Its values come after
+the `-d` ones, so `// @ascot: off:A5579` above a call drops that one report, and
 `// @ascot: on:A4471` reports that code there even when the workspace turned it
-off. A comment beside code is not a directive.
+off. A comment beside code is not a directive, and between the members of a
+class only `//` and `/* */` are comments.
 
 ### Inlay Hints
 
