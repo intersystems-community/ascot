@@ -9,12 +9,14 @@
 //! keywords and the commas of a list are the type check's to find, since only it walks
 //! expressions: it files them with the pass's.
 
-use std::ops::Deref;
+use std::{cmp::Reverse, collections::BTreeSet, ops::Deref};
 
 use tygr::{Grammar, OLC, Parse, Ranged};
 use tygr_objectscript::cos::{
-    self, Block, Command, CommandLike, Conjunct, CurryBlock, GapUnit, GenericExpr, InfixOperation,
-    KeywordUse, Operator, PostCondition, ProcedureBody, RoutineMain, Spelled,
+    self, AllowIndirection, ArgumentPostCondition, AtomicExpr, Block, Command, CommandLike,
+    Conjunct, CurryBlock, EntryRefAndArgs, GapUnit, GenericExpr, InfixOperation, Keyword,
+    KeywordUse, KwReturn, LegacyEntryRef, MthArg, Operator, OpsExpr, ProcedureBody, RoutineMain,
+    Spelled,
 };
 
 use crate::{
@@ -27,11 +29,11 @@ use crate::{
 
 pub(crate) type Span = std::ops::Range<usize>;
 
-/// A style rule broken at `range`, with the one edit that satisfies it, when one does.
+/// A style rule broken at `range`, with the edits that together satisfy it: none without a fix.
 pub(crate) struct Finding {
     pub kind: TypeErrorKind,
     pub range: Span,
-    pub edit: Option<Edit>,
+    pub edits: Vec<Edit>,
 }
 
 /// `text` in place of the source from `start` to `end`, byte offsets.
@@ -59,8 +61,9 @@ impl Finding {
             None => (at, spot),
         };
         let (start, end) = (spot.start, spot.end);
-        let edit = fix.map(|text| Edit { start, end, text });
-        Some(Finding { kind, range, edit })
+        let edits = fix.map(|text| Edit { start, end, text });
+        let edits = edits.into_iter().collect();
+        Some(Finding { kind, range, edits })
     }
 
     pub(crate) fn diagnostic(self, olc: &OLC) -> Diagnostic {
@@ -71,7 +74,7 @@ impl Finding {
     // A method's finding, counted from the method's start, `by` into its class.
     pub(crate) fn shifted(mut self, by: usize) -> Self {
         self.range = self.range.start + by..self.range.end + by;
-        if let Some(edit) = &mut self.edit {
+        for edit in &mut self.edits {
             (edit.start, edit.end) = (edit.start + by, edit.end + by);
         }
         self
@@ -136,65 +139,88 @@ pub(crate) const CLASS_LINE: usize = 32_767;
 pub(crate) const ROUTINE_LINE: usize = 65_535;
 
 /// The diagnostic of every finding in `text`, which `olc` indexes, added to `diagnostics`, and
-/// every fix: the findings with an edit, each with its diagnostic, in the order of the edits, of
-/// which two may overlap. The pass reads no line end behind a method's last line or the text's:
-/// a line added there ends as that line does in `text`, or as the lines of `text` do.
+/// every fix: the findings with edits, each with its diagnostic, in the order of their first
+/// edits, the one that replaces more first; two may overlap. The pass reads no line end behind a
+/// method's last line or the text's: a line added there ends as that line does in `text`, or as
+/// the lines of `text` do.
 pub(crate) fn fixes(
     findings: Vec<Finding>,
     text: &str,
     olc: &OLC,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Vec<(Diagnostic, Edit)> {
+) -> Vec<(Diagnostic, Vec<Edit>)> {
     let crlf = |at: usize| match text[at..].split_once('\n') {
         Some((line, _)) => line.ends_with('\r'),
         None => text.contains("\r\n"),
     };
     let mut fixes = vec![];
     for mut finding in findings {
-        let edit = finding.edit.take();
+        let mut edits = std::mem::take(&mut finding.edits);
         let diagnostic = finding.diagnostic(olc);
-        if let Some(mut edit) = edit {
-            if edit.text.starts_with('\n') && crlf(edit.start) {
-                edit.text.insert(0, '\r');
+        for edit in &mut edits {
+            if edit.text.contains('\n') && !edit.text.contains('\r') && crlf(edit.start) {
+                edit.text = edit.text.replace('\n', "\r\n");
             }
-            fixes.push((diagnostic.clone(), edit));
+        }
+        if !edits.is_empty() {
+            fixes.push((diagnostic.clone(), edits));
         }
         diagnostics.push(diagnostic);
     }
-    fixes.sort_by_key(|(_, edit)| (edit.start, edit.end));
+    fixes.sort_by_key(|(_, edits)| (edits[0].start, Reverse(edits[0].end)));
     fixes
 }
 
-/// Of `fixes`, those that take no line of `text` past `limit`. Edits on one line, or on lines one
-/// of them joins, are judged together. With `all`, the host makes every edit returned, the first
-/// of two that overlap: they are judged by the lines they leave. Without, by those lines as
-/// written and what each edit adds: whichever of them a host makes, no line passes `limit`.
+/// The edits of `fixes` that one run makes, in their order: of two fixes whose edits overlap, the
+/// first. Where two put text at one place, the later fix's comes first, the inner one's (`For
+/// i=1:1:3 Do Step:x`: the argument, then the `}`), and a line break comes last: it parts that
+/// place from what follows.
+pub(crate) fn made(fixes: &[(Diagnostic, Vec<Edit>)]) -> Vec<&Edit> {
+    let (mut taken, mut made) = (BTreeSet::new(), vec![]);
+    for (_, fix) in fixes {
+        let clear = |edit: &Edit| {
+            let before = taken.range(..(edit.end, 0)).next_back();
+            before.is_none_or(|&(_, end)| end <= edit.start)
+        };
+        if fix.iter().all(clear) {
+            taken.extend(fix.iter().map(|edit| (edit.start, edit.end)));
+            made.push(fix);
+        }
+    }
+    let mut edits: Vec<_> = made.into_iter().rev().flatten().collect();
+    edits.sort_by_key(|edit| (edit.start, edit.end, edit.text.trim().is_empty()));
+    edits
+}
+
+/// Of `fixes`, those that take no line of `text` past `limit`. Fixes on one line, or on lines one
+/// of them joins, are judged together. With `all`, the host makes the edits `made` gives of those
+/// returned: they are judged by the lines they leave. Without, by those lines as written and what
+/// each edit adds: whichever of them a host makes, no line passes `limit`.
 pub(crate) fn within(
-    fixes: Vec<(Diagnostic, Edit)>,
+    fixes: Vec<(Diagnostic, Vec<Edit>)>,
     text: &str,
     limit: usize,
     all: bool,
-) -> Vec<(Diagnostic, Edit)> {
+) -> Vec<(Diagnostic, Vec<Edit>)> {
     let units = |text: &str| text.encode_utf16().count();
     let grown = |edit: &Edit| units(&edit.text).saturating_sub(units(&text[edit.start..edit.end]));
     let joins = |edit: &Edit| text[edit.start..edit.end].contains('\n');
     let line_end = |at: usize| text[at..].find('\n').map_or(text.len(), |end| at + end);
+    let end = |fix: &[Edit]| line_end(fix.iter().map(|edit| edit.end).max().unwrap_or(0));
     let mut within = Vec::with_capacity(fixes.len());
     let mut fixes = fixes.into_iter().peekable();
     while let Some(first) = fixes.next() {
-        let from = text[..first.1.start].rfind('\n').map_or(0, |end| end + 1);
-        let mut to = line_end(first.1.end);
+        let start = first.1[0].start;
+        let from = text[..start].rfind('\n').map_or(0, |end| end + 1);
+        let mut to = end(&first.1);
         let mut run = vec![first];
-        while let Some(next) = fixes.next_if(|(_, edit)| edit.start <= to) {
-            to = to.max(line_end(next.1.end));
+        while let Some(next) = fixes.next_if(|(_, fix)| fix[0].start <= to) {
+            to = to.max(end(&next.1));
             run.push(next);
         }
         let fits = if all {
             let (mut left, mut at) = (String::new(), from);
-            for (_, edit) in run.iter() {
-                if edit.start < at {
-                    continue;
-                }
+            for edit in made(&run) {
                 left += &text[at..edit.start];
                 left += &edit.text;
                 at = edit.end;
@@ -202,11 +228,11 @@ pub(crate) fn within(
             left += &text[at..to];
             (left.split('\n')).all(|line| units(line.trim_end_matches('\r')) <= limit)
         } else {
-            let made: usize = run.iter().map(|(_, edit)| grown(edit)).sum();
+            let made: usize = run.iter().flat_map(|(_, fix)| fix).map(grown).sum();
             units(text[from..to].trim_end_matches('\r')) + made <= limit
         };
-        within
-            .extend((run.into_iter()).filter(|(_, edit)| fits || grown(edit) == 0 && !joins(edit)));
+        let stays = |edit: &Edit| grown(edit) == 0 && !joins(edit);
+        within.extend((run.into_iter()).filter(|(_, fix)| fits || fix.iter().all(stays)));
     }
     within
 }
@@ -241,6 +267,8 @@ struct Pass<'a> {
     breaks: Vec<usize>,
     // Inside a command: its gaps that hold a line break and that no command inside it has placed.
     continued: Option<Vec<cos::Continuation>>,
+    // How many more commands the style lets the line being walked hold.
+    room: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -253,6 +281,10 @@ struct Ctx {
     line: bool,
     // How many levels in the body's commands sit: one for a method body's or a label's.
     depth: usize,
+    // A dotted line stands right below: the block of an argumentless `Do` on this line.
+    dots: bool,
+    // A `For` governing this line has a fix, which braces every `For` on the line.
+    braced: bool,
 }
 
 impl Ctx {
@@ -262,6 +294,8 @@ impl Ctx {
             in_loop: false,
             line: false,
             depth: 1,
+            dots: false,
+            braced: false,
         }
     }
 }
@@ -277,6 +311,7 @@ impl<'a> Pass<'a> {
             call: usize::MAX,
             breaks: vec![],
             continued: None,
+            room: usize::MAX,
         }
     }
 
@@ -290,14 +325,30 @@ impl<'a> Pass<'a> {
     }
 
     fn report(&mut self, kind: TypeErrorKind, at: Span, spot: Span, fix: Option<String>) {
+        let edit = fix.map(|text| self.edit(spot.clone(), text));
+        self.report_fix(kind, at, spot, edit.into_iter().collect());
+    }
+
+    // The same for a fix of several edits: one that is not the document's leaves no fix.
+    fn report_fix(&mut self, kind: TypeErrorKind, at: Span, spot: Span, fix: Vec<Option<Edit>>) {
         let (at, spot) = (self.expanded(at), self.expanded(spot));
-        if !self.behind_call(at.start) {
-            (self.findings).extend(Finding::of(Some(self.map), kind, at, spot, fix));
+        if self.behind_call(at.start) {
+            return;
+        }
+        if let Some(mut finding) = Finding::of(Some(self.map), kind, at, spot, None) {
+            finding.edits = fix.into_iter().collect::<Option<_>>().unwrap_or_default();
+            self.findings.push(finding);
         }
     }
 
     fn behind_call(&self, at: usize) -> bool {
         self.call < at && self.map.source_line(self.call) == self.map.source_line(at)
+    }
+
+    fn edit(&self, span: Span, text: String) -> Option<Edit> {
+        let own = self.map.editable(self.expanded(span))?;
+        let (start, end) = (own.start, own.end);
+        Some(Edit { start, end, text })
     }
 
     fn slice(&self, span: Span) -> &'a str {
@@ -413,22 +464,25 @@ impl<'a> Pass<'a> {
     }
 
     fn routine_main(&mut self, main: &RoutineMain, ctx: Ctx) {
-        for line in lines_of(main) {
+        let dots = dots_below(lines_of(main).map(silent), ctx);
+        for (line, ctx) in lines_of(main).zip(dots) {
             self.command_line(line, ctx);
         }
         self.new_per_block(lines_of(main).flat_map(before_call));
     }
 
     fn procedure_body(&mut self, body: &ProcedureBody, ctx: Ctx) {
+        let line_n = || body.main.line_n.iter().flat_map(|l| l.items.iter());
+        let lines = body.main.line_1.iter().map(silent);
+        let mut dots = dots_below(lines.chain(line_n().map(silent)), ctx).into_iter();
         if let Some(line) = &body.main.line_1 {
+            self.command_line(line, dots.next().unwrap_or(ctx));
+        }
+        for (line, ctx) in line_n().zip(dots) {
             self.command_line(line, ctx);
         }
-        for line in body.main.line_n.iter().flat_map(|l| l.items.iter()) {
-            self.command_line(line, ctx);
-        }
-        let line_n = body.main.line_n.iter().flat_map(|l| l.items.iter());
         let line_1 = body.main.line_1.iter().flat_map(before_call);
-        self.new_per_block(line_1.chain(line_n.flat_map(before_call)));
+        self.new_per_block(line_1.chain(line_n().flat_map(before_call)));
         self.elements(
             body.subroutines.iter().flat_map(|subs| subs.items.iter()),
             ctx,
@@ -438,10 +492,6 @@ impl<'a> Pass<'a> {
     // The labels after a body's main lines: a plain one shares the body's region, a procedure
     // block has one of its own, and the lines after its `}` are the body's again.
     fn elements<'e>(&mut self, elements: impl Iterator<Item = &'e cos::RoutineElement>, ctx: Ctx) {
-        let ctx = Ctx {
-            in_loop: false,
-            ..ctx
-        };
         for element in elements {
             match element {
                 cos::RoutineElement::Procedure(procedure) => {
@@ -486,26 +536,44 @@ impl<'a> Pass<'a> {
             let end = end.min(self.line(first.start).end - self.base);
             self.indentation(first.start..end, ctx.depth);
         }
-        for command in commands_of(line) {
-            self.command(command, ctx);
-        }
-        if let Some(max) = self.style.rules.max_commands_per_line {
-            // What the document wrote: a macro call is one command, and none counts behind one
-            // left as written.
-            let commands: Vec<_> = commands_of(line).collect();
-            let call = |c: &&Ranged<Command>| matches!(***c, Command::CallMacro(_));
-            let end = commands.iter().position(call);
-            let commands = &commands[..end.map_or(commands.len(), |i| i + 1)];
-            let gap = |pair: &[&Ranged<Command>]| pair[0].end..pair[1].start;
-            let later = commands.windows(2).filter(|pair| self.own(gap(pair)));
-            let later = later.skip((max as usize).saturating_sub(1));
-            for pair in later.collect::<Vec<_>>() {
-                let at = pair[1].start..pair[1].end;
-                self.report(TypeErrorKind::CommandsPerLine { max }, at, gap(pair), None);
-            }
-        }
+        self.commands(&commands_of(line).collect::<Vec<_>>(), ctx);
         if let Some(last) = commands_of(line).last() {
             self.comments(last.end, ctx.depth);
+        }
+    }
+
+    fn commands(&mut self, commands: &[&Ranged<Command>], ctx: Ctx) {
+        let max = self.style.rules.max_commands_per_line.filter(|_| !ctx.line);
+        let room = max.map_or(usize::MAX, |max| max as usize);
+        let room = std::mem::replace(&mut self.room, room.saturating_sub(commands.len()));
+        // What the document wrote: a macro call is one command, and none counts behind it.
+        let call = |c: &&Ranged<Command>| matches!(***c, Command::CallMacro(_));
+        let end = commands.iter().position(call);
+        let counted = &commands[..end.map_or(commands.len(), |i| i + 1)];
+        let gap = |pair: &[&Ranged<Command>]| pair[0].end..pair[1].start;
+        let later = counted.windows(2).filter(|pair| self.own(gap(pair)));
+        let later = later.skip(max.map_or(usize::MAX, |max| (max as usize).saturating_sub(1)));
+        let later = later.map(|pair| {
+            let (at, mut spot) = (pair[1].start..pair[1].end, gap(pair));
+            let units = self.units(spot.clone()).unwrap_or_default();
+            let stays = units.is_empty() || call(&pair[1]) || !ctx.block || ctx.dots;
+            let indent = self.level(ctx.depth).filter(|_| !stays);
+            let fix = indent.map(|indent| format!("{}{indent}", self.line_break(spot.start)));
+            let blanks = units.last().filter(|unit| is_blank(unit));
+            spot.start += blanks.map_or(spot.len(), |unit| unit.start);
+            (at, spot, fix)
+        });
+        let later: Vec<_> = later.collect();
+        let moved = later.iter().filter(|(.., fix)| fix.is_some());
+        self.breaks
+            .extend(moved.map(|(at, ..)| self.base + at.start));
+        for command in commands {
+            self.command(command, ctx);
+        }
+        self.room = room;
+        for (at, spot, fix) in later {
+            let max = max.unwrap_or_default();
+            self.report(TypeErrorKind::CommandsPerLine { max }, at, spot, fix);
         }
     }
 
@@ -521,6 +589,24 @@ impl<'a> Pass<'a> {
         let (own, outer) = gaps.into_iter().partition(within);
         self.continued = (!outermost).then_some(outer);
         self.continuation(command, own, ctx.depth);
+        if matches!(**command, Command::Quit(_))
+            && self.style.rules.allow_quit_for_return == Some(false)
+            && !ctx.in_loop
+        {
+            let mut kw = command.keywords(command.start).remove(0);
+            let (at, spot) = (
+                command.start..command.end,
+                kw.start..kw.start + kw.text.len(),
+            );
+            let text = match &*kw.text {
+                text if text == text.to_lowercase() => "return",
+                text if text == text.to_uppercase() => "RETURN",
+                _ => "Return",
+            };
+            (kw.text, kw.full, kw.abbr) = (text.to_string(), KwReturn::FULL, KwReturn::ABBR);
+            let fix = self.style.keywords.expected(&kw).unwrap_or(kw.text);
+            self.report(TypeErrorKind::QuitExits, at, spot, Some(fix));
+        }
         for kw in command.keywords(command.start) {
             let Some(expected) = self.style.keywords.expected(&kw) else {
                 continue;
@@ -576,40 +662,44 @@ impl<'a> Pass<'a> {
     }
 
     fn parts(&mut self, command: &Ranged<Command>, ctx: Ctx) {
+        let kw = || command.keywords(command.start).remove(0);
         let in_loop = Ctx {
             in_loop: true,
             ..ctx
         };
-        let kw = || command.keywords(command.start).remove(0);
         match command.deref() {
             Command::If(cos::IfCommand { cnds, branches, .. }) => {
                 if let Some(cnds) = cnds {
-                    self.conditions(&cnds.first, &cnds.remaining);
+                    let thn = branches.as_ref().map(|b| &b.thn);
+                    let legacy = thn.and_then(close_brace_of).is_none();
+                    self.conditions(&cnds.first, &cnds.remaining, legacy);
                 }
-                self.governed(kw(), branches.as_ref().map(|b| &b.thn), ctx);
+                self.governed(kw(), branches.as_ref().map(|b| &b.thn), None, ctx);
                 let Some(branches) = branches else {
                     return;
                 };
-                let mut close = close_brace_of(&branches.thn);
+                let mut before = &branches.thn;
                 for eif in &branches.eifs {
-                    self.chain(close, &eif.kw, "ElseIf", ctx);
-                    self.conditions(&eif.cnds.first, &eif.cnds.remaining);
+                    self.chain(before, &eif.kw, "ElseIf", ctx);
+                    self.conditions(&eif.cnds.first, &eif.cnds.remaining, false);
                     self.block(&eif.thn, ctx);
-                    close = close_brace_of(&eif.thn);
+                    before = &eif.thn;
                 }
                 if let Some(els) = &branches.els {
-                    self.chain(close, &els.kw, "Else", ctx);
-                    self.governed(els.kw.spelled(), els.body.as_ref(), ctx);
+                    self.chain(before, &els.kw, "Else", ctx);
+                    self.governed(els.kw.spelled(), els.body.as_ref(), None, ctx);
                 }
             }
             Command::ElseIf(branch) => {
-                self.conditions(&branch.cnds.first, &branch.cnds.remaining);
+                self.conditions(&branch.cnds.first, &branch.cnds.remaining, false);
                 self.block(&branch.thn, ctx);
             }
-            Command::Else(cos::ElseBranch { body, .. }) => self.governed(kw(), body.as_ref(), ctx),
+            Command::Else(cos::ElseBranch { body, .. }) => {
+                self.governed(kw(), body.as_ref(), None, ctx)
+            }
             Command::While(cos::WhileCommand { cnds, bdy, .. }) => {
                 if let Some(cnds) = cnds {
-                    self.conditions(&cnds.first, &cnds.remaining);
+                    self.conditions(&cnds.first, &cnds.remaining, false);
                 }
                 self.curry(bdy, in_loop);
             }
@@ -623,10 +713,12 @@ impl<'a> Pass<'a> {
                 self.comments(iter.block.end, ctx.depth);
                 self.indentation(kw_while.start..kw_while.end, ctx.depth);
                 if let Some(cnds) = cnds {
-                    self.conditions(&cnds.first, &cnds.remaining);
+                    self.conditions(&cnds.first, &cnds.remaining, false);
                 }
             }
-            Command::For(cos::ForCommand { bdy, .. }) => self.governed(kw(), bdy.as_ref(), in_loop),
+            Command::For(cos::ForCommand { bdy, .. }) => {
+                self.governed(kw(), bdy.as_ref(), Some(command.end), in_loop)
+            }
             Command::Try(cos::TryCommand {
                 b1,
                 dims,
@@ -638,29 +730,34 @@ impl<'a> Pass<'a> {
                 for dim in dims.iter().flat_map(|dims| dims.lines.iter()) {
                     self.indentation(dim.start..dim.end, ctx.depth);
                 }
-                self.chain(close_brace_of(b1), kw_catch, "Catch", ctx);
+                self.chain(b1, kw_catch, "Catch", ctx);
                 self.block(b2, in_loop);
             }
-            Command::Do(cos::DoCommand { args, .. }) => {
-                for arg in args.iter().flat_map(|args| args.items.iter()) {
-                    self.argument_postconditional("do", &arg.pc);
-                }
+            Command::Do(cos::DoCommand {
+                args: Some(args), ..
+            }) => {
+                self.argument_postconditionals(command, &args.prefixed, ctx, |arg| {
+                    let plain = matches!(&arg.entry_ref, cos::DoTarget::Plain(to) if inert(to));
+                    (&arg.pc, plain)
+                });
             }
-            Command::Goto(cos::GotoCommand { args, .. }) => {
-                for arg in args.iter().flat_map(|args| args.items.iter()) {
-                    self.argument_postconditional("goto", &arg.pc);
-                }
+            Command::Goto(cos::GotoCommand {
+                args: Some(args), ..
+            }) => {
+                self.argument_postconditionals(command, &args.prefixed, ctx, |arg| {
+                    use cos::{AllowCase::Plain, Location};
+                    let plain = matches!(&arg.location, Plain(Location(AllowIndirection::Plain(to))) if plain_ref(to));
+                    (&arg.pc, plain)
+                });
             }
             Command::Xecute(cos::XecuteCommand { args, .. }) => {
-                for arg in &args.items {
-                    self.argument_postconditional("xecute", &arg.pc);
-                }
-            }
-            Command::Quit(_)
-                if self.style.rules.allow_quit_for_return == Some(false) && !ctx.in_loop =>
-            {
-                let (at, first) = (command.start..command.end, command.start..command.start + 1);
-                self.report(TypeErrorKind::QuitExits, at, first, None);
+                self.argument_postconditionals(command, &args.prefixed, ctx, |arg| {
+                    let code = match &arg.arg {
+                        cos::XecuteArgEnum::Expr(code) => code.as_atomic(),
+                        cos::XecuteArgEnum::Paren(_) => None,
+                    };
+                    (&arg.pc, matches!(code, Some(AtomicExpr::String(_))))
+                });
             }
             Command::CallMacro(_) if !self.behind_call(self.base + command.start) => {
                 self.call = self.base + command.start
@@ -670,67 +767,244 @@ impl<'a> Pass<'a> {
     }
 
     // The commas, or the `&&`s, the style doesn't want between an `If`'s or `While`'s conditions.
-    fn conditions<B: Grammar>(&mut self, first: &GenericExpr<B>, remaining: &[Conjunct]) {
+    // No fix in a `legacy` `If`, without braces (measured: it sets `$TEST` behind each comma).
+    fn conditions<B: Grammar>(
+        &mut self,
+        first: &GenericExpr<B>,
+        remaining: &[Conjunct],
+        legacy: bool,
+    ) {
         let Some(wanted) = self.style.rules.condition_and else {
             return;
         };
         let kind = || TypeErrorKind::AndOperator { wanted };
         match wanted {
             AndOperator::DoubleAmpersand => {
+                // A condition that is an indirection alone may hold several, and before `&&` it
+                // would be a name (measured: `If @x,b` runs where `If @x&&b` is <SYNTAX>).
+                let bare = |atom| matches!(atom, Some(&AtomicExpr::Indirection(_)));
+                let mut indirect = bare(first.as_atomic());
                 for cnd in remaining {
-                    let comma = cnd.comma.prefix.end;
-                    self.report(kind(), cnd.expr.start..cnd.expr.end, comma..comma + 1, None);
+                    let before = std::mem::replace(&mut indirect, bare(cnd.as_atomic()));
+                    if before || indirect {
+                        continue;
+                    }
+                    let (comma, expr) = (cnd.comma.prefix.end, cnd.expr.start..cnd.expr.end);
+                    let before = self
+                        .units(cnd.comma.prefix.start..comma)
+                        .unwrap_or_default();
+                    let after = self.units(comma + 1..expr.start).unwrap_or_default();
+                    let and = match after.first().is_some_and(is_blank) {
+                        true if !before.last().is_some_and(is_blank) => " &&",
+                        _ => "&&",
+                    };
+                    let mut fix = vec![self.edit(comma..comma + 1, and.to_string())];
+                    let and = |op: &Ranged<InfixOperation<cos::MGap>>| matches!(&**op, InfixOperation::Other { op, rhs } if matches!(**op, Operator::LA(_)) && !computed(rhs));
+                    if !cnd.ops.iter().all(and) || computed(&cnd.base) {
+                        fix.push(self.edit(expr.start..expr.start, "(".to_string()));
+                        fix.push(self.edit(expr.end..expr.end, ")".to_string()));
+                        // Parentheses around a condition of several lines would set its lines a
+                        // level deeper for the `indent` rule.
+                        let lines = self.slice(expr.clone()).contains('\n');
+                        fix.retain(|_| !lines);
+                    }
+                    fix.retain(|_| !legacy);
+                    self.report_fix(kind(), expr, comma..comma + 1, fix);
                 }
             }
             AndOperator::Comma => {
                 // A comma means what `&&` does only with nothing but `&&` behind it in its
                 // condition (measured: `a && b || c` and `a, b || c` differ).
                 let and = |op: &Ranged<InfixOperation<cos::MGap>>| match &**op {
-                    InfixOperation::Other { op: operator, .. } => {
+                    InfixOperation::Other { op: operator, rhs } => {
                         let amp = op.start + operator.prefix.len();
-                        matches!(&**operator, Operator::LA(_)).then_some((op.start..op.end, amp))
+                        let found = (op.start..op.end, amp, operator.suffix.len());
+                        (matches!(&**operator, Operator::LA(_)) && !computed(rhs)).then_some(found)
                     }
                     InfixOperation::Match { .. } => None,
                 };
                 let conditions = [&first.ops]
                     .into_iter()
                     .chain(remaining.iter().map(|cnd| &cnd.ops));
-                for (at, amp) in conditions.flat_map(|ops| ops.iter().rev().map_while(and)) {
-                    self.report(kind(), at, amp..amp + 1, None);
+                let ands = |ops: &Vec<_>| ops.iter().rev().map_while(and).collect::<Vec<_>>();
+                for (at, amp, after) in conditions.flat_map(ands) {
+                    let before = self.units(at.start..amp).unwrap_or_default();
+                    let blanks = before.last().filter(|unit| is_blank(unit));
+                    let blanks = blanks.filter(|_| !before.iter().any(is_break));
+                    let mut spot = amp - blanks.map_or(0, |unit| unit.end - unit.start)..amp + 2;
+                    let blank = self.units(spot.end..spot.end + after);
+                    let blank = blank.is_some_and(|units| units.iter().all(is_blank));
+                    let spaced = self.style.rules.space_after_comma.filter(|_| blank);
+                    spot.end += spaced.map_or(0, |_| after);
+                    let comma = if spaced == Some(true) { ", " } else { "," };
+                    self.report(kind(), at, spot, (!legacy).then(|| comma.to_string()));
                 }
             }
         }
     }
 
-    // `command` is the full name, lowercased, as the style keys it.
-    fn argument_postconditional(&mut self, command: &str, pc: &Option<PostCondition>) {
-        if let Some(pc) = pc
-            && !self
-                .style
-                .keywords
-                .allows_postcondition_on_argument(command)
-        {
-            self.report(
+    // `pc` gives an argument's postconditional, and whether IRIS evaluates nothing of the
+    // argument before it. Measured: IRIS reads each argument's condition at its turn (`Do A:c,B:c`
+    // runs `A` alone when `A` clears `c`), so each can be a command; the command's own it reads
+    // once (`Do:c A,B` runs both), so beside one they stay.
+    fn argument_postconditionals<T>(
+        &mut self,
+        command: &Ranged<Command>,
+        args: &Ranged<cos::VecSep<T, cos::CommaSep<cos::LGap>>>,
+        ctx: Ctx,
+        pc: impl Fn(&T) -> (&Option<ArgumentPostCondition>, bool),
+    ) {
+        let kw = command.keywords(command.start).remove(0);
+        let rule = &self.style.keywords;
+        if rule.allows_postcondition_on_argument(&kw.full.to_ascii_lowercase()) {
+            return;
+        }
+        let (own, pcs) = (command.postcondition(), args.items.iter().map(pc));
+        let pcs: Vec<_> = pcs.collect();
+        let blank = |gap: &cos::LGap| {
+            (gap.as_ref()).is_none_or(|gap| gap.chars().all(|ch| matches!(ch, ' ' | '\t')))
+        };
+        let apart = (args.seps.iter()).all(|sep| blank(&sep.prefix) && blank(&sep.suffix));
+        let moves = |(pc, inert): &(&Option<ArgumentPostCondition>, bool)| pc.is_none() || *inert;
+        let mut fix = vec![];
+        if apart && pcs.iter().all(moves) && (own.is_none() || pcs.len() == 1) {
+            let line = !ctx.line && ctx.block && !ctx.dots;
+            let line = self.level(ctx.depth).filter(|_| line);
+            let line = line.map(|indent| format!("{}{indent}", self.line_break(command.start)));
+            let keyword = rule.expected(&kw).unwrap_or(kw.text.clone());
+            let mut from = own.map_or(kw.start + kw.text.len(), |pc| pc.end);
+            for (i, (pc, _)) in pcs.iter().enumerate() {
+                let arg = i
+                    .checked_sub(1)
+                    .map_or(args.start, |i| args.seps[i].suffix.end);
+                let head = match &line {
+                    _ if i == 0 => String::new(),
+                    Some(line) if self.room == 0 => {
+                        self.breaks.push(self.base + from);
+                        format!("{line}{keyword}")
+                    }
+                    _ => {
+                        self.room = self.room.saturating_sub(1);
+                        format!(" {keyword}")
+                    }
+                };
+                if let Some(pc) = pc {
+                    let blanks = !cos::gap_units(self.slice(pc.start + 1..pc.end)).is_empty();
+                    // A blank in a command's condition is ERROR #1002 outside parentheses.
+                    let wrap = blanks || spaced(pc) || own.is_some() && !pc.ops.is_empty();
+                    let (open, close) = if wrap { ("(", ")") } else { ("", "") };
+                    let colon = if own.is_some() { "&&" } else { ":" };
+                    let target = self.slice(arg..pc.start);
+                    fix.push(self.edit(from..pc.start + 1, format!("{head}{colon}{open}")));
+                    fix.push(self.edit(pc.end..pc.end, format!("{close} {target}")));
+                } else if i > 0 {
+                    fix.push(self.edit(from..arg, format!("{head} ")));
+                }
+                from = args.seps.get(i).map_or(command.end, |sep| sep.prefix.start);
+            }
+        }
+        for pc in pcs.iter().filter_map(|(pc, _)| pc.as_ref()) {
+            let (kind, colon) = (
                 TypeErrorKind::ArgumentPostconditional,
-                pc.start..pc.end,
                 pc.start..pc.start + 1,
-                None,
             );
+            self.report_fix(kind, pc.start..pc.end, colon, fix.clone());
         }
     }
 
-    // What `kw`, an `If`, `Else` or `For`, governs: a block, or the rest of its line.
-    fn governed(&mut self, kw: KeywordUse, body: Option<&Ranged<Block>>, ctx: Ctx) {
+    // What `kw`, an `If`, `Else` or `For`, governs: a block, or the rest of its line. `end` is a
+    // `For`'s.
+    fn governed(
+        &mut self,
+        kw: KeywordUse,
+        body: Option<&Ranged<Block>>,
+        end: Option<usize>,
+        mut ctx: Ctx,
+    ) {
         if self.style.rules.allow_braceless_control_flow == Some(false)
             && body.and_then(close_brace_of).is_none()
         {
             let kind = TypeErrorKind::BracelessControlFlow { keyword: kw.full };
             let at = kw.start..kw.start + kw.text.len();
-            self.report(kind, at.clone(), at, None);
+            let fix = end.map_or(vec![], |end| self.for_braces(body, kw.start..end, ctx));
+            ctx.braced |= !fix.is_empty();
+            self.report_fix(kind, at.clone(), at, fix);
         }
         if let Some(body) = body {
             self.block(body, ctx);
         }
+    }
+
+    // A brace-less `For`'s block, with what the style's rules ask of it once it stands.
+    fn for_braces(
+        &mut self,
+        body: Option<&Ranged<Block>>,
+        Span { start: from, end }: Span,
+        ctx: Ctx,
+    ) -> Vec<Option<Edit>> {
+        let commands: Vec<_> = match body.map(|body| &**body) {
+            Some(Block::Command(commands)) => commands.items.iter().collect(),
+            _ => vec![],
+        };
+        let start = body.map_or(end, |body| body.start);
+        let gap = start..commands.first().map_or(end, |first| first.start);
+        let blank = self.units(gap.clone());
+        let blank = blank.is_some_and(|units| units.iter().all(is_blank));
+        // IRIS ends a brace-less `For` with its line (measured: one whose text continues on the
+        // next line is refused, and compiles once it has its block), and an `Else` on the next
+        // line is read as part of an `If` on this one.
+        let ends = self.base + end <= self.line(from).end;
+        if ctx.braced || ctx.dots || !blank || !ends {
+            return vec![];
+        }
+        let side = |wanted: Option<bool>, depth| match wanted {
+            Some(true) if !ctx.line => {
+                let indent = self.level(depth).filter(|_| ctx.block)?;
+                Some(format!("{}{indent}", self.line_break(start)))
+            }
+            _ => Some(" ".to_string()),
+        };
+        let (open, close) = (self.style.rules.open_brace, self.style.rules.close_brace);
+        let Some(before) = side(open.and_then(|b| b.newline_before), ctx.depth) else {
+            return vec![];
+        };
+        if commands.is_empty() {
+            return vec![self.edit(end..end, format!("{before}{{ }}"))];
+        }
+        let after = side(open.and_then(|b| b.newline_after), ctx.depth + 1);
+        let close = side(close.and_then(|b| b.newline_before), ctx.depth);
+        let (Some(after), Some(close)) = (after, close) else {
+            return vec![];
+        };
+        let found = std::mem::take(&mut self.findings);
+        let inner = Ctx {
+            depth: ctx.depth + 1,
+            in_loop: true,
+            ..ctx
+        };
+        self.commands(&commands, inner);
+        let found = std::mem::replace(&mut self.findings, found);
+        if close == " " && self.behind_call(self.base + end) {
+            return vec![];
+        }
+        let mut fix = vec![self.edit(gap, format!("{before}{{{after}"))];
+        let mut split = None;
+        for finding in found {
+            let code = finding.kind.code();
+            let layout = ["S8215", "S4933", "S3627", "S9048", "S5260"].contains(&code);
+            if layout && finding.edits.is_empty() {
+                return vec![];
+            }
+            // A command split into lines, once: each of its arguments' findings carries the whole split.
+            let first = finding.edits.first().map(|edit| edit.start);
+            let lines = code == "S6307" && finding.edits.iter().any(|e| e.text.contains('\n'));
+            if layout || code == "S2684" || lines && split != first {
+                split = first.filter(|_| lines);
+                fix.extend(finding.edits.into_iter().map(Some));
+            }
+        }
+        fix.push(self.edit(end..end, format!("{close}}}")));
+        fix
     }
 
     fn block(&mut self, block: &Ranged<Block>, ctx: Ctx) {
@@ -811,8 +1085,9 @@ impl<'a> Pass<'a> {
         }
     }
 
-    // `Else`, `ElseIf` or `Catch` (`keyword`, at `kw`) after the block whose `}` is at `close`.
-    fn chain<K>(&mut self, close: Option<usize>, kw: &Ranged<K>, keyword: &'static str, ctx: Ctx) {
+    // `Else`, `ElseIf` or `Catch` (`keyword`, at `kw`) after `block`.
+    fn chain<K>(&mut self, block: &Ranged<Block>, kw: &Ranged<K>, keyword: &'static str, ctx: Ctx) {
+        let close = close_brace_of(block);
         self.comments(close.map_or(kw.start, |close| close + 1), ctx.depth);
         self.indentation(kw.start..kw.end, ctx.depth);
         let rules = self.style.rules.close_brace;
@@ -983,6 +1258,83 @@ fn described(ws: &str, unit: &str, found: bool) -> String {
         (0, n) => name(n, !tab),
         _ => "spaces and tabs".to_string(),
     }
+}
+
+// Whether `operand` is a macro call left as written, whose text may be a whole expression
+// (measured: with `#define Cmp ##expression("n < 3")`, `x && $$$Cmp` is `(x && n) < 3`).
+fn computed(operand: &impl tygr::Print) -> bool {
+    let text = operand.print();
+    text.trim_start_matches(['\'', '-', '+']).starts_with("$$$")
+}
+
+// Whether a blank or a comment stands beside an operator of `expr`, outside parentheses.
+fn spaced<B, I: Deref<Target = str>>(expr: &GenericExpr<B, I>) -> bool {
+    fn unary<B>(expr: &OpsExpr<B>) -> bool {
+        matches!(expr, OpsExpr::Prefixed { op, remaining } if !op.suffix.is_empty() || unary(remaining))
+    }
+    unary(&expr.base)
+        || expr.ops.iter().any(|op| match &**op {
+            InfixOperation::Other { op, rhs } => {
+                !op.prefix.is_empty() || !op.suffix.is_empty() || unary(rhs)
+            }
+            InfixOperation::Match { op, .. } => !op.prefix.is_empty() || !op.suffix.is_empty(),
+        })
+}
+
+fn plain_ref(entry: &LegacyEntryRef) -> bool {
+    let plain = |routine: &cos::ExtendedRoutineReference| {
+        routine.extension.is_none() && matches!(routine.name, AllowIndirection::Plain(_))
+    };
+    match entry {
+        LegacyEntryRef::Label(to) => {
+            let label = matches!(*to.label, AllowIndirection::Plain(_)) && to.offset.is_none();
+            label && to.routine.as_ref().is_none_or(plain)
+        }
+        LegacyEntryRef::Routine(routine) => plain(routine),
+    }
+}
+
+// Whether IRIS evaluates nothing of a `Do` argument before its postconditional (measured: `Do
+// Sub(nope):0` raises <UNDEFINED>, `Do Sub(.nope):0` and `Do Sub(1):0` run).
+fn inert(entry: &EntryRefAndArgs) -> bool {
+    let literal = |arg: &Ranged<Option<MthArg>>| match &**arg {
+        Some(MthArg::Expr { expr, expand }) => {
+            let atom = expr.as_atomic().filter(|_| expand.is_none());
+            matches!(atom, Some(AtomicExpr::Number(_) | AtomicExpr::String(_)))
+        }
+        Some(MthArg::ByRef { target, .. }) => {
+            target.as_variable().is_some_and(|name| name.subs.is_none())
+        }
+        None => true,
+    };
+    let args = match entry {
+        EntryRefAndArgs::Legacy { proc, args } if plain_ref(proc) => args.as_ref(),
+        EntryRefAndArgs::Expression(cos::MethodOrFuncCallExpr::SelfMethod { args, .. }) => {
+            Some(&**args)
+        }
+        _ => return false,
+    };
+    args.is_none_or(|args| args.items.iter().all(literal))
+}
+
+// `ctx` for each line, given as whether it is dotted and whether it holds no command but a
+// `#dim` without a value (measured: dotted lines below one stay the block of the `Do` above it).
+fn dots_below(lines: impl Iterator<Item = (bool, bool)>, ctx: Ctx) -> Vec<Ctx> {
+    let lines: Vec<_> = lines.collect();
+    let mut dots = ctx.dots;
+    let above = |&(dotted, silent): &(bool, bool)| {
+        let ctx = Ctx { dots, ..ctx };
+        dots = dotted || silent && dots;
+        ctx
+    };
+    let mut above: Vec<_> = lines.iter().rev().map(above).collect();
+    above.reverse();
+    above
+}
+
+fn silent<S>(line: &cos::CommandLine<S>) -> (bool, bool) {
+    let dim = |c: &Ranged<Command>| matches!(&**c, Command::Dim(dim) if dim.default.is_none());
+    (!line.periods.is_empty(), commands_of(line).all(dim))
 }
 
 fn commands_of<S>(line: &cos::CommandLine<S>) -> impl Iterator<Item = &Ranged<Command>> {

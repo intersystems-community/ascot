@@ -1717,7 +1717,11 @@ fn check_get<'a>(
     }
 }
 
-fn stored_or(env: &CodeEnv<'_>, ty: &str, default: Ty) -> Result<PowerTy, QuasiTypeError> {
+pub(super) fn stored_or(
+    env: &CodeEnv<'_>,
+    ty: &str,
+    default: Ty,
+) -> Result<PowerTy, QuasiTypeError> {
     let datatype = default == Ty::EmptyStr
         || matches!(default, Ty::OREF(cls) if env.is_datatype(cls.name()).unwrap_or(true));
     Ok(if datatype { ty.into() } else { Ty::Any.into() })

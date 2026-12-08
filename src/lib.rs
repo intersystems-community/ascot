@@ -236,7 +236,7 @@ struct CachedCheck {
     line_filters: diagnostic_filter::LineFilters,
     // Every style finding that has a fix, with its edit, in the edits' order; two may overlap.
     // Shared, since every lookup of the document clones its check.
-    fixes: Arc<[(Diagnostic, format::Edit)]>,
+    fixes: Arc<[(Diagnostic, Vec<format::Edit>)]>,
 }
 
 #[derive(Default)]
@@ -1013,8 +1013,8 @@ impl WorkspaceStruct {
         let lines = std::mem::take(&mut checked.line_filters);
         let shown = |diagnostic| self.diagnostic_filter.apply(&lines, diagnostic);
         let fixes = checked.fixes.iter();
-        let fix = |(found, edit): &(Diagnostic, format::Edit)| {
-            Some((shown(found.clone())?, edit.clone()))
+        let fix = |(found, edits): &(Diagnostic, Vec<format::Edit>)| {
+            Some((shown(found.clone())?, edits.clone()))
         };
         checked.fixes = fixes.filter_map(fix).collect();
         checked.diagnostics = (checked.diagnostics.into_iter().filter_map(shown)).collect();
@@ -1022,7 +1022,7 @@ impl WorkspaceStruct {
     }
 
     // The fixes a host is shown of `uri`, whose text is `text`: `all` when it makes every one.
-    fn fixes(&self, uri: &str, text: &str, all: bool) -> Vec<(Diagnostic, format::Edit)> {
+    fn fixes(&self, uri: &str, text: &str, all: bool) -> Vec<(Diagnostic, Vec<format::Edit>)> {
         let limit = match DocKind::from_uri(uri) {
             Some(DocKind::Cls) => format::CLASS_LINE,
             _ => format::ROUTINE_LINE,
@@ -1368,9 +1368,7 @@ impl bindings::GuestWorkspace for Workspace {
         if this.ensure_details(&uri).is_err() {
             return Some(vec![]);
         }
-        let mut edits: Vec<_> = fixes.iter().map(|(_, edit)| edit).collect();
-        // Of two edits that overlap, one run makes the first.
-        edits.dedup_by(|next, kept| next.start < kept.end);
+        let edits = format::made(&fixes);
         Some(edits.iter().map(|edit| edit.text_edit(&olc)).collect())
     }
 
@@ -1385,12 +1383,15 @@ impl bindings::GuestWorkspace for Workspace {
         let fixes = this.fixes(&uri, &text, false);
         (fixes.iter())
             .filter(|(found, _)| found.range.start <= range.end && range.start <= found.range.end)
-            .map(|(diagnostic, edit)| bindings::CodeAction {
+            .map(|(diagnostic, edits)| bindings::CodeAction {
                 title: diagnostic.message.clone(),
                 kind: Some("quickfix".to_string()),
                 diagnostics: vec![diagnostic.clone()],
                 edit: Some(bindings::WorkspaceEdit {
-                    changes: vec![(uri.clone(), vec![edit.text_edit(&olc)])],
+                    changes: vec![(
+                        uri.clone(),
+                        edits.iter().map(|edit| edit.text_edit(&olc)).collect(),
+                    )],
                 }),
             })
             .collect()
@@ -3781,6 +3782,21 @@ SELECT 1
     }
 
     #[test]
+    fn a_quick_fix_holds_every_edit_of_its_fix() {
+        let workspace = styled(r#"{"command": {"allowPostconditionOnArgument": false}}"#);
+        let uri = "Fix.mac".to_string();
+        let text = "ROUTINE Fix\nRun(x)\n do Step:x\n quit\nStep quit\n";
+        workspace.open(uri.clone(), text.to_string());
+        let actions = workspace.code_actions(uri.clone(), bindings::Range::point((2, 9).into()));
+        assert_eq!(actions.len(), 1, "{actions:?}");
+        let edits = &actions[0].edit.as_ref().unwrap().changes[0].1;
+        assert_eq!(edits.len(), 2, "{edits:?}");
+        let fixed = text.replace("do Step:x", "do:x Step");
+        assert_eq!(format::apply(text, edits), fixed);
+        assert_eq!(workspace.format(uri).as_ref(), Some(edits));
+    }
+
+    #[test]
     fn near_the_length_limit_formatting_counts_what_a_lines_edits_remove_and_a_quick_fix_does_not()
     {
         let workspace = styled(r#"{"spaceAfterComma": true, "indent": {"unit": "    "}}"#);
@@ -4528,6 +4544,32 @@ SELECT 1
         let range = span(expands_to.location.range);
         assert_eq!(expands_to.location.uri, "Lib.inc", "{diagnostics:?}");
         assert_eq!(range, ((2, 4), (2, 19)), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn a_syntax_error_at_the_end_of_a_line_is_located_in_the_document() {
+        let diagnostics = diagnostics_for(&[
+            ("Main.mac", "ROUTINE Main\n#include Lib\n set x = (\n"),
+            (
+                "Lib.inc",
+                "ROUTINE Lib [Type=INC]\n#define A 1\n#define B 2\n#define C 3\n",
+            ),
+        ]);
+        let [error] = diagnostics.as_slice() else {
+            panic!("{diagnostics:?}")
+        };
+        assert_eq!(span(error.range), ((3, 0), (3, 0)), "{diagnostics:?}");
+        let diagnostics = diagnostics_for(&[
+            (
+                "Main.mac",
+                "ROUTINE Main\n#include Lib\n set x = \"abc\n quit\n",
+            ),
+            ("Lib.inc", "ROUTINE Lib [Type=INC]\n#define A 1\n"),
+        ]);
+        let [error] = diagnostics.as_slice() else {
+            panic!("{diagnostics:?}")
+        };
+        assert_eq!(span(error.range), ((2, 13), (2, 13)), "{diagnostics:?}");
     }
 
     // Both land right after the closing brace; the `end while` one used to be pushed one

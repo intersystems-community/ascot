@@ -757,7 +757,9 @@ impl SetTarget {
     }
 }
 
-pub type PostCondition = Ranged<Prefix<StringEq!(":"), ExpressionAfterColon>>;
+pub type PostCondition<E = ExpressionAfterColon> = Ranged<Prefix<StringEq!(":"), E>>;
+
+pub type ArgumentPostCondition = PostCondition<ExpressionAfterArgument>;
 
 #[derive(Grammar)]
 pub struct GlobalRef {
@@ -1341,7 +1343,7 @@ pub enum MergeArgument {
 #[derive(Grammar)]
 pub struct DoArgument {
     pub entry_ref: DoTarget,
-    pub pc: Option<PostCondition>,
+    pub pc: Option<ArgumentPostCondition>,
 }
 
 // What `Do` runs: an entry reference, or `$Case(x, value:entry, ..., :entry)` choosing one, each
@@ -1376,7 +1378,7 @@ pub struct DoCaseArm {
 #[derive(Grammar)]
 pub struct GoToArg {
     pub location: AllowCase<Location>,
-    pub pc: Option<PostCondition>,
+    pub pc: Option<ArgumentPostCondition>,
 }
 
 #[derive(Grammar)]
@@ -4264,7 +4266,7 @@ impl TryFrom<StringOf1<IsAlphabetic>> for UnknownCommand {
 #[derive(Grammar)]
 pub struct XecuteArg {
     pub arg: XecuteArgEnum,
-    pub pc: Option<PostCondition>,
+    pub pc: Option<ArgumentPostCondition>,
 }
 
 #[derive(Grammar)]
@@ -6890,6 +6892,19 @@ impl Deref for ExpressionAfterColon {
     }
 }
 
+// An argument's postconditional takes blanks behind its colon and before an operator, which a
+// command's does not (measured: `Do Step:x > 2` runs; `Do:x > 2 Step` is ERROR #1002).
+#[derive(Grammar)]
+pub struct ExpressionAfterArgument(GenericExpr<SGap, SGap>);
+
+impl Deref for ExpressionAfterArgument {
+    type Target = GenericExpr<SGap, SGap>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 #[derive(Grammar)]
 pub struct GenericExpr<BeforeFirst = (), BetweenInfix = MGap> {
     pub base: Ranged<OpsExpr<BeforeFirst>>,
@@ -6903,7 +6918,9 @@ impl Expr {
             _ => None,
         }
     }
+}
 
+impl<BeforeFirst, BetweenInfix> GenericExpr<BeforeFirst, BetweenInfix> {
     // The one atom this is, under no operator and in no parentheses.
     pub fn as_atomic(&self) -> Option<&AtomicExpr> {
         if !self.ops.is_empty() {

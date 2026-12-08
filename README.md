@@ -162,8 +162,9 @@ the `command`, `function` and `variable` rules give them, a list's commas take
 the spacing of `spaceAfterComma`, a block's braces, its first command and
 an `Else`, `ElseIf` or `Catch` after it go
 on a line of their own or not as `openBrace` and `closeBrace` say, and each
-line sits at the depth `indent` gives it. Keywords, commas and indentation are fixed
-anywhere. A line is added or removed only where no `Label+offset` can reach: in
+line sits at the depth `indent` gives it. A finding of another
+rule is fixed where [STYLE.md](STYLE.md#what-format-fixes) gives it a fix. A fix
+that keeps its line is made anywhere. A line is added or removed only where no `Label+offset` can reach: in
 a class, in a method that is a procedure block, unless a method that is none
 comes after it by name; in a routine, in a procedure that no label, command
 line or comment line outside a procedure follows (a `#;` or `##;` comment, a

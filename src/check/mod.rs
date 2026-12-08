@@ -1327,7 +1327,7 @@ impl CheckCommandInner for cos::Command {
                             cos::DoTarget::Plain(entry_ref) => Ok(entry_ref.check(env, flow)?),
                             cos::DoTarget::Case(case) => check_do_case(env, flow, case),
                             cos::DoTarget::Macro(call) => {
-                                check_macro_call(call, env, flow).map(drop)
+                                check_macro_call(call, false, env, flow).map(drop)
                             }
                         })?;
                     }
@@ -1384,57 +1384,61 @@ impl CheckCommandInner for cos::Command {
                         .as_ref()
                         .ok_or_else(|| unimplemented("Goto without arguments"))?
                         .deref();
-                    let [GoToArg { location, pc }] = args.items(env).as_slice() else {
-                        return Err(unimplemented("Only goto with exactly one arg is supported"));
-                    };
-                    check_pc(pc, env, flow, |flow| match location {
-                        AllowCase::Plain(cos::Location(location)) => {
-                            // A block's Goto must name a line the compiler can place: a label of
-                            // the block, or another routine's entry. An indirect name or an
-                            // offset is known only when the line runs.
-                            let indirect = ("An indirect GOTO", "ERROR #1049");
-                            match location {
-                                AllowIndirection::Plain(location) => {
-                                    if let LegacyEntryRef::Label(lor) = location.deref()
-                                        && lor.routine.is_none()
-                                    {
-                                        let refused = match (lor.label.deref(), &lor.offset) {
-                                            (AllowIndirection::Indirection(_), _) => Some(indirect),
-                                            (_, Some(_)) => {
-                                                Some(("A GOTO with a line offset", "<NOLINE>"))
-                                            }
-                                            _ => None,
-                                        };
-                                        if let Some((what, iris)) = refused {
-                                            refused_in_block(env, what, iris, flow.range());
-                                        }
-                                        let label = lor.label.print();
-                                        if env.goto_leaves_block(&label) {
-                                            return Err(
-                                                TypeErrorKind::GotoOutOfBlock { label }.into()
-                                            );
-                                        }
-                                        // A nested label reached by Goto returns for the body.
-                                        if let Some(entry) = env.label_entry(&label)
-                                            && entry.nested
+                    // Measured: IRIS takes the arguments one by one, each under its own condition.
+                    (args.items(env).into_iter()).try_for_each(|GoToArg { location, pc }| {
+                        check_pc(pc, env, flow, |flow| match location {
+                            AllowCase::Plain(cos::Location(location)) => {
+                                // A block's Goto must name a line the compiler can place: a label of
+                                // the block, or another routine's entry. An indirect name or an
+                                // offset is known only when the line runs.
+                                let indirect = ("An indirect GOTO", "ERROR #1049");
+                                match location {
+                                    AllowIndirection::Plain(location) => {
+                                        if let LegacyEntryRef::Label(lor) = location.deref()
+                                            && lor.routine.is_none()
                                         {
-                                            flow.share_output(&entry.output);
+                                            let refused = match (lor.label.deref(), &lor.offset) {
+                                                (AllowIndirection::Indirection(_), _) => {
+                                                    Some(indirect)
+                                                }
+                                                (_, Some(_)) => {
+                                                    Some(("A GOTO with a line offset", "<NOLINE>"))
+                                                }
+                                                _ => None,
+                                            };
+                                            if let Some((what, iris)) = refused {
+                                                refused_in_block(env, what, iris, flow.range());
+                                            }
+                                            let label = lor.label.print();
+                                            if env.goto_leaves_block(&label) {
+                                                return Err(TypeErrorKind::GotoOutOfBlock {
+                                                    label,
+                                                }
+                                                .into());
+                                            }
+                                            // A nested label reached by Goto returns for the body.
+                                            if let Some(entry) = env.label_entry(&label)
+                                                && entry.nested
+                                            {
+                                                flow.share_output(&entry.output);
+                                            }
                                         }
+                                        let _ =
+                                            check_legacy_label_call(env, flow, location, &None)?;
                                     }
-                                    let _ = check_legacy_label_call(env, flow, location, &None)?;
+                                    AllowIndirection::Indirection(indir) => {
+                                        let (what, iris) = indirect;
+                                        refused_in_block(env, what, iris, flow.range());
+                                        let _ = indir.to_ty(env, flow)?;
+                                    }
                                 }
-                                AllowIndirection::Indirection(indir) => {
-                                    let (what, iris) = indirect;
-                                    refused_in_block(env, what, iris, flow.range());
-                                    let _ = indir.to_ty(env, flow)?;
-                                }
+                                Ok(flow.handle_void()?)
                             }
-                            Ok(flow.handle_void()?)
-                        }
-                        AllowCase::Case(_, kw, cases) => {
-                            report_style(env, [kw.spelled()], &[]);
-                            check_goto_case(env, flow, cases)
-                        }
+                            AllowCase::Case(_, kw, cases) => {
+                                report_style(env, [kw.spelled()], &[]);
+                                check_goto_case(env, flow, cases)
+                            }
+                        })
                     })
                 })
             }
@@ -1920,6 +1924,22 @@ impl CheckCommandInner for cos::Command {
                     Ok(())
                 })
             }
+            cos::Command::CallMacro(x)
+                if let Some((origins, [target, inputs @ ..])) = dictionary_command(x, env) =>
+            {
+                env.unstyle(x.name.0.start);
+                for origin in &inputs[..origins] {
+                    let (origin, env) = macro_arg_as_target(origin, env)?;
+                    if let Some(Left(local)) = check_target(&origin, &env, flow)? {
+                        flow.invalidate_output(local, Ty::Any.into())?;
+                    }
+                }
+                for input in &inputs[origins..] {
+                    check_macro_arg_as_expr(input, None, env, flow)?;
+                }
+                let (target, env) = macro_arg_as_target(target, env)?;
+                check_set_target(&target, Ty::Any.into(), env.range(&target), &env, flow)
+            }
             cos::Command::CallMacro(x) => {
                 env.unstyle(x.name.0.start);
                 // Its body is not read, and may set a variable it is given.
@@ -1931,7 +1951,7 @@ impl CheckCommandInner for cos::Command {
                         flow.invalidate_output(Local::bare(name), Ty::Any.into())?;
                     }
                 }
-                check_macro_call(x, env, flow).map(drop)
+                check_macro_call(x, true, env, flow).map(drop)
             }
             cos::Command::ESQL(_, statement, _) => {
                 env.sql(flow.range());
@@ -2340,24 +2360,35 @@ fn split_on_conjunction<'a, X: Grammar, Y: Grammar>(
             if_true.split_on(ty.into_inner(), report_always)
         }))
     }
-    let conjuncts: Option<Vec<_>> = expr
-        .ops
-        .iter()
-        .map(|op| match op.deref() {
-            InfixOperation::Other { op, rhs } if matches!(op.deref(), cos::Operator::LA(_)) => {
-                Some(rhs)
-            }
-            _ => None,
-        })
-        .collect();
-    let Some(conjuncts) = conjuncts.filter(|conjuncts| !conjuncts.is_empty()) else {
+    // The `&&`s that end the expression join what stands before them: operators run from left to
+    // right, so `a = 1 && b` is `(a = 1) && b`.
+    let conjuncts = expr.ops.iter().rev().map_while(|op| match op.deref() {
+        InfixOperation::Other { op, rhs } if matches!(op.deref(), cos::Operator::LA(_)) => {
+            Some(rhs)
+        }
+        _ => None,
+    });
+    let conjuncts: Vec<_> = conjuncts.collect();
+    if conjuncts.is_empty() {
         let whole = *expr.deref();
         let ty = expr.to_ranged_power_ty(env, if_true)?;
         return split(ty, &|| whole.print(), env, if_true, report_always);
+    }
+    let head = &expr.ops[..expr.ops.len() - conjuncts.len()];
+    let text = || expr.base.print() + &head.iter().map(Print::print).collect::<String>();
+    let range = || {
+        env.range(&Ranged::new(
+            expr.start,
+            (),
+            head.last().map_or(expr.base.end, |op| op.end),
+        ))
     };
-    let ty = expr.base.to_ranged_power_ty(env, if_true)?;
-    let mut if_false = split(ty, &|| expr.base.print(), env, if_true, report_always)?;
-    let mut conjuncts = conjuncts.into_iter();
+    let ty = if_true.with_range(range(), |flow| {
+        let ty = operate(&expr.base, head, env, flow);
+        ty.map_err(|err| err.with_expr_text(text).into_error(range))
+    })?;
+    let mut if_false = split(ty, &text, env, if_true, report_always)?;
+    let mut conjuncts = conjuncts.into_iter().rev();
     while let Some(rhs) = conjuncts.next().filter(|_| if_true.is_live()) {
         let ty = rhs.to_ranged_power_ty(env, if_true)?;
         let flow = split(ty, &|| rhs.print(), env, if_true, report_always)?;
@@ -2366,8 +2397,8 @@ fn split_on_conjunction<'a, X: Grammar, Y: Grammar>(
     Ok(if_false)
 }
 
-fn check_pc<'a>(
-    pc: &Option<cos::PostCondition>,
+fn check_pc<'a, X: Grammar, Y: Grammar>(
+    pc: &Option<cos::PostCondition<impl Deref<Target = GenericExpr<X, Y>>>>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
     and_then: impl FnOnce(&mut Flow<'a>) -> Result<(), QuasiTypeError>,
@@ -3069,33 +3100,42 @@ impl<X: Grammar, Y> CheckExprInner for GenericExpr<X, Y> {
         env: &CodeEnv<'a>,
         flow: &mut Flow<'a>,
     ) -> Result<PowerTy, QuasiTypeError> {
-        let mut ty = self.base.to_ranged_power_ty(env, flow)?;
-        let start = ty.start;
-        let mut prev_class = None;
-        // Only the first operand is a single node with its own literal text — once an operator
-        // has run, the accumulated `ty` is a synthesized value spanning multiple nodes.
-        let mut lhs_text: Option<&dyn Fn() -> String> = Some(&|| self.base.print());
-        for op in &self.ops {
-            let end = op.end;
-            let class = precedence_of(op.deref());
-            // Only a lower-precedence operator immediately followed by a higher-precedence
-            // one actually diverges from math convention (`+` then `*` regroups under
-            // left-to-right evaluation; `*` then `+` doesn't, since the multiplication is
-            // already a complete sub-expression by the time the addition sees it).
-            if let (Some(prev), Some(class)) = (prev_class, class)
-                && prev < class
-            {
-                flow.add_soft_diagnostic(TypeErrorKind::MixedPrecedence.into());
-            }
-            prev_class = class;
-            ty = Ranged::new(
-                start,
-                check_infix(ty, lhs_text.take(), op.deref(), env, flow)?,
-                end,
-            );
-        }
-        Ok(ty.into_inner())
+        Ok(operate(&self.base, &self.ops, env, flow)?.into_inner())
     }
+}
+
+fn operate<'a, X: Grammar, Y>(
+    base: &Ranged<OpsExpr<X>>,
+    ops: &[Ranged<InfixOperation<Y>>],
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<Ranged<PowerTy>, QuasiTypeError> {
+    let mut ty = base.to_ranged_power_ty(env, flow)?;
+    let start = ty.start;
+    let mut prev_class = None;
+    // Only the first operand is a single node with its own literal text — once an operator
+    // has run, the accumulated `ty` is a synthesized value spanning multiple nodes.
+    let mut lhs_text: Option<&dyn Fn() -> String> = Some(&|| base.print());
+    for op in ops {
+        let end = op.end;
+        let class = precedence_of(op.deref());
+        // Only a lower-precedence operator immediately followed by a higher-precedence
+        // one actually diverges from math convention (`+` then `*` regroups under
+        // left-to-right evaluation; `*` then `+` doesn't, since the multiplication is
+        // already a complete sub-expression by the time the addition sees it).
+        if let (Some(prev), Some(class)) = (prev_class, class)
+            && prev < class
+        {
+            flow.add_soft_diagnostic(TypeErrorKind::MixedPrecedence.into());
+        }
+        prev_class = class;
+        ty = Ranged::new(
+            start,
+            check_infix(ty, lhs_text.take(), op.deref(), env, flow)?,
+            end,
+        );
+    }
+    Ok(ty)
 }
 
 // Loosest to tightest, matching conventional math/language precedence — never ObjectScript's
@@ -3947,40 +3987,57 @@ impl CheckExprInner for MacroCallStruct {
     ) -> Result<PowerTy, QuasiTypeError> {
         // Anything reaching here survived expansion: a compile-time macro (see
         // `MacroDefinition::is_compile_time`) or an undefined one.
-        check_macro_call(self, env, flow)
+        check_macro_call(self, false, env, flow)
     }
 }
 
 // Measured on IRIS 2026.2: the helpers named here paste their arguments back as run-time code,
 // an omitted one included, which `$$GetSimpleMessage` then refuses; `macroText` evaluates a
-// blank one and fails; `macroERRORCODE` is its argument alone.
+// blank one and fails; `macroERRORCODE` is its argument alone; `macroGetMessage` is its fourth
+// where no message is stored.
 fn check_macro_call<'a>(
     call: &MacroCallStruct,
+    command: bool,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<PowerTy, QuasiTypeError> {
     let name = call.name.print();
     match env.macro_definition(&name) {
-        Some(def) if def.splices_text() => Ok(Ty::Any.into()),
+        // Its code may read or set any variable.
+        Some(def) if def.unreadable(command) => {
+            env.soft_diagnostic(TypeErrorKind::ComputedMacro.at(env.range(&call.name.0)));
+            if command {
+                flow.forget_all()?;
+            } else {
+                flow.mark_incomplete();
+            }
+            Ok(Ty::Any.into())
+        }
         Some(def) => {
             let helper = def.helper().unwrap_or_default();
+            let in_call = ["macroERROR^%occMsgXML", "macroEMBEDERROR^%occMsgXML"].contains(&helper);
             let (ty, omitted): (Option<PowerTy>, fn(&str) -> bool) = match helper {
-                "macroERROR^%occMsgXML" | "macroEMBEDERROR^%occMsgXML" => {
-                    (Some("%Status".into()), |arg| arg.trim().is_empty())
-                }
+                _ if in_call => (Some("%Status".into()), |arg| arg.trim().is_empty()),
                 "macroText^%occMessages" => (Some("%String".into()), str::is_empty),
                 "macroGetSimpleMessage^%occMsgXML" => (Some("%String".into()), |_| false),
+                "" => (None, |arg| arg.trim().is_empty()),
                 _ => (None, |_| false),
             };
+            let args = call.args.as_ref().map_or(&[][..], |args| &args.items);
             let mut given = Vec::new();
-            for (at, arg) in (call.args.iter().flat_map(|args| &args.items)).enumerate() {
-                if at == 0 || !omitted(&arg.print()) {
-                    given.push(check_macro_arg_as_expr(arg, env, flow)?);
+            for (at, arg) in args.iter().enumerate() {
+                if at == 0 && !helper.is_empty() || !omitted(&arg.print()) {
+                    let in_call = in_call.then_some(at + 1 == args.len());
+                    given.push(check_macro_arg_as_expr(arg, in_call, env, flow)?);
                 }
             }
             Ok(match ty {
                 None if helper == "macroERRORCODE^%occMsgXML" && given.len() == 1 => {
                     given.remove(0).into()
+                }
+                None if helper == "macroGetMessage^%occMsgXML" => {
+                    let default = given.into_iter().nth(3).unwrap_or("%String".into());
+                    builtins::stored_or(env, "%String", default)?
                 }
                 ty => ty.unwrap_or(Ty::Any.into()),
             })
@@ -3993,21 +4050,66 @@ fn check_macro_call<'a>(
     }
 }
 
+// The arguments of a class-dictionary command, and how many of those behind the first are an
+// origin. Measured on IRIS 2026.2 in 501 runs: the command leaves its first argument defined and
+// reads the others, but an origin, which it sets when that is undefined and the member inherited.
+fn dictionary_command<'c>(
+    call: &'c MacroCallStruct,
+    env: &CodeEnv<'_>,
+) -> Option<(usize, &'c [Ranged<cos::MacroArg>])> {
+    let name = call.name.print();
+    let origins = match name.as_str() {
+        "comClassKeyGetLvar" | "comMemberKeyGetLvar" | "comSubMemberKeyGetLvar" => 0,
+        "comMemberKeyGetLO" | "comSubMemberKeyGetLO" => 1,
+        _ => return None,
+    };
+    let args = call.args.as_ref()?.items.as_slice();
+    let def = env.macro_definition(&name)?;
+    (def.sets_keyword_default() && def.params.as_ref()?.len() == args.len())
+        .then_some((origins, args))
+}
+
+// The `Set` target a macro argument is, with the env that places it in the document.
+fn macro_arg_as_target<'a>(
+    arg: &Ranged<cos::MacroArg>,
+    env: &CodeEnv<'a>,
+) -> Result<(Ranged<SetTarget>, CodeEnv<'a>), QuasiTypeError> {
+    let target = <MGapXMGap<Ranged<SetTarget>>>::parse(&arg.print());
+    let target = target.map_err(|_| TypeErrorKind::InvalidMacroArgument {
+        reason: "expected a variable to set".into(),
+    })?;
+    Ok((target.into_inner(), env.shifted(arg.start)))
+}
+
 // A macro argument is raw text (it is also substituted verbatim into a `#define` body), so it
-// is re-parsed as an expression here, which the env shifted to its start places in the document.
+// is re-parsed as an expression here, which the env shifted to its start places in the document;
+// `in_call` it is the argument of a call the helper pastes it into, by reference too, and spread
+// (`args...`) where it is the last (`Some(true)`).
 fn check_macro_arg_as_expr<'a>(
     arg: &Ranged<cos::MacroArg>,
+    in_call: Option<bool>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<Ty, QuasiTypeError> {
-    let expr = ExprEntry::parse(&arg.print()).map_err(|_| {
+    let text = arg.print();
+    let parsed = if let Some(last) = in_call {
+        let arg = <MGapXMGap<Ranged<cos::MthArg<cos::Ellipsis>>>>::parse(&text).ok();
+        arg.filter(|_| last || !text.trim_end().ends_with("..."))
+            .map(Left)
+    } else {
+        ExprEntry::parse(&text).ok().map(Right)
+    };
+    let parsed = parsed.ok_or_else(|| {
         QuasiTypeError::from(TypeErrorKind::InvalidMacroArgument {
             reason: "expected an expression".into(),
         })
     })?;
-    let (expr, env) = (expr.into_inner(), env.shifted(arg.start));
+    let env = env.shifted(arg.start);
     let styled = env.unstyle(0);
-    let ty = expr.to_ty(&env, flow);
+    let ty = match parsed {
+        Left(arg) => builtins::check_args_any(&env, flow, once(&arg.into_inner().map(Some))),
+        Right(expr) => expr.into_inner().to_ty(&env, flow),
+    };
     env.restyle(styled);
     Ok(ty?)
 }
