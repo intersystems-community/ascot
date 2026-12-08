@@ -282,7 +282,9 @@ impl SourceMap {
         &self,
         range: bindings::Range,
     ) -> Option<(bindings::Range, Fidelity)> {
-        let expanded = self.offset(range.start)?..self.offset(range.end)?;
+        let start = self.offset(range.start)?;
+        // A syntax error's range is one character wide, also at the end of a line or of the text.
+        let expanded = start..self.offset(range.end).unwrap_or(start);
         let (source, fidelity) = self.map_range(expanded)?;
         Some((self.source_olc.span(source.start, source.end), fidelity))
     }
@@ -528,7 +530,9 @@ impl SourceMap {
         Fidelity,
         Vec<bindings::DiagnosticRelatedInformation>,
     )> {
-        let expanded = self.offset(range.start)?..self.offset(range.end)?;
+        let start = self.offset(range.start)?;
+        // A syntax error's range is one character wide, also at the end of a line or of the text.
+        let expanded = start..self.offset(range.end).unwrap_or(start);
         let (origin, leaf, fidelity) = self.locate_range(expanded)?;
         let mut chain = vec![(&origin.uri, leaf)];
         let ancestors = std::iter::successors(origin.parent.as_deref(), |o| o.parent.as_deref());
