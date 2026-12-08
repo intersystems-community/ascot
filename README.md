@@ -409,6 +409,12 @@ off. A comment beside code is not a directive. IRIS takes only `//` and
 `/* */` as comments between the members of a class, and only `/* */` above the
 `Class` line.
 
+With `for doc` before the colon the line applies to its whole document, a
+class, a routine or an include file, wherever in it the line stands:
+`// @ascot for doc: off:A5579` reports that code nowhere in the document. Its
+values come after the `-d` ones and before those of the `@ascot:` lines, so
+`// @ascot: on:A5579` still reports the one line below it.
+
 ### Inlay Hints
 
 `inlay_hints` says how a hint is spelled; nothing is reported. `typeAnnotation`
