@@ -405,8 +405,9 @@ text goes on, not the block or body it opens. Blank lines and other comment
 lines between are skipped, and several such lines add up. Its values come after
 the `-d` ones, so `// @ascot: off:A5579` above a call drops that one report, and
 `// @ascot: on:A4471` reports that code there even when the workspace turned it
-off. A comment beside code is not a directive, and between the members of a
-class only `//` and `/* */` are comments.
+off. A comment beside code is not a directive. IRIS takes only `//` and
+`/* */` as comments between the members of a class, and only `/* */` above the
+`Class` line.
 
 ### Inlay Hints
 
