@@ -396,8 +396,8 @@ ascot analyze -d hint:A4471 src/                 # report one as a hint
 The exit code follows what is reported, so a dropped or downgraded warning no
 longer fails a build.
 
-A comment line of its own reading `// @ascot: VERB:TARGETS …` (or `;` or `#;`
-in place of `//`, or `/* @ascot: … */`), in the same syntax and nothing else in
+A comment line of its own reading `// @ascot: VERB:TARGETS …` (or `;`, `#;` or
+`///` in place of `//`, or `/* @ascot: … */`), in the same syntax and nothing else in
 the comment, applies to what is reported on the next line that holds code,
 whatever stands there: a command, a `}`, a label, a member of a class. A
 command or declaration that starts on that line is covered as far as its own
@@ -407,7 +407,8 @@ the `-d` ones, so `// @ascot: off:A5579` above a call drops that one report, and
 `// @ascot: on:A4471` reports that code there even when the workspace turned it
 off. A comment beside code is not a directive. IRIS takes only `//` and
 `/* */` as comments between the members of a class, and only `/* */` above the
-`Class` line.
+`Class` line; a `///` line there belongs to the description of the class or
+member below it.
 
 An editor's quick fix "Turn off A5579 for this line" inserts this line for you,
 in the form that IRIS takes there and that leaves the compiled routine as it

@@ -2587,8 +2587,7 @@ impl<'a> CodeEnv<'a> {
         self.base.continued.borrow_mut().extend(continued);
     }
 
-    // The command at `range` is an SQL statement: its lines are the command's, and what the
-    // document's comments look like there is none.
+    // An SQL statement at `range` is one command over its lines, and what reads as a comment inside it is SQL text.
     pub fn sql(&self, range: bindings::Range) {
         self.base.continued.borrow_mut().push(range);
         let olc = self.base.olc;
