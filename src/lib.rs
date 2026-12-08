@@ -902,7 +902,7 @@ impl WorkspaceStruct {
                 let continued = doc_env.continued.into_inner();
                 let line_filters =
                     diagnostic_filter::LineFilters::new(&text, &comments, &continued);
-                fixes.retain(|(_, edit)| !line_filters.parts(&text, edit));
+                fixes.retain(|(_, edits)| !line_filters.parts(&text, edits));
                 let references = env.references();
                 self.record_deps(uri, env.touched_names());
                 CachedCheck {
@@ -972,7 +972,7 @@ impl WorkspaceStruct {
                 let comments = doc_env.comments.into_inner();
                 let line_filters =
                     diagnostic_filter::LineFilters::new(&text, &comments, &continued);
-                fixes.retain(|(_, edit)| !line_filters.parts(&text, edit));
+                fixes.retain(|(_, edits)| !line_filters.parts(&text, edits));
                 let mut deps = env.touched_names();
                 deps.extend(include_names(&rtn.map.include_names));
                 self.record_deps(uri, deps);

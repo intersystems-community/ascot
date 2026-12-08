@@ -171,13 +171,15 @@ impl LineFilters {
         Self { lines, groups }
     }
 
-    /// Whether `edit` changes a line break of `text` between a directive and the end of what it
-    /// governs: it would part the two, or bring other code under the directive.
-    pub(crate) fn parts(&self, text: &str, edit: &crate::format::Edit) -> bool {
-        let touched =
-            |group: &std::ops::Range<usize>| group.start <= edit.end && edit.start <= group.end;
-        (text[edit.start..edit.end].contains('\n') || edit.text.contains('\n'))
-            && self.groups.iter().any(touched)
+    /// Whether one of `edits` changes a line break of `text` between a directive and the end of
+    /// what it governs: it would part the two, or bring other code under the directive.
+    pub(crate) fn parts(&self, text: &str, edits: &[crate::format::Edit]) -> bool {
+        edits.iter().any(|edit| {
+            let touched =
+                |group: &std::ops::Range<usize>| group.start <= edit.end && edit.start <= group.end;
+            (text[edit.start..edit.end].contains('\n') || edit.text.contains('\n'))
+                && self.groups.iter().any(touched)
+        })
     }
 }
 
