@@ -105,9 +105,10 @@ pub struct LineFilters {
 }
 
 impl LineFilters {
-    /// What the directives among `comments`, spans of `text`, state: each a comment alone on its
-    /// line, for the next line that holds more than comments and the lines `continued` joins to
-    /// it, where a command or a declaration that starts there goes on.
+    /// What the directives among `comments`, spans of `text`, state: each a comment or a `///`
+    /// description line alone on its line, for the next line that holds more than comments and
+    /// the lines `continued` joins to it, where a command or a declaration that starts there
+    /// goes on.
     pub fn new(text: &str, comments: &[std::ops::Range<usize>], continued: &[Range]) -> Self {
         let starts: Vec<usize> = (std::iter::once(0))
             .chain(text.match_indices('\n').map(|(at, _)| at + 1))
@@ -129,13 +130,13 @@ impl LineFilters {
                 continue;
             };
             let (line, last) = (line_of(comment.start), line_of(comment.end));
-            join(line, last);
             code[comment.clone()].fill(b' ');
             let alone = last == line
                 && text[starts[line]..comment.start].trim().is_empty()
                 && text[comment.end..end_of(line)].trim().is_empty();
+            let described = |written: &str| written.strip_prefix("///").map(str::to_string);
             let stated = ((alone && written.contains("@ascot:")).then_some(written))
-                .and_then(cos::comment_text)
+                .and_then(|written| described(written).or_else(|| cos::comment_text(written)))
                 .and_then(|stated| Filter::directive(&stated));
             if let Some(filter) = stated {
                 directives.insert(line, filter);
