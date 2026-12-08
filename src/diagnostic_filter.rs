@@ -78,7 +78,7 @@ impl Filter {
         let blank = scope.starts_with(char::is_whitespace);
         let for_doc = match scope.split_whitespace().collect::<Vec<_>>()[..] {
             [] if scope.is_empty() => false,
-            ["for", "doc"] if blank => true,
+            ["for", "doc"] if blank && !scope.ends_with(char::is_whitespace) => true,
             _ => return None,
         };
         Some((for_doc, values.parse().ok()?))
@@ -106,7 +106,8 @@ impl Filter {
 }
 
 /// The filters `@ascot` directives state for the document and for the lines they govern, by line,
-/// and the spans of text from each run of line directives to the end of what it governs.
+/// and the spans of text of each `for doc` line and from each run of line directives to the end
+/// of what it governs.
 #[derive(Clone, Default)]
 pub struct LineFilters {
     doc: Filter,
@@ -136,6 +137,7 @@ impl LineFilters {
             join(range.start.line as usize, range.end.line as usize);
         }
         let mut code = text.as_bytes().to_vec();
+        let mut groups = vec![];
         for comment in comments {
             let Some(written) = text.get(comment.clone()) else {
                 continue;
@@ -150,13 +152,15 @@ impl LineFilters {
                 .and_then(cos::comment_text)
                 .and_then(|stated| Filter::directive(&stated));
             match stated {
-                Some((true, filter)) => drop(doc.insert(line, filter.0)),
+                Some((true, filter)) => {
+                    doc.insert(line, filter.0);
+                    groups.push(starts[line]..end_of(line));
+                }
                 Some((false, filter)) => drop(directives.insert(line, filter)),
                 None => {}
             }
         }
         let mut lines: HashMap<u32, Filter> = HashMap::new();
-        let mut groups = vec![];
         let mut pending = Filter::default();
         let mut first = 0;
         for line in 0..starts.len() {
@@ -187,7 +191,8 @@ impl LineFilters {
     }
 
     /// Whether one of `edits` changes a line break of `text` between a directive and the end of
-    /// what it governs: it would part the two, or bring other code under the directive.
+    /// what it governs, or at a `for doc` line: it would part the two, bring other code under the
+    /// directive, or put code beside it.
     pub(crate) fn parts(&self, text: &str, edits: &[crate::format::Edit]) -> bool {
         edits.iter().any(|edit| {
             let touched =

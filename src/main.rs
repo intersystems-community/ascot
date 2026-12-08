@@ -122,7 +122,7 @@ enum Command {
     /// comment line outside a procedure follows (a `#;` or `##;` comment, a `///` at column 0
     /// and an include file's `;` or `//` comment leave no line and do not count). Without the
     /// `indent` rule's unit, no line is added. Fixes every other finding that STYLE.md gives a
-    /// fix, a line added under the same limits. Fixes what `-d` and the `@ascot:` lines leave
+    /// fix, a line added under the same limits. Fixes what `-d` and the `@ascot` lines leave
     /// reported. Files are rewritten in place.
     ///
     /// The files are loaded and checked as `analyze` does: the code is read as IRIS compiles it,

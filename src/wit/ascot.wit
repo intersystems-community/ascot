@@ -775,7 +775,7 @@ interface exported {
         document-symbol: func(uri: string) -> option<document-symbol>;
         workspace-symbol: func(query: string) -> list<workspace-symbol>;
         // The edits of the style findings `diagnostics` reports for `uri`, as `ascot format`
-        // writes them: what `set-diagnostics` or an `@ascot:` line switches off is left as
+        // writes them: what `set-diagnostics` or an `@ascot` line switches off is left as
         // written. The document is checked first: the style reads it with its macros expanded.
         // They are to be made together: a line stays within IRIS's length only with all of its
         // edits, the first of two that overlap.

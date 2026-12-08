@@ -3874,6 +3874,9 @@ SELECT 1
         // Another scope, or a comment beside code, states nothing; `for doc` governs no next line.
         let block = "    // @ascot for block: off:S2839\n    set y = x // @ascot for doc: off:S2839\n    write y\n";
         assert_eq!(codes("Block", block), "S2839@5 S2839@6 2 fixed");
+        // As in `@ascot : …`, no blank stands before the colon.
+        let blank = "    // @ascot for doc : off:all\n    set y = x\n    write y\n";
+        assert_eq!(codes("Blank", blank), "S2839@5 S2839@6 2 fixed");
         // The workspace's values come first.
         workspace.set_diagnostics(vec!["off:S2839".into()]).unwrap();
         let back = "    // @ascot for doc: on:S2839\n    set y = x\n    write y\n";
