@@ -397,11 +397,7 @@ impl MethodDetails {
                 for (name, range) in &inherited {
                     flow.note_unread_role(name.clone(), *range, UnreadRole::Inherited);
                 }
-                let body = MethodBody {
-                    language,
-                    mode,
-                    body: WithRange::new(&expanded[header_len..], self.body.range),
-                };
+                let body = WithRange::new(&expanded[header_len..], self.body.range);
                 // In argument order, before the body.
                 let header_env = method_env.for_member(
                     0,
@@ -459,7 +455,7 @@ impl MethodDetails {
                         }
                     });
                 }
-                body.check(&code_env, flow)
+                check_method_body(language, mode, body, &code_env, flow)
             },
             true,
         );
@@ -535,55 +531,52 @@ impl<T: CheckCommandInner> CheckCommand for Ranged<T> {
     }
 }
 
-struct MethodBody<'a> {
+fn check_method_body<'a>(
     language: Option<bindings::Language>,
-    mode: Option<&'a cos::CodeMode>,
-    body: WithRange<&'a str>,
-}
-
-impl<'b> CheckCommand for MethodBody<'b> {
-    fn check<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<(), TypeError> {
-        match (&self.language, &self.mode, &self.body) {
-            (
-                Option::None | Option::Some(bindings::Language::Objectscript),
-                Option::None | Option::Some(cos::CodeMode::Code(..)),
-                body,
-            ) => {
-                let body = <cos::ProcedureBody>::parse(body)
-                    .map_err(|err| syntax_error(env, err, body))?;
-                env.shape(&body);
-                env.continued(&body);
-                if flow.is_procedure_block() {
-                    flow.make_public(sql_publics(&body))
-                        .map_err(|err| err.into_error(|| self.body.range))?;
-                }
-                check_block_body(&body, env, flow, true)
+    mode: Option<&cos::CodeMode>,
+    body: WithRange<&str>,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<(), TypeError> {
+    match (language, mode) {
+        (
+            Option::None | Option::Some(bindings::Language::Objectscript),
+            Option::None | Option::Some(cos::CodeMode::Code(..)),
+        ) => {
+            let range = body.range;
+            let body =
+                <cos::ProcedureBody>::parse(&body).map_err(|err| syntax_error(env, err, &body))?;
+            env.shape(&body);
+            env.continued(&body);
+            if flow.is_procedure_block() {
+                flow.make_public(sql_publics(&body))
+                    .map_err(|err| err.into_error(|| range))?;
             }
-            (
-                Option::None | Option::Some(bindings::Language::Objectscript),
-                Option::Some(cos::CodeMode::Expression(..)),
-                body,
-            ) => {
-                let body_expr = <cos::ExprBody>::parse(body)
-                    .map_err(|err| syntax_error(env, err, body))?
-                    .into_inner();
-                // An empty body compiles; a caller that takes its value raises <COMMAND>, as
-                // after a `Quit` without one.
-                let Some(body_expr) = body_expr else {
-                    return flow.handle_return(body.as_ref().map(|_| None));
-                };
-                let body_type = body_expr.to_power_ty(env, flow)?;
-                flow.with_range(body.range, |flow| {
-                    flow.value(&body_type, || body_expr.print())
-                })
-                .map_err(|err| err.into_error(|| body.range))?;
-                flow.handle_return(body.as_ref().map(|_| Some(body_type)))
-            }
-            // todo: check other kinds of ObjectScript methods
-            _ => {
-                flow.mark_incomplete();
-                flow.handle_void()
-            }
+            check_block_body(&body, env, flow, true)
+        }
+        (
+            Option::None | Option::Some(bindings::Language::Objectscript),
+            Option::Some(cos::CodeMode::Expression(..)),
+        ) => {
+            let body_expr = <cos::ExprBody>::parse(&body)
+                .map_err(|err| syntax_error(env, err, &body))?
+                .into_inner();
+            // An empty body compiles; a caller that takes its value raises <COMMAND>, as
+            // after a `Quit` without one.
+            let Some(body_expr) = body_expr else {
+                return flow.handle_return(body.as_ref().map(|_| None));
+            };
+            let body_type = body_expr.to_power_ty(env, flow)?;
+            flow.with_range(body.range, |flow| {
+                flow.value(&body_type, || body_expr.print())
+            })
+            .map_err(|err| err.into_error(|| body.range))?;
+            flow.handle_return(body.as_ref().map(|_| Some(body_type)))
+        }
+        // todo: check other kinds of ObjectScript methods
+        _ => {
+            flow.mark_incomplete();
+            flow.handle_void()
         }
     }
 }
