@@ -42,6 +42,9 @@ pub(crate) struct Edit {
     pub start: usize,
     pub end: usize,
     pub text: String,
+    // The source `text` ends with a copy of, when the edit moves it: `made` makes the fixes inside
+    // it in the copy.
+    pub moved: Option<Span>,
 }
 
 impl Finding {
@@ -61,7 +64,13 @@ impl Finding {
             None => (at, spot),
         };
         let (start, end) = (spot.start, spot.end);
-        let edits = fix.map(|text| Edit { start, end, text });
+        let moved = None;
+        let edits = fix.map(|text| Edit {
+            start,
+            end,
+            text,
+            moved,
+        });
         let edits = edits.into_iter().collect();
         Some(Finding { kind, range, edits })
     }
@@ -76,6 +85,7 @@ impl Finding {
         self.range = self.range.start + by..self.range.end + by;
         for edit in &mut self.edits {
             (edit.start, edit.end) = (edit.start + by, edit.end + by);
+            edit.moved = edit.moved.take().map(|span| span.start + by..span.end + by);
         }
         self
     }
@@ -158,7 +168,8 @@ pub(crate) fn fixes(
         let mut edits = std::mem::take(&mut finding.edits);
         let diagnostic = finding.diagnostic(olc);
         for edit in &mut edits {
-            if edit.text.contains('\n') && !edit.text.contains('\r') && crlf(edit.start) {
+            let added = edit.moved.is_none() && edit.text.contains('\n');
+            if added && !edit.text.contains('\r') && crlf(edit.start) {
                 edit.text = edit.text.replace('\n', "\r\n");
             }
         }
@@ -174,21 +185,45 @@ pub(crate) fn fixes(
 /// The edits of `fixes` that one run makes, in their order: of two fixes whose edits overlap, the
 /// first. Where two put text at one place, the later fix's comes first, the inner one's (`For
 /// i=1:1:3 Do Step:x`: the argument, then the `}`), and a line break comes last: it parts that
-/// place from what follows.
-pub(crate) fn made(fixes: &[(Diagnostic, Vec<Edit>)]) -> Vec<&Edit> {
-    let (mut taken, mut made) = (BTreeSet::new(), vec![]);
+/// place from what follows. Text a fix moves overlaps nothing: the edits inside it are made in
+/// the copy the fix writes.
+pub(crate) fn made(fixes: &[(Diagnostic, Vec<Edit>)]) -> Vec<Edit> {
+    let (mut taken, mut moved, mut made) = (BTreeSet::new(), vec![], vec![]);
+    let inside = |edit: &Edit, span: &Span| span.start <= edit.start && edit.end <= span.end;
     for (_, fix) in fixes {
         let clear = |edit: &Edit| {
             let before = taken.range(..(edit.end, 0)).next_back();
             before.is_none_or(|&(_, end)| end <= edit.start)
         };
         if fix.iter().all(clear) {
-            taken.extend(fix.iter().map(|edit| (edit.start, edit.end)));
+            let spans: Vec<_> = fix.iter().filter_map(|edit| edit.moved.clone()).collect();
+            for edit in fix {
+                let mut from = edit.start;
+                let held = |span: &&Span| edit.start <= span.start && span.end <= edit.end;
+                for span in spans.iter().filter(held) {
+                    taken.insert((from, span.start));
+                    from = span.end;
+                }
+                taken.insert((from, edit.end));
+            }
+            moved.extend(spans);
             made.push(fix);
         }
     }
-    let mut edits: Vec<_> = made.into_iter().rev().flatten().collect();
+    let mut edits: Vec<_> = made.into_iter().rev().flatten().cloned().collect();
     edits.sort_by_key(|edit| (edit.start, edit.end, edit.text.trim().is_empty()));
+    let copied = |edit: &Edit| moved.iter().any(|span| inside(edit, span));
+    let (inner, mut edits): (Vec<_>, Vec<_>) = edits.into_iter().partition(copied);
+    for to in &mut edits {
+        if let Some(span) = &to.moved {
+            let copy = to.text.len() - span.len();
+            for edit in inner.iter().rev().filter(|edit| inside(edit, span)) {
+                let at = copy + edit.start - span.start;
+                to.text
+                    .replace_range(at..at + edit.end - edit.start, &edit.text);
+            }
+        }
+    }
     edits
 }
 
@@ -348,7 +383,12 @@ impl<'a> Pass<'a> {
     fn edit(&self, span: Span, text: String) -> Option<Edit> {
         let own = self.map.editable(self.expanded(span))?;
         let (start, end) = (own.start, own.end);
-        Some(Edit { start, end, text })
+        Some(Edit {
+            start,
+            end,
+            text,
+            moved: None,
+        })
     }
 
     fn slice(&self, span: Span) -> &'a str {
@@ -832,10 +872,12 @@ impl<'a> Pass<'a> {
                     let blanks = before.last().filter(|unit| is_blank(unit));
                     let blanks = blanks.filter(|_| !before.iter().any(is_break));
                     let mut spot = amp - blanks.map_or(0, |unit| unit.end - unit.start)..amp + 2;
-                    let blank = self.units(spot.end..spot.end + after);
-                    let blank = blank.is_some_and(|units| units.iter().all(is_blank));
-                    let spaced = self.style.rules.space_after_comma.filter(|_| blank);
-                    spot.end += spaced.map_or(0, |_| after);
+                    let after = self.units(spot.end..spot.end + after);
+                    let line = |units: &Vec<_>| !units.iter().any(is_break);
+                    let line = after.as_ref().is_some_and(line);
+                    let spaced = self.style.rules.space_after_comma.filter(|_| line);
+                    let blank = after.iter().flatten().next().filter(|unit| is_blank(unit));
+                    spot.end += spaced.and(blank).map_or(0, |unit| unit.end - unit.start);
                     let comma = if spaced == Some(true) { ", " } else { "," };
                     self.report(kind(), at, spot, (!legacy).then(|| comma.to_string()));
                 }
@@ -865,6 +907,9 @@ impl<'a> Pass<'a> {
             (gap.as_ref()).is_none_or(|gap| gap.chars().all(|ch| matches!(ch, ' ' | '\t')))
         };
         let apart = (args.seps.iter()).all(|sep| blank(&sep.prefix) && blank(&sep.suffix));
+        // A line that continues a later argument is indented by the command it is part of.
+        let later = args.seps.first().map(|sep| sep.prefix.start..command.end);
+        let apart = apart && !later.is_some_and(|later| self.slice(later).contains('\n'));
         let moves = |(pc, inert): &(&Option<ArgumentPostCondition>, bool)| pc.is_none() || *inert;
         let mut fix = vec![];
         if apart && pcs.iter().all(moves) && (own.is_none() || pcs.len() == 1) {
@@ -896,7 +941,10 @@ impl<'a> Pass<'a> {
                     let colon = if own.is_some() { "&&" } else { ":" };
                     let target = self.slice(arg..pc.start);
                     fix.push(self.edit(from..pc.start + 1, format!("{head}{colon}{open}")));
-                    fix.push(self.edit(pc.end..pc.end, format!("{close} {target}")));
+                    let moved = self.map.editable(self.expanded(arg..pc.start));
+                    let moved = moved.filter(|span| span.len() == target.len());
+                    let back = self.edit(pc.end..pc.end, format!("{close} {target}"));
+                    fix.push(back.map(|edit| Edit { moved, ..edit }));
                 } else if i > 0 {
                     fix.push(self.edit(from..arg, format!("{head} ")));
                 }
