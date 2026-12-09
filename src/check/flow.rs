@@ -448,7 +448,7 @@ impl<'a> Flow<'a> {
                 Binding {
                     assigned,
                     subscript_assigned,
-                    new: Some(new),
+                    new,
                     new_at: None,
                     incoming: mode.is_some(),
                     private: procedure_block,
@@ -582,7 +582,7 @@ impl<'a> Flow<'a> {
         optional: bool,
         infinite: bool,
         env: &CodeEnv,
-        handler: impl Fn(&mut Self) -> Result<(), TypeError>,
+        handler: impl Fn(&mut Self) -> Result<Option<Self>, TypeError>,
     ) -> Result<(), QuasiTypeError> {
         self.bindings()?;
         let before = self.split();
@@ -595,8 +595,13 @@ impl<'a> Flow<'a> {
         // Restored even when a pass failed: an enclosing `if` branch may swallow that failure
         // (`check_branch`) and carry on, and a leaked context would then trip its `merge`.
         let quits = std::mem::replace(&mut self.loop_context, outer).map(|context| context.quits);
-        result?;
+        let exit = result?;
         self.merge_states(quits.unwrap_or_default())?;
+        if let Some(mut exit) = exit {
+            // Split inside the loop, its context is the loop's own, and empty at the condition.
+            exit.loop_context = (self.loop_context.as_ref()).map(|c| LoopContext::new(c.range));
+            self.merge(exit)?;
+        }
         if optional {
             self.merge(before)?;
         }
@@ -608,8 +613,8 @@ impl<'a> Flow<'a> {
         range: bindings::Range,
         infinite: bool,
         env: &CodeEnv,
-        handler: impl Fn(&mut Self) -> Result<(), TypeError>,
-    ) -> Result<(), QuasiTypeError> {
+        handler: impl Fn(&mut Self) -> Result<Option<Self>, TypeError>,
+    ) -> Result<Option<Self>, QuasiTypeError> {
         // Each pass is an iteration: the first from the state before the loop, the next from
         // that joined with what the passes before it left at the head, until nothing is new.
         let state = |flow: &Self| {
@@ -620,7 +625,7 @@ impl<'a> Flow<'a> {
         loop {
             heads.push(state(self));
             let (mark, incomplete) = (env.pass_mark(), self.shared.incomplete.get());
-            let last = handler(self).and_then(|()| {
+            let last = handler(self).and_then(|exit| {
                 // A `Continue` heads back to the loop head like falling off the end of the body.
                 self.merge_continues(range)?;
                 let head = heads.last().and_then(|head| head.0.clone());
@@ -631,12 +636,12 @@ impl<'a> Flow<'a> {
                 if last {
                     self.bindings = end.filter(|_| !infinite);
                 }
-                Ok(last)
+                Ok((last, exit))
             });
-            let ended = last.as_ref().ok().copied();
+            let ended = last.as_ref().ok().map(|last| last.0);
             env.end_pass(start[0], mark, heads.len() == 1, ended);
-            if last? {
-                return Ok(());
+            if let (true, exit) = last? {
+                return Ok(exit);
             }
             // What this pass found dead the next may reach; only the last pass's `Quit`s leave.
             self.shared.incomplete.set(incomplete);
@@ -670,16 +675,6 @@ impl<'a> Flow<'a> {
             outer.continues.extend(context.continues);
         }
         Ok(())
-    }
-
-    // Merges a state split off inside the loop just left, as another way out of it: its loop
-    // context is the loop's own (and empty, being split at the condition), not this flow's.
-    pub(crate) fn merge_loop_exit(&mut self, mut them: Self) -> Result<(), QuasiTypeError> {
-        them.loop_context = self
-            .loop_context
-            .as_ref()
-            .map(|c| LoopContext::new(c.range));
-        self.merge(them)
     }
 
     pub(crate) fn split(&mut self) -> Self {
@@ -990,12 +985,9 @@ impl<'a> Flow<'a> {
         let uri = self.shared.env.uri().to_string();
         let binding = self.lookup(name.clone())?;
         let previous = binding.new_at;
-        binding.new = Some(true);
+        binding.new = true;
         binding.new_at = Some(range);
-        // Like `Kill`: undefined until set again.
-        binding.assigned = PowerTy::undefined();
-        binding.assigned_at = HashSet::new();
-        binding.subscript_assigned = MaybeTy::Undefined;
+        binding.kill();
         if let Some(previous) = previous {
             self.add_soft_diagnostic(
                 TypeError::redundant_new(name, range, Location::new(uri, previous)).into(),
@@ -1026,11 +1018,9 @@ impl<'a> Flow<'a> {
             if binding.private {
                 continue;
             }
-            binding.new = Some(true);
+            binding.new = true;
             binding.new_at = Some(range);
-            binding.assigned = PowerTy::undefined();
-            binding.assigned_at = HashSet::new();
-            binding.subscript_assigned = MaybeTy::Undefined;
+            binding.kill();
         }
         self.new_all = true;
         Ok(())
@@ -1140,9 +1130,9 @@ impl<'a> Flow<'a> {
         Ok(())
     }
 
-    fn note_write(&self, name: &str, new: Option<bool>) {
+    fn note_write(&self, name: &str, new: bool) {
         self.shared.writes.borrow_mut().insert(name.to_string());
-        if new != Some(true) {
+        if !new {
             self.shared.creates.borrow_mut().insert(name.to_string());
         }
     }
@@ -1184,7 +1174,7 @@ impl<'a> Flow<'a> {
         let binding = self.lookup(local.name.clone())?;
         binding.subscript_assigned = MaybeTy::Plain(Ty::Any);
         let is_new = binding.new;
-        if is_new != Some(true) {
+        if !is_new {
             self.shared.creates.borrow_mut().insert(local.name);
         }
         Ok(())
@@ -1238,9 +1228,7 @@ impl<'a> Flow<'a> {
         self.note_ref_param(&local.name, RefUse::Set)?;
         if local.subs.is_empty() {
             let binding = self.lookup(local.name)?;
-            binding.assigned = PowerTy::undefined();
-            binding.assigned_at = HashSet::new();
-            binding.subscript_assigned = MaybeTy::Undefined;
+            binding.kill();
             binding.incoming = false;
         }
         Ok(())
@@ -1276,7 +1264,7 @@ impl<'a> Flow<'a> {
     }
 
     fn read_olds(&mut self) -> Result<(), QuasiTypeError> {
-        for name in self.bindings()?.names_where(|_, b| b.new != Some(true)) {
+        for name in self.bindings()?.names_where(|_, b| !b.new) {
             self.read(&name)?
         }
         Ok(())
@@ -1379,10 +1367,10 @@ struct Binding {
     assigned_at: HashSet<bindings::Range>,
     subscript_assigned: MaybeTy,
     private: bool,
-    // `None` means two merged branches disagree on whether this was `New`'d.
-    new: Option<bool>,
+    // Whether every path here has `New`'d it.
+    new: bool,
     // Where the most recent explicit `New` (re-)scoped this variable, if any — `None` when
-    // `new: Some(true)` came from elsewhere (a by-value parameter, or an undeclared variable's
+    // `new` came from elsewhere (a by-value parameter, or an undeclared variable's
     // default in a procedure-block routine). Only an explicit `New` on top of another explicit
     // `New` is reported; re-scoping a parameter/public variable is legitimate (see `handle_new`).
     new_at: Option<bindings::Range>,
@@ -1412,6 +1400,12 @@ impl Binding {
         self.assigned = ty;
     }
 
+    fn kill(&mut self) {
+        self.assigned = PowerTy::undefined();
+        self.assigned_at = HashSet::new();
+        self.subscript_assigned = MaybeTy::Undefined;
+    }
+
     fn public(range: bindings::Range) -> Binding {
         Binding {
             assigned_at: HashSet::from([range]),
@@ -1430,16 +1424,14 @@ impl Binding {
             assigned_at: HashSet::new(),
             subscript_assigned: exists.then_some(Ty::Any).into(),
             private,
-            new: Some(new),
+            new,
             new_at: None,
             incoming: false,
         }
     }
 
     // `declared`/`private` are set once and must agree across branches; `assigned`,
-    // `subscript_assigned`, and `pending` are genuinely joined. `new` disagreeing isn't an
-    // error by itself — it's only reported if the variable is used again, at that later use
-    // site.
+    // `subscript_assigned`, and `pending` are genuinely joined.
     fn merge(self, that: Self, env: &WorkspaceEnv, name: &str) -> Result<Self, QuasiTypeError> {
         // Compared by type only: each branch's `New`/`#Dim` carries its own source range, so
         // comparing the whole `WithRange` would falsely disagree even when the type matches.
@@ -1457,7 +1449,7 @@ impl Binding {
                 .into());
             }
         };
-        let new = self.new.filter(|&n| that.new == Some(n));
+        let new = self.new && that.new;
         // Ambiguous after a merge either way — which branch's `New` (if any) "most recently"
         // scoped this is no longer a single, reportable fact.
         let new_at = self.new_at.filter(|&at| that.new_at == Some(at));
@@ -1487,7 +1479,7 @@ pub struct Bindings {
 impl Bindings {
     fn unbound(&self, undeclared: &Binding) -> Binding {
         match self.unseen {
-            true => Binding::undeclared(undeclared.private, true, undeclared.new == Some(true)),
+            true => Binding::undeclared(undeclared.private, true, undeclared.new),
             false => undeclared.clone(),
         }
     }

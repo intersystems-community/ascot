@@ -2154,16 +2154,11 @@ fn check_while<'a>(
     // The condition is re-evaluated every iteration, so it heads each loop pass. The loop is left
     // where the last pass, which starts from every iteration's state, finds it false, so
     // `while 1` has no exit.
-    let if_false = std::cell::RefCell::new(None);
     flow.with_loop(range, false, true, env, |flow| {
         let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
-        if_false.replace(Some(exit));
-        block.check(env, flow)
-    })?;
-    match if_false.into_inner() {
-        Some(if_false) => flow.merge_loop_exit(if_false),
-        None => Ok(()),
-    }
+        block.check(env, flow)?;
+        Ok(Some(exit))
+    })
 }
 
 fn check_do_while<'a>(
@@ -2173,19 +2168,13 @@ fn check_do_while<'a>(
     block: &impl CheckCommand,
     cnds: &WhileConditions,
 ) -> Result<(), QuasiTypeError> {
-    let if_false = std::cell::RefCell::new(None);
     flow.with_loop(range, false, true, env, |flow| {
         block.check(env, flow)?;
         flow.merge_continues(range)?;
         // A body that always leaves makes the condition a statement no path reaches.
         let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false);
-        if_false.replace(flow.dead_end(exit)?);
-        Ok(())
-    })?;
-    match if_false.into_inner() {
-        Some(if_false) => flow.merge_loop_exit(if_false),
-        None => Ok(()),
-    }
+        flow.dead_end(exit)
+    })
 }
 
 fn check_for<'a>(
@@ -2237,13 +2226,14 @@ fn check_for<'a>(
                             .with_range(|| range)?;
                     }
                 }
-                Ok(())
+                Ok(None)
             })
         }
         None => {
             if let Some(block) = block {
                 flow.with_loop(env.range(block), false, true, env, |flow| {
-                    block.check(env, flow)
+                    block.check(env, flow)?;
+                    Ok(None)
                 })?;
             }
             Ok(())
