@@ -36,7 +36,7 @@ mod wit_bind {
             "iris:ascot/common/type-annotation": [#[serde(rename_all = "kebab-case")]],
             // Default goes record by record: additional_derives would reach the enums, which can't derive it.
             "iris:ascot/common/position": [#[derive(Default, PartialOrd, Ord)]],
-            "iris:ascot/common/range": [#[derive(Default)]],
+            "iris:ascot/common/range": [#[derive(Default, PartialOrd, Ord)]],
             "iris:ascot/common/class-info": [#[derive(Default)]],
             "iris:ascot/common/routine-info": [#[derive(Default)]],
             "iris:ascot/common/sql-projection": [#[derive(Default)]],
@@ -171,8 +171,8 @@ impl From<&check::types::NormalArg> for wit_bind::NormalArg {
     }
 }
 
-impl From<&check::types::VariadicArg> for wit_bind::VariadicArg {
-    fn from(arg: &check::types::VariadicArg) -> Self {
+impl From<&check::types::NormalArg> for wit_bind::VariadicArg {
+    fn from(arg: &check::types::NormalArg) -> Self {
         Self {
             mode: arg.mode,
             name: arg.name.clone(),

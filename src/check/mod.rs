@@ -43,7 +43,7 @@ use crate::diagnostic_filter::Place;
 pub(crate) use env::{DocumentEnv, Labels, Outputs, WorkspaceEnv, labels_of};
 pub use errors::{
     ArgCount, Available, Declared, Detail, DynamicGet, InRoutine, OverrideDifference, Suggestions,
-    SuperclassOf, SyntaxErrorText, SyntaxScope, TypeErrorKind, TypeParamHint, UnreadRole,
+    SuperclassOf, SyntaxScope, TypeErrorKind, TypeParamHint,
 };
 pub(crate) use errors::{
     Break, CommaSpace, Expansion, IntoTypeError, IrisLookup, QuasiTypeError, Replacement, TypeError,
@@ -379,7 +379,7 @@ impl MethodDetails {
             local_out,
             |flow| {
                 for (name, range) in &inherited {
-                    flow.note_unread_role(name.clone(), *range, UnreadRole::Inherited);
+                    flow.note_inherited(name.clone(), *range);
                 }
                 let body = MethodBody {
                     language,
@@ -1838,22 +1838,9 @@ impl CheckCommandInner for cos::Command {
                                 }
                                 cos::XecuteArgEnum::Paren(call) => {
                                     call.code.to_ty(env, flow)?;
-                                    for param in &call.params {
-                                        match param.deref() {
-                                            cos::MthArg::Expr { expr, .. } => {
-                                                expr.to_ty(env, flow)?;
-                                            }
-                                            cos::MthArg::ByRef { target, .. } => {
-                                                check_dottable(env, target, flow.range());
-                                                if let Some(variable) = target.as_variable()
-                                                    && let Left(local) =
-                                                        variable.as_local(env, flow)?
-                                                {
-                                                    flow.invalidate(local, Ty::Any.into())?;
-                                                }
-                                            }
-                                        }
-                                    }
+                                    let range = flow.range();
+                                    let params = call.params.iter().map(|param| (&**param, range));
+                                    check_xecute_params(env, flow, params)?;
                                 }
                             }
                             flow.read_write_publics(true)
@@ -2115,16 +2102,11 @@ fn check_while<'a>(
     // The condition is re-evaluated every iteration, so it heads each loop pass. The loop is left
     // where the last pass, which starts from every iteration's state, finds it false, so
     // `while 1` has no exit.
-    let if_false = std::cell::RefCell::new(None);
     flow.with_loop(range, false, true, env, |flow| {
         let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false)?;
-        if_false.replace(Some(exit));
-        block.check(env, flow)
-    })?;
-    match if_false.into_inner() {
-        Some(if_false) => flow.merge_loop_exit(if_false),
-        None => Ok(()),
-    }
+        block.check(env, flow)?;
+        Ok(Some(exit))
+    })
 }
 
 fn check_do_while<'a>(
@@ -2134,19 +2116,13 @@ fn check_do_while<'a>(
     block: &impl CheckCommand,
     cnds: &WhileConditions,
 ) -> Result<(), QuasiTypeError> {
-    let if_false = std::cell::RefCell::new(None);
     flow.with_loop(range, false, true, env, |flow| {
         block.check(env, flow)?;
         flow.merge_continues(range)?;
         // A body that always leaves makes the condition a statement no path reaches.
         let exit = check_and(&cnds.first, &cnds.remaining, env, flow, false);
-        if_false.replace(flow.dead_end(exit)?);
-        Ok(())
-    })?;
-    match if_false.into_inner() {
-        Some(if_false) => flow.merge_loop_exit(if_false),
-        None => Ok(()),
-    }
+        flow.dead_end(exit)
+    })
 }
 
 fn check_for<'a>(
@@ -2179,7 +2155,7 @@ fn check_for<'a>(
             let local = var.as_local(env, flow)?.left();
             if let Some(local) = local.clone() {
                 let name = local.name.clone();
-                let first = first.map_or_else(|| declared.clone().into(), PowerTy::Const);
+                let first = first.map_or_else(|| declared.clone().into(), PowerTy::constant);
                 flow.handle_set(local, first, env.range(var))?;
                 if ranged {
                     flow.read(&name)?;
@@ -2198,13 +2174,14 @@ fn check_for<'a>(
                             .with_range(|| range)?;
                     }
                 }
-                Ok(())
+                Ok(None)
             })
         }
         None => {
             if let Some(block) = block {
                 flow.with_loop(env.range(block), false, true, env, |flow| {
-                    block.check(env, flow)
+                    block.check(env, flow)?;
+                    Ok(None)
                 })?;
             }
             Ok(())
@@ -3210,7 +3187,7 @@ fn check_infix<'a, X>(
                 && c.truthy() == matches!(op, cos::Operator::LO(_))
                 && !env.is_quiet()
             {
-                return Ok(PowerTy::Const(c.truthy().into()));
+                return Ok(PowerTy::constant(c.truthy().into()));
             }
             let rhs = rhs_node.to_ranged_power_ty(env, flow)?;
             if let Ok(o) = TermOp::try_from(op)
@@ -3219,13 +3196,14 @@ fn check_infix<'a, X>(
                 return Ok(related);
             }
             // A fold that overflows or divides by zero falls through to the plain typing.
-            if let (Ok(o), Some(xs), Some(ys)) = (TermOp::try_from(op), consts(&lhs), consts(&rhs))
-                && let Some(cs) = xs
+            if let (Ok(o), Some(xs), Some(ys)) = (TermOp::try_from(op), lhs.consts(), rhs.consts())
+                && let Some(mut cs) = xs
                     .iter()
                     .flat_map(|x| ys.iter().map(|y| eval(x, o, y)))
-                    .collect()
+                    .collect::<Option<Vec<_>>>()
+                && let Some(c) = cs.pop()
             {
-                return Ok(PowerTy::union(cs));
+                return Ok(PowerTy::union(c, cs));
             }
             if matches!(op, cos::Operator::Concat(_))
                 && *lhs == PowerTy::NullFreeList
@@ -3260,14 +3238,6 @@ fn check_infix<'a, X>(
     }
 }
 
-// The constants a `Const` or `Union` is one of.
-fn consts(ty: &PowerTy) -> Option<Vec<&Const>> {
-    match ty {
-        PowerTy::Union(x1, x2, xn) => Some(once(x1).chain(once(x2)).chain(xn).collect()),
-        _ => ty.as_const().map(|x| vec![x]),
-    }
-}
-
 fn eval(x: &Const, o: TermOp, y: &Const) -> Option<Const> {
     let t = Term::infix(Term::Const(x.clone()), o, Term::Const(y.clone()));
     // the const doesn't matter
@@ -3293,11 +3263,11 @@ impl<T: Print> CheckExprInner for cos::OpsExpr<T> {
 fn check_prefix(op: &PrefixOperator, ty: PowerTy, env: &CodeEnv) -> Result<PowerTy, TypeError> {
     match ty {
         _ if let Some(c) = ty.as_const() => Ok(match op {
-            cos::PrefixOperator::Not(_) => PowerTy::Const((!c.truthy()).into()),
+            cos::PrefixOperator::Not(_) => PowerTy::constant((!c.truthy()).into()),
             cos::PrefixOperator::Minus(_) => PowerTy::from("%DataType"),
             cos::PrefixOperator::Plus(_) => c
                 .as_integer()
-                .map_or(PowerTy::from("%DataType"), |n| PowerTy::Const(n.into())),
+                .map_or(PowerTy::from("%DataType"), |n| PowerTy::constant(n.into())),
         }),
         PowerTy::Term { target, term } if matches!(op, cos::PrefixOperator::Not(_)) => {
             Ok(PowerTy::Term {
@@ -3833,6 +3803,31 @@ fn check_param_arg<'a>(
     Ok(())
 }
 
+// Types the parameters of XECUTE or `$XECUTE`, each with the range a refused by-reference one is
+// reported at. The code may assign a variable passed by reference: what was known of it is gone.
+fn check_xecute_params<'a, 'b>(
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+    params: impl Iterator<Item = (&'b cos::MthArg, bindings::Range)>,
+) -> Result<(), QuasiTypeError> {
+    for (param, range) in params {
+        match param {
+            cos::MthArg::Expr { expr, .. } => {
+                expr.to_ty(env, flow)?;
+            }
+            cos::MthArg::ByRef { target, .. } => {
+                check_dottable(env, target, range);
+                if let Some(variable) = target.as_variable()
+                    && let Left(local) = variable.as_local(env, flow)?
+                {
+                    flow.invalidate(local, Ty::Any.into())?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 // IRIS takes a dot before a plain local or `%` variable or an indirection alone; a subscript, a
 // global, `i%P`, a property or a function there does not compile (ERROR #1010/#1011).
 fn check_dottable(env: &CodeEnv<'_>, target: &SetTarget, range: bindings::Range) {
@@ -4167,9 +4162,9 @@ impl CheckExprInner for AtomicExpr {
             AtomicExpr::Variable(variable) => variable.to_power_ty(env, flow),
             // `""` inside a string literal is a single, literal `"` -- unescape it so the
             // tracked constant is the value the string actually holds, not its source spelling.
-            AtomicExpr::String(string) => Ok(PowerTy::union(vec![types::Const::String(
+            AtomicExpr::String(string) => Ok(PowerTy::constant(types::Const::String(
                 string.deref().print().replace("\"\"", "\""),
-            )])),
+            ))),
             AtomicExpr::SpecialVariable { var, .. } => {
                 report_style(env, cos::special_variable_use(var), &[]);
                 var.deref().to_power_ty(env, flow)
@@ -4666,13 +4661,9 @@ fn check_loose_lines(
 
 fn inputs_of(
     normal_args: &[WithRange<NormalArg>],
-    variadic_arg: &Option<WithRange<VariadicArg>>,
+    variadic_arg: &Option<WithRange<NormalArg>>,
 ) -> Vec<WithRange<NormalArg>> {
-    let mut args = normal_args.to_vec();
-    if let Some(arg) = variadic_arg {
-        args.push(arg.as_ref().map(NormalArg::from));
-    }
-    args
+    normal_args.iter().chain(variadic_arg).cloned().collect()
 }
 
 impl CheckCommand for Subroutine {
@@ -5090,7 +5081,7 @@ fn check_property_or_parameter_declaration(
             ..
         } => {
             if let (Some(ty), Some(initial)) = (ty, initial) {
-                let value = PowerTy::union(vec![initial.it.clone()]);
+                let value = PowerTy::constant(initial.it.clone());
                 env.base
                     .check_pattern(&value, ty, initial.range, Some(&member.name.it));
             }
