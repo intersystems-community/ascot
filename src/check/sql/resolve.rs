@@ -415,17 +415,24 @@ impl<'a> WorkspaceEnv<'a> {
             };
             row_id = row_id.or(own_row_id.clone());
             let declared = in_workspace || self.sql_names_declared();
+            // A workspace property typed `%RelationshipObject` has no column, and a workspace
+            // relationship's class is asked for embedded columns: an IRIS class differs in both.
+            let no_column = |t: &Option<String>| {
+                let t = t.as_deref().filter(|_| in_workspace).map(Ty::from);
+                matches!(t, Some(Ty::OREF(c)) if c.name() == "%Library.RelationshipObject")
+            };
             for (property, kind) in properties(&class) {
                 let (sql_field_name, embedded) = match kind {
                     MemberKind::Property(p)
-                        if !p.multidimensional && p.collection != Some(CollectionKind::Array) =>
+                        if !p.multidimensional
+                            && p.collection != Some(CollectionKind::Array)
+                            && !no_column(&p.t) =>
                     {
                         if !declared && !property.starts_with('%') {
                             columns.complete = false;
                         }
                         (p.sql_field_name, p.t.filter(|_| p.collection.is_none()))
                     }
-                    // Only a workspace class's related class is asked for embedded columns.
                     MemberKind::Relationship(r)
                         if matches!(
                             r.cardinality,
