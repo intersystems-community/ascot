@@ -1604,14 +1604,14 @@ fn check_branches<'a, 'e>(
             }
             Taken::Equal(target, this) => {
                 values.get_or_insert_with(|| values_of(env, target));
-                covered.extend(consts(&this).into_iter().flatten().cloned());
+                covered.extend(this.consts().into_iter().flatten().cloned());
                 let both = (target.as_const(), this.as_const());
                 related(target, TermOp::Eq, &this).unwrap_or_else(|| match both {
-                    (Some(x), Some(y)) => PowerTy::Const(x.same_value(y).into()),
+                    (Some(x), Some(y)) => PowerTy::constant(x.same_value(y).into()),
                     _ => PowerTy::from("%Boolean"),
                 })
             }
-            Taken::Always => PowerTy::Const(Const::from(true)),
+            Taken::Always => PowerTy::constant(Const::from(true)),
         };
         if let Some(c) = condition.as_const() {
             exhaustive |= c.truthy();
@@ -1643,8 +1643,8 @@ fn check_branches<'a, 'e>(
 // The values a `$CASE` target can hold, when known: the constants it is one of, or the domain of
 // its declared datatype.
 fn values_of(env: &CodeEnv<'_>, target: &PowerTy) -> Option<Vec<Const>> {
-    match consts(target) {
-        Some(cs) => Some(cs.into_iter().cloned().collect()),
+    match target.consts() {
+        Some(cs) => Some(cs.to_vec()),
         None => env.domain(&target.to_ty(env).ok()?),
     }
 }
@@ -1732,7 +1732,7 @@ pub(super) fn check_number(number: &Number) -> Result<PowerTy, QuasiTypeError> {
         // Too big for a constant is still a number, just not a known one.
         Number::FromDigit(numeric, None, None) => Ok(str::parse(&numeric.print())
             .map_or(PowerTy::from("%DataType"), |n| {
-                PowerTy::Const(types::Const::Integer(n))
+                PowerTy::constant(types::Const::Integer(n))
             })),
         _ => Ok(PowerTy::from("%DataType")),
     }
@@ -1904,7 +1904,7 @@ fn check_data<'a>(
         }
     }
     Ok(match cases.as_slice() {
-        [(value, _)] => PowerTy::Const(types::Const::String(value.to_string())),
+        [(value, _)] => PowerTy::constant(types::Const::String(value.to_string())),
         _ => PowerTy::bind(var),
     })
 }
@@ -1929,12 +1929,10 @@ fn check_data_opaque<'a>(
         };
         return bind_out_var(env, flow, local, env.range(target), cases, None);
     }
-    Ok(PowerTy::union(vec![
+    Ok(PowerTy::union(
         0.into(),
-        1.into(),
-        10.into(),
-        11.into(),
-    ]))
+        vec![1.into(), 10.into(), 11.into()],
+    ))
 }
 
 fn check_order<'a>(

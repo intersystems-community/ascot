@@ -320,11 +320,10 @@ impl From<MaybeTy> for PowerTy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PowerTy {
     Plain(MaybeTy),
-    Const(Const),
-    Union(Const, Const, Vec<Const>),
+    // One of these constants: sorted, distinct, not empty, and not `""` alone, which is a type.
+    OneOf(Vec<Const>),
     // A `%List` with no null element, as `$LISTBUILD(1, 2)` builds; a declared one never is.
     NullFreeList,
-    Never,
     Term {
         target: u32,
         term: Term,
@@ -347,23 +346,33 @@ impl PowerTy {
         MaybeTy::Plain(ty).into()
     }
 
-    pub(crate) fn union(mut rst: Vec<Const>) -> Self {
+    pub(crate) fn constant(c: Const) -> Self {
+        Self::union(c, vec![])
+    }
+
+    pub(crate) fn union(fst: Const, mut rst: Vec<Const>) -> Self {
+        rst.push(fst);
         rst.sort();
         rst.dedup();
-        let mut rst = rst.into_iter();
-        match (rst.next(), rst.next()) {
-            (Some(fst), Some(snd)) => Self::Union(fst, snd, rst.collect()),
-            (Some(fst), None) if fst == EMPTY => Ty::EmptyStr.into(),
-            (Some(fst), None) => Self::Const(fst),
-            (None, _) => Self::Never,
+        if rst == [EMPTY.clone()] {
+            Ty::EmptyStr.into()
+        } else {
+            Self::OneOf(rst)
         }
     }
 
-    // The one value this is: a `Const`, or `""`, which is a type.
-    pub(crate) fn as_const(&self) -> Option<&Const> {
+    // The constants this is one of: a `OneOf`, or `""`, which is a type.
+    pub(crate) fn consts(&self) -> Option<&[Const]> {
         match self {
-            PowerTy::Const(c) => Some(c),
-            PowerTy::Plain(MaybeTy::Plain(Ty::EmptyStr)) => Some(&EMPTY),
+            PowerTy::OneOf(cs) => Some(cs),
+            PowerTy::Plain(MaybeTy::Plain(Ty::EmptyStr)) => Some(std::slice::from_ref(&EMPTY)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_const(&self) -> Option<&Const> {
+        match self.consts()? {
+            [c] => Some(c),
             _ => None,
         }
     }
@@ -398,17 +407,19 @@ impl PowerTy {
     pub fn to_maybe_ty(&self, env: &WorkspaceEnv) -> MaybeTy {
         match self {
             PowerTy::Plain(ty) => ty.clone(),
-            PowerTy::Term { .. } | PowerTy::Union(..) => MaybeTy::Plain(Ty::from("%DataType")),
+            PowerTy::Term { .. } => MaybeTy::Plain(Ty::from("%DataType")),
             PowerTy::Case { cases, default, .. } => default
                 .iter()
                 .chain(cases.iter().map(|(_, ty)| ty))
                 .cloned()
                 .reduce(|lft, rgt| env.merge_maybe_ty(lft, rgt))
                 .unwrap_or(MaybeTy::Plain(Ty::Any)),
-            PowerTy::Const(Const::Integer(_)) => MaybeTy::Plain(Ty::from("%Integer")),
-            PowerTy::Const(Const::String(..)) => MaybeTy::Plain(Ty::from("%String")),
+            PowerTy::OneOf(cs) => MaybeTy::Plain(Ty::from(match cs.as_slice() {
+                [Const::Integer(_)] => "%Integer",
+                [Const::String(..)] => "%String",
+                _ => "%DataType",
+            })),
             PowerTy::NullFreeList => MaybeTy::Plain(Ty::from("%List")),
-            PowerTy::Never => MaybeTy::Plain(Ty::Any),
         }
     }
 
@@ -440,12 +451,13 @@ impl std::fmt::Display for PowerTy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PowerTy::Plain(ty) => ty.fmt(f),
-            PowerTy::Const(c) => write!(f, "%DataType = {}", c),
-            PowerTy::Union(fst, snd, rst) => write!(
-                f,
-                "%DataType ∈ {{{fst}, {snd}{}}}",
-                rst.iter().map(|c| format!(", {c}")).collect::<String>()
-            ),
+            PowerTy::OneOf(cs) => {
+                let cs: Vec<_> = cs.iter().map(Const::to_string).collect();
+                match cs.as_slice() {
+                    [c] => write!(f, "%DataType = {}", c),
+                    cs => write!(f, "%DataType ∈ {{{}}}", cs.join(", ")),
+                }
+            }
             PowerTy::Term { target, term } => {
                 write!(f, "%DataType = {} where %? = %{}", term, target)
             }
@@ -467,7 +479,6 @@ impl std::fmt::Display for PowerTy {
                 write!(f, ")")
             }
             PowerTy::NullFreeList => write!(f, "%List"),
-            PowerTy::Never => write!(f, "<NEVER>"),
         }
     }
 }

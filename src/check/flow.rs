@@ -421,7 +421,7 @@ impl<'a> Flow<'a> {
             if let (Some(default), Some(ty)) = (&default, &ty)
                 && let Some(constant) = Const::from_literal(default)
             {
-                env.check_pattern(&PowerTy::union(vec![constant]), ty, range, Some(&name));
+                env.check_pattern(&PowerTy::constant(constant), ty, range, Some(&name));
             }
             let ty = ty.unwrap_or_default();
             let binding = {
@@ -728,14 +728,11 @@ impl<'a> Flow<'a> {
                 false_branch
             }
             // Never in a quiet pass, which is there to see every assignment the code can make.
-            ty if let Some(c) = ty.as_const()
+            ty if let Some([fst, rst @ ..]) = ty.consts()
                 && !self.shared.env.soft_diagnostics_suppressed() =>
             {
-                self.settle(c.truthy(), report)
-            }
-            PowerTy::Union(fst, snd, rst) if !self.shared.env.soft_diagnostics_suppressed() => {
                 let always = fst.truthy();
-                if snd.truthy() == always && rst.iter().all(|c| c.truthy() == always) {
+                if rst.iter().all(|c| c.truthy() == always) {
                     self.settle(always, report)
                 } else {
                     self.split()
