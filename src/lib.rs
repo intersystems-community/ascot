@@ -643,9 +643,7 @@ impl WorkspaceStruct {
                 if details.name.range == *range {
                     return Some(full_range(&self.doc_text(uri)?));
                 }
-                (details.members.all())
-                    .find(|member| member.it.name.range == *range)
-                    .map(|member| member.range)
+                (details.members.declared_at(*range)).map(|member| member.range)
             }
             DocKind::Rtn => {
                 let rtn = self.expanded(uri).ok()?;
@@ -668,6 +666,12 @@ impl WorkspaceStruct {
             }
             DocKind::Inc => Some(full_range(&self.doc_text(uri)?)),
         }
+    }
+
+    // The reference in `uri` at `position`: its range and the declaration it points at.
+    fn reference_at(&self, uri: &str, position: Position) -> Option<(bindings::Range, Location)> {
+        (self.ensure_checked(uri).references.into_iter())
+            .find(|(range, _)| position_in_range(position, *range))
     }
 
     fn doc_text(&self, uri: &str) -> Option<String> {
@@ -826,6 +830,20 @@ impl WorkspaceStruct {
             .filter(|&(_, k, cell)| k == kind && cell.borrow().name.it.starts_with(prefix))
             .map(|(uri, ..)| uri.to_string())
             .collect()
+    }
+
+    // The class declared in `uri` and its members in source order, each with its keyword.
+    fn class_symbol(&self, uri: &str) -> Option<(bindings::SymbolInfo, Vec<MemberSymbol>)> {
+        let details = self.cls_details(uri).ok()?;
+        let root = bindings::SymbolInfo {
+            name: details.name.to_string(),
+            kind: bindings::SymbolKind::Class,
+            deprecated: details.keywords.deprecated,
+            range: full_range(&self.doc_text(uri)?),
+            selection_range: details.name.range,
+        };
+        let members = details.members.in_order().into_iter();
+        Some((root, members.map(member_symbol).collect()))
     }
 
     // The routine declared in `uri` and its labels, as a `textDocument/documentSymbol` outline.
@@ -1416,11 +1434,7 @@ impl bindings::GuestWorkspace for Workspace {
     ) -> Option<bindings::LocationLink> {
         self.begin_request();
         let this = self.borrow();
-        let (range, location) = this
-            .ensure_checked(&uri)
-            .references
-            .into_iter()
-            .find(|(range, _)| position_in_range(position, *range))?;
+        let (range, location) = this.reference_at(&uri, position)?;
         Some(bindings::LocationLink {
             origin_selection_range: Some(range),
             target_range: this.declaration_range(&location).unwrap_or(location.range),
@@ -1448,16 +1462,13 @@ impl bindings::GuestWorkspace for Workspace {
                     .map(move |(range, location)| (doc_uri.clone(), range, location))
             })
             .collect();
-        let Some(target) = all
-            .iter()
-            .find(|(src_uri, range, _)| *src_uri == uri && position_in_range(position, *range))
-            .or_else(|| {
-                all.iter().find(|(_, _, location)| {
-                    location.uri == uri && position_in_range(position, location.range)
-                })
-            })
-            .map(|(_, _, location)| location.clone())
-        else {
+        let declared = || {
+            (all.iter().map(|(_, _, location)| location))
+                .find(|location| location.uri == uri && position_in_range(position, location.range))
+                .cloned()
+        };
+        let reference = this.reference_at(&uri, position);
+        let Some(target) = reference.map(|(_, location)| location).or_else(declared) else {
             return vec![];
         };
         let mut result: Vec<bindings::Location> = all
@@ -1529,20 +1540,9 @@ impl bindings::GuestWorkspace for Workspace {
         let this = self.borrow();
         match this.kind(&uri)? {
             DocKind::Cls => {
-                let details = this.cls_details(&uri).ok()?;
-                let text = this.doc_text(&uri)?;
-                Some(bindings::DocumentSymbol {
-                    root: bindings::SymbolInfo {
-                        name: details.name.to_string(),
-                        kind: bindings::SymbolKind::Class,
-                        deprecated: details.keywords.deprecated,
-                        range: full_range(&text),
-                        selection_range: details.name.range,
-                    },
-                    members: (details.members.in_order().into_iter())
-                        .map(|member| member_symbol(member).0)
-                        .collect(),
-                })
+                let (root, members) = this.class_symbol(&uri)?;
+                let members = members.into_iter().map(|(member, _)| member).collect();
+                Some(bindings::DocumentSymbol { root, members })
             }
             DocKind::Rtn => this.routine_symbol(&uri),
             DocKind::Inc => None,
@@ -1574,51 +1574,27 @@ impl bindings::GuestWorkspace for Workspace {
                 || (name.as_bytes().windows(query.len())).any(|w| w.eq_ignore_ascii_case(query))
         };
         let this = self.borrow();
-        let cls_symbols = this
-            .uris_with_prefix(DocKind::Cls, "")
-            .into_iter()
-            .filter_map(|uri| Some((uri.clone(), this.cls_details(&uri).ok()?)))
-            .flat_map(|(uri, details)| {
-                let class_name = details.name.to_string();
-                let cls_symbol = matches(&class_name).then(|| bindings::WorkspaceSymbol {
-                    name: class_name.clone(),
-                    kind: bindings::SymbolKind::Class,
-                    deprecated: details.keywords.deprecated,
-                    location: bindings::Location::new(uri.clone(), details.name.range),
-                    container_name: None,
+        let flatten = |uri: &str, root: bindings::SymbolInfo, members: Vec<MemberSymbol>| {
+            let container = root.name.clone();
+            let root = matches(&container).then(|| symbol_in(uri, root, None));
+            let members = (members.into_iter())
+                .filter(|(member, _)| matches(&member.name))
+                .map(|(member, keyword)| {
+                    symbol_in(uri, member, Some(format!("{keyword} • {container}")))
                 });
-                cls_symbol
-                    .into_iter()
-                    .chain(
-                        (details.members.in_order().into_iter())
-                            .filter(|member| matches(&member.it.name.it))
-                            .map(move |member| {
-                                let (symbol, keyword) = member_symbol(member);
-                                symbol_in(&uri, symbol, Some(format!("{keyword} • {class_name}")))
-                            }),
-                    )
-                    .collect::<Vec<_>>()
-            });
+            root.into_iter().chain(members).collect::<Vec<_>>()
+        };
+        let cls_symbols = (this.uris_with_prefix(DocKind::Cls, "").into_iter())
+            .filter_map(|uri| Some((this.class_symbol(&uri)?, uri)))
+            .flat_map(|((root, members), uri)| flatten(&uri, root, members));
 
         let routines = this.docs().filter(|(_, kind, _)| *kind == DocKind::Rtn);
         this.refresh(routines.map(|(uri, ..)| uri), true);
-        let rtn_symbols = this
-            .uris_with_prefix(DocKind::Rtn, "")
-            .into_iter()
-            .flat_map(|uri| {
-                let Some(symbol) = this.routine_symbol(&uri) else {
-                    return vec![];
-                };
-                let routine = symbol.root.name.clone();
-                (matches(&routine)
-                    .then(|| symbol_in(&uri, symbol.root, None))
-                    .into_iter())
-                .chain(
-                    (symbol.members.into_iter())
-                        .filter(|label| matches(&label.name))
-                        .map(|label| symbol_in(&uri, label, Some(format!("Label • {routine}")))),
-                )
-                .collect::<Vec<_>>()
+        let rtn_symbols = (this.uris_with_prefix(DocKind::Rtn, "").into_iter())
+            .filter_map(|uri| Some((this.routine_symbol(&uri)?, uri)))
+            .flat_map(|(symbol, uri)| {
+                let labels = symbol.members.into_iter().map(|label| (label, "Label"));
+                flatten(&uri, symbol.root, labels.collect())
             });
 
         cls_symbols.chain(rtn_symbols).collect()
@@ -1642,20 +1618,14 @@ impl Workspace {
         if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.it.kind {
             let body_start = method.body.range.start;
             if position >= body_start {
-                let location = this
-                    .ensure_checked(&uri)
-                    .references
-                    .into_iter()
-                    .find(|(range, _)| position_in_range(position, *range))
-                    .map(|(_, location)| location)?;
+                let (_, location) = this.reference_at(&uri, position)?;
                 if this.kind(&location.uri)? != DocKind::Cls {
                     return None;
                 }
                 let target = this.cls_details(&location.uri).ok()?;
                 return target
                     .members
-                    .all()
-                    .find(|m| m.it.name.range == location.range)
+                    .declared_at(location.range)
                     .map(|m| MemberInfo {
                         uri: Some(location.uri.clone()),
                         ..MemberInfo::from(m)
@@ -1704,7 +1674,9 @@ fn include_names(names: &HashSet<String>) -> HashSet<Name> {
 }
 
 // A member as a `documentSymbol` entry, with the keyword it is declared with.
-fn member_symbol(member: &WithRange<MemberDetails>) -> (bindings::SymbolInfo, &'static str) {
+type MemberSymbol = (bindings::SymbolInfo, &'static str);
+
+fn member_symbol(member: &WithRange<MemberDetails>) -> MemberSymbol {
     let kind = bindings::MemberKind::from(&member.it.kind);
     let symbol = bindings::SymbolInfo {
         name: member.it.name.to_string(),
