@@ -8,117 +8,6 @@
 
 use super::*;
 
-// Which functions refuse an empty argument, by position, as measured on IRIS: the first, the
-// second, any later one, and the last. A function not listed for a position isn't checked there.
-const FIRST: u8 = 1;
-const SECOND: u8 = 2;
-const LATER: u8 = 4;
-const LAST: u8 = 8;
-
-const NO_EMPTY: &[(&str, u8)] = &[
-    ("Ascii", FIRST | SECOND),
-    ("Bit", FIRST | SECOND),
-    ("BitCount", FIRST | SECOND),
-    ("BitFind", FIRST | SECOND | LATER),
-    ("BitLogic", FIRST | SECOND),
-    ("Change", SECOND),
-    ("Char", FIRST | SECOND | LATER),
-    ("ClassMethod", SECOND),
-    ("Compile", SECOND),
-    ("Data", FIRST | SECOND),
-    ("Decimal", FIRST | SECOND),
-    ("Extract", FIRST | SECOND),
-    ("FNumber", FIRST),
-    ("Factor", FIRST | SECOND),
-    ("Find", FIRST | SECOND | LATER),
-    ("Get", FIRST | SECOND),
-    ("INumber", FIRST | SECOND | LATER),
-    ("Increment", FIRST | SECOND),
-    ("IsValidDouble", FIRST),
-    ("IsValidNum", FIRST),
-    ("Justify", FIRST | SECOND | LATER),
-    ("Length", FIRST | SECOND),
-    ("List", FIRST | SECOND),
-    ("ListData", FIRST | SECOND),
-    ("ListFind", FIRST | SECOND | LATER),
-    ("ListFromString", FIRST | LATER),
-    ("ListGet", FIRST | SECOND),
-    ("ListNext", SECOND),
-    ("ListSame", FIRST | SECOND),
-    ("ListToString", FIRST | LATER),
-    ("ListUpdate", SECOND | LAST),
-    ("Locate", FIRST | SECOND),
-    ("MV", FIRST),
-    ("Match", FIRST | SECOND),
-    ("Method", SECOND),
-    ("NConvert", FIRST | SECOND),
-    ("Next", FIRST | SECOND),
-    ("Normalize", FIRST | SECOND),
-    ("Number", FIRST),
-    ("Parameter", SECOND),
-    ("Piece", FIRST | SECOND | LATER),
-    ("Property", SECOND),
-    ("QSubscript", FIRST | SECOND),
-    ("Replace", FIRST | SECOND),
-    ("SConvert", FIRST | SECOND),
-    ("Stack", FIRST | SECOND),
-    ("Translate", FIRST | SECOND | LATER),
-    ("Vector", FIRST | SECOND),
-    ("VectorDefined", FIRST | SECOND),
-    ("View", FIRST | SECOND | LATER),
-    ("WAscii", FIRST | SECOND),
-    ("WChar", FIRST | SECOND | LATER),
-    ("WExtract", FIRST | SECOND),
-    ("WFind", FIRST | SECOND | LATER),
-    ("WLength", FIRST | SECOND),
-    ("Xecute", FIRST),
-    ("ZBitAnd", FIRST | SECOND),
-    ("ZBitFind", FIRST | SECOND | LATER),
-    ("ZBitGet", FIRST | SECOND),
-    ("ZBitOr", FIRST | SECOND),
-    ("ZBitSet", FIRST | SECOND | LATER),
-    ("ZBitStr", FIRST | SECOND),
-    ("ZBitXor", FIRST | SECOND),
-    ("ZBoolean", FIRST | SECOND | LATER),
-    ("ZConvert", FIRST | SECOND | LATER),
-    ("ZCrc", FIRST | SECOND | LATER),
-    ("ZDAscii", FIRST | SECOND),
-    ("ZDChar", FIRST | SECOND | LATER),
-    ("ZDate", FIRST),
-    ("ZDateH", FIRST),
-    ("ZDateTime", FIRST),
-    ("ZDateTimeH", FIRST),
-    ("ZF", FIRST | SECOND | LATER),
-    ("ZIncrement", FIRST | SECOND),
-    ("ZLAscii", FIRST | SECOND),
-    ("ZLChar", FIRST | SECOND | LATER),
-    ("ZName", FIRST | SECOND | LATER),
-    ("ZObjClassMethod", SECOND),
-    ("ZObjMethod", SECOND),
-    ("ZObjProperty", SECOND),
-    ("ZPosition", FIRST | SECOND | LATER),
-    ("ZPower", FIRST | SECOND),
-    ("ZQAscii", FIRST | SECOND),
-    ("ZQChar", FIRST | SECOND | LATER),
-    ("ZSeek", FIRST | SECOND),
-    ("ZStrip", FIRST | SECOND),
-    ("ZTime", FIRST),
-    ("ZTimeH", FIRST),
-    ("ZUtil", FIRST | SECOND | LATER),
-    ("ZWAscii", FIRST | SECOND),
-    ("ZWChar", FIRST | SECOND | LATER),
-    ("ZWidth", FIRST | SECOND),
-    ("ZZenkaku", FIRST | SECOND | LATER),
-];
-
-// Any `$`-function call, to see which of its arguments are empty.
-#[derive(Grammar)]
-struct AnyCall(
-    Option<tygr::StringEq!("$")>,
-    tygr::StringOf1<cos::IsAlphabetic>,
-    cos::ParenList<Ranged<Option<cos::FunArgSource<cos::Ellipsis>>>>,
-);
-
 // `$Z` functions IRIS compiles but doesn't document: the object-system internals the kernel's
 // own classes call. Noted with a hint and typed as Any, per GOVERNANCE.md.
 const UNDOCUMENTED_FUNCTIONS: &[&str] = &[
@@ -131,41 +20,21 @@ const UNDOCUMENTED_FUNCTIONS: &[&str] = &[
     "ZOBJMODS",
 ];
 
-fn check_empty_args(call: &cos::FunctionCall) -> Result<(), QuasiTypeError> {
-    let Some(name) = call.name() else {
-        return Ok(());
-    };
-    let Ok(AnyCall(_, _, args)) = AnyCall::parse(&call.print()) else {
-        return Ok(());
-    };
-    // `$ZSEEK()`: no argument at all, not an empty one, for a function that takes none.
-    if args.items.len() == 1
-        && args.items[0].is_none()
-        && cos::simple_function(name.full).is_some_and(|f| f.min == 0)
-    {
-        return Ok(());
-    }
-    let positions = NO_EMPTY
-        .iter()
-        .find(|(f, _)| f.eq_ignore_ascii_case(name.full))
-        .map_or(0, |&(_, positions)| positions);
-    for (i, arg) in args.items.iter().enumerate() {
-        let at = match i {
-            0 => FIRST,
-            1 => SECOND,
-            _ => LATER,
-        };
-        let last = if i + 1 == args.items.len() { LAST } else { 0 };
-        if arg.is_none() && positions & (at | last) != 0 {
-            let function = format!("${}", name.full.to_uppercase());
-            return Err(TypeErrorKind::OmittedArgument {
-                function,
-                position: i + 1,
-            }
-            .into());
+// Refuses the first empty one of `function`'s arguments from `first` on, `empty` saying of each
+// whether it is.
+fn refuse_empty(
+    function: &str,
+    first: usize,
+    empty: impl IntoIterator<Item = bool>,
+) -> Result<(), QuasiTypeError> {
+    match empty.into_iter().position(|empty| empty) {
+        Some(i) => Err(TypeErrorKind::OmittedArgument {
+            function: function.to_string(),
+            position: first + i,
         }
+        .into()),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 // IRIS won't name a procedure block's private variable.
@@ -222,12 +91,13 @@ where
 }
 
 // `$ZF(-3)`, `$ZF(-5)` and `$ZF(-6)`: `selectors` name the callout, whose `args` go by value.
-fn check_zf_callout<'a, 'b>(
+fn check_zf_callout<'a, const N: usize>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-    selectors: impl IntoIterator<Item = &'b cos::More<cos::ArgOf<Expr>>>,
+    selectors: [&cos::More<cos::ArgOf<Expr>>; N],
     args: &[cos::More<cos::ArgOf<Option<cos::MthArg>>>],
 ) -> Result<PowerTy, QuasiTypeError> {
+    refuse_empty("$ZF", N + 2, each_arg(args).map(|arg| arg.is_none()))?;
     if each_arg(args).any(|arg| matches!(**arg, Some(cos::MthArg::ByRef { .. }))) {
         return Err(TypeErrorKind::ByRefArgumentNotAllowed {
             function: "$ZF".into(),
@@ -255,7 +125,6 @@ impl CheckExprInner for cos::FunctionCall {
         flow: &mut Flow<'a>,
     ) -> Result<PowerTy, QuasiTypeError> {
         super::report_style(env, self.name(), &self.arg_commas());
-        check_empty_args(self)?;
         match self {
             FunctionCall::Length {
                 args:
@@ -375,6 +244,7 @@ impl CheckExprInner for cos::FunctionCall {
                 args,
                 ..
             } => {
+                refuse_empty("$ZF", 4, each_arg(args).map(|arg| arg.is_none()))?;
                 let _ = flags.to_ty(env, flow)?;
                 let _ = program.to_ty(env, flow)?;
                 check_args_any(env, flow, each_arg(args))?;
@@ -517,7 +387,7 @@ impl CheckExprInner for cos::FunctionCall {
             } => check_read_args(env, flow, [Some(num.deref())], "%Double"),
             FunctionCall::Extract(c) => {
                 let _ = c.string.deref().to_ty(env, flow)?;
-                check_extract_call(env, flow, c)
+                check_extract_positions(env, flow, &c.from, &c.to)
             }
             FunctionCall::FNumber {
                 args:
@@ -590,6 +460,7 @@ impl CheckExprInner for cos::FunctionCall {
                 Ok(Ty::from("%Boolean").into())
             }
             FunctionCall::ListGet(c) => {
+                refuse_empty("$LISTGET", 2, c.position.iter().map(|arg| arg.is_none()))?;
                 check_read_args(env, flow, [Some(c.list.deref())], "%String")?;
                 check_read_args(env, flow, [opt_arg(&c.position)], "%String")?;
                 let default = arg(&c.default).map(|default| default.to_ty(env, flow));
@@ -618,6 +489,8 @@ impl CheckExprInner for cos::FunctionCall {
                     },
                 ..
             } => {
+                let last = rest.last().unwrap_or(value);
+                refuse_empty("$LISTUPDATE", 3 + rest.len(), [last.is_none()])?;
                 let _ = list.deref().to_ty(env, flow)?;
                 let _ = position.deref().deref().to_ty(env, flow)?;
                 for v in std::iter::once(value.deref().deref()).chain(each_arg(rest)) {
@@ -701,6 +574,7 @@ impl CheckExprInner for cos::FunctionCall {
                 check_read_args(env, flow, [Some(parameter.deref().deref())], "%String")
             }
             FunctionCall::Piece(c) => {
+                refuse_empty("$PIECE", 4, c.to.iter().map(|arg| arg.is_none()))?;
                 let _ = c.string.deref().to_ty(env, flow)?;
                 check_piece_call(env, flow, c)
             }
@@ -807,7 +681,7 @@ impl CheckExprInner for cos::FunctionCall {
             }
             FunctionCall::WExtract(c) => {
                 let _ = c.string.deref().to_ty(env, flow)?;
-                check_wextract_call(env, flow, c)
+                check_extract_positions(env, flow, &c.from, &c.to)
             }
             FunctionCall::Xecute {
                 args: XecuteArgs { code, params, .. },
@@ -956,7 +830,9 @@ pub(super) fn check_settarget_fun<'a>(
     use cos::SetTargetFun::*;
     match fun {
         Piece(c) => check_set_expr_fun(env, flow, &c.string, c, check_piece_call)?,
-        Extract(c) => check_set_expr_fun(env, flow, &c.string, c, check_extract_call)?,
+        Extract(c) => check_set_expr_fun(env, flow, &c.string, c, |env, flow, c| {
+            check_extract_positions(env, flow, &c.from, &c.to)
+        })?,
         List(c) => check_set_expr_fun(env, flow, &c.list, c, |env, flow, c| {
             check_read_args(env, flow, [arg(&c.position), arg(&c.end)], "%String")
         })?,
@@ -982,7 +858,9 @@ pub(super) fn check_settarget_fun<'a>(
                 check_vector_call,
             )?;
         }
-        WExtract(c) => check_set_expr_fun(env, flow, &c.string, c, check_wextract_call)?,
+        WExtract(c) => check_set_expr_fun(env, flow, &c.string, c, |env, flow, c| {
+            check_extract_positions(env, flow, &c.from, &c.to)
+        })?,
         Property(c) => check_property_call(env, flow, c).map(drop)?,
         Sequence(c) => check_sequence_call(env, flow, c).map(drop)?,
         ListBuild(c) => check_set_var_list(env, flow, &c.first, &c.rest, true)?,
@@ -1149,20 +1027,14 @@ impl CheckExprInner for PositionArg {
     }
 }
 
-fn check_extract_call<'a>(
+// `$EXTRACT` and `$WEXTRACT` after their string.
+fn check_extract_positions<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-    c: &ExtractCall,
+    from: &Option<cos::More<cos::ArgOf<PositionArg>>>,
+    to: &Option<cos::More<cos::OptArgOf<PositionArg>>>,
 ) -> Result<PowerTy, QuasiTypeError> {
-    check_read_args(env, flow, [arg(&c.from), opt_arg(&c.to)], "%String")
-}
-
-fn check_wextract_call<'a>(
-    env: &CodeEnv<'a>,
-    flow: &mut Flow<'a>,
-    c: &WExtractCall,
-) -> Result<PowerTy, QuasiTypeError> {
-    check_read_args(env, flow, [arg(&c.from), opt_arg(&c.to)], "%String")
+    check_read_args(env, flow, [arg(from), opt_arg(to)], "%String")
 }
 
 fn check_list_plain_call<'a>(
@@ -1262,6 +1134,12 @@ fn check_simple_function<'a>(
     call: &cos::SimpleFunctionCall,
 ) -> Result<PowerTy, QuasiTypeError> {
     let function = cos::simple_function(&call.name.print()).expect("validated by the grammar");
+    if call.given() > 0 {
+        let name = format!("${}", function.names[0].to_uppercase());
+        let refused =
+            |(i, arg): (_, &Ranged<Option<Expr>>)| arg.is_none() && !function.may_be_empty(i);
+        refuse_empty(&name, 1, (0..).zip(&call.args.items).map(refused))?;
+    }
     for (i, arg) in call.args.items(env).enumerate() {
         let Some(expr) = arg.deref() else { continue };
         let expr = Ranged::new(arg.start, expr, arg.end);
@@ -1473,6 +1351,7 @@ fn check_zu_args<'a>(
     kw: &Ranged<cos::FnZUtil>,
     args: &FunArgList,
 ) -> Result<PowerTy, QuasiTypeError> {
+    refuse_empty("$ZUTIL", 1, args.items.iter().map(|arg| arg.is_none()))?;
     let literals: Vec<u32> = args
         .items
         .iter()
