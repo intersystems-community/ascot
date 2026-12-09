@@ -448,7 +448,7 @@ impl<'a> Flow<'a> {
                 Binding {
                     assigned,
                     subscript_assigned,
-                    new: Some(new),
+                    new,
                     new_at: None,
                     incoming: mode.is_some(),
                     private: procedure_block,
@@ -993,7 +993,7 @@ impl<'a> Flow<'a> {
         let uri = self.shared.env.uri().to_string();
         let binding = self.lookup(name.clone())?;
         let previous = binding.new_at;
-        binding.new = Some(true);
+        binding.new = true;
         binding.new_at = Some(range);
         // Like `Kill`: undefined until set again.
         binding.assigned = PowerTy::undefined();
@@ -1029,7 +1029,7 @@ impl<'a> Flow<'a> {
             if binding.private {
                 continue;
             }
-            binding.new = Some(true);
+            binding.new = true;
             binding.new_at = Some(range);
             binding.assigned = PowerTy::undefined();
             binding.assigned_at = HashSet::new();
@@ -1142,9 +1142,9 @@ impl<'a> Flow<'a> {
         Ok(())
     }
 
-    fn note_write(&self, name: &str, new: Option<bool>) {
+    fn note_write(&self, name: &str, new: bool) {
         self.shared.writes.borrow_mut().insert(name.to_string());
-        if new != Some(true) {
+        if !new {
             self.shared.creates.borrow_mut().insert(name.to_string());
         }
     }
@@ -1186,7 +1186,7 @@ impl<'a> Flow<'a> {
         let binding = self.lookup(local.name.clone())?;
         binding.subscript_assigned = MaybeTy::Plain(Ty::Any);
         let is_new = binding.new;
-        if is_new != Some(true) {
+        if !is_new {
             self.shared.creates.borrow_mut().insert(local.name);
         }
         Ok(())
@@ -1278,7 +1278,7 @@ impl<'a> Flow<'a> {
     }
 
     fn read_olds(&mut self) -> Result<(), QuasiTypeError> {
-        for name in self.bindings()?.names_where(|_, b| b.new != Some(true)) {
+        for name in self.bindings()?.names_where(|_, b| !b.new) {
             self.read(&name)?
         }
         Ok(())
@@ -1381,10 +1381,10 @@ struct Binding {
     assigned_at: HashSet<bindings::Range>,
     subscript_assigned: MaybeTy,
     private: bool,
-    // `None` means two merged branches disagree on whether this was `New`'d.
-    new: Option<bool>,
+    // Whether every path here has `New`'d it.
+    new: bool,
     // Where the most recent explicit `New` (re-)scoped this variable, if any — `None` when
-    // `new: Some(true)` came from elsewhere (a by-value parameter, or an undeclared variable's
+    // `new` came from elsewhere (a by-value parameter, or an undeclared variable's
     // default in a procedure-block routine). Only an explicit `New` on top of another explicit
     // `New` is reported; re-scoping a parameter/public variable is legitimate (see `handle_new`).
     new_at: Option<bindings::Range>,
@@ -1432,16 +1432,14 @@ impl Binding {
             assigned_at: HashSet::new(),
             subscript_assigned: exists.then_some(Ty::Any).into(),
             private,
-            new: Some(new),
+            new,
             new_at: None,
             incoming: false,
         }
     }
 
     // `declared`/`private` are set once and must agree across branches; `assigned`,
-    // `subscript_assigned`, and `pending` are genuinely joined. `new` disagreeing isn't an
-    // error by itself — it's only reported if the variable is used again, at that later use
-    // site.
+    // `subscript_assigned`, and `pending` are genuinely joined.
     fn merge(self, that: Self, env: &WorkspaceEnv, name: &str) -> Result<Self, QuasiTypeError> {
         // Compared by type only: each branch's `New`/`#Dim` carries its own source range, so
         // comparing the whole `WithRange` would falsely disagree even when the type matches.
@@ -1459,7 +1457,7 @@ impl Binding {
                 .into());
             }
         };
-        let new = self.new.filter(|&n| that.new == Some(n));
+        let new = self.new && that.new;
         // Ambiguous after a merge either way — which branch's `New` (if any) "most recently"
         // scoped this is no longer a single, reportable fact.
         let new_at = self.new_at.filter(|&at| that.new_at == Some(at));
@@ -1489,7 +1487,7 @@ pub struct Bindings {
 impl Bindings {
     fn unbound(&self, undeclared: &Binding) -> Binding {
         match self.unseen {
-            true => Binding::undeclared(undeclared.private, true, undeclared.new == Some(true)),
+            true => Binding::undeclared(undeclared.private, true, undeclared.new),
             false => undeclared.clone(),
         }
     }
