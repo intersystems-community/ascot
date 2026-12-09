@@ -1918,12 +1918,8 @@ impl<'a> WorkspaceEnv<'a> {
     pub(crate) fn mark(&self) -> [usize; 4] {
         let all = self.outputs.borrow();
         let (diagnostics, references) = (all.diagnostics.len(), all.references.len());
-        [
-            diagnostics,
-            references,
-            all.hints.len(),
-            all.hover_types.len(),
-        ]
+        let (hints, hover_types) = (all.hints.len(), all.hover_types.len());
+        [diagnostics, references, hints, hover_types]
     }
 
     pub(crate) fn outputs(&self) -> Outputs {
@@ -2040,15 +2036,12 @@ impl Outputs {
             }),
             _ => None,
         };
+        let hover_type = |(range, ty): (_, String)| Some((in_source(range)?, ty));
         Outputs {
-            diagnostics: (self.diagnostics.into_iter())
-                .filter_map(diagnostic)
-                .collect(),
+            diagnostics: (self.diagnostics.into_iter().filter_map(diagnostic)).collect(),
             references: self.references.into_iter().filter_map(reference).collect(),
             hints: self.hints.into_iter().filter_map(hint).collect(),
-            hover_types: (self.hover_types.into_iter())
-                .filter_map(|(range, ty)| Some((in_source(range)?, ty)))
-                .collect(),
+            hover_types: (self.hover_types.into_iter().filter_map(hover_type)).collect(),
         }
     }
 }

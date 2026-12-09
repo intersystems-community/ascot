@@ -912,9 +912,8 @@ impl WorkspaceStruct {
                 let diagnostics = check::check_rtn(&doc_env, &rtn.routine, &rtn.definitions);
                 let relocated = |found| rtn.map.relocate_diagnostic(found, uri);
                 let diagnostics = diagnostics.into_iter().filter_map(relocated);
-                let mut outputs = env
-                    .outputs()
-                    .relocate(&rtn.map, |at| at, (uri, uri), relocated);
+                let outputs = env.outputs();
+                let mut outputs = outputs.relocate(&rtn.map, |at| at, (uri, uri), relocated);
                 outputs.diagnostics.splice(0..0, diagnostics);
                 let diagnostics = &mut outputs.diagnostics;
                 diagnostics.extend(rtn.map.unresolved.iter().cloned());
