@@ -304,8 +304,8 @@ pub enum MemberKindSpecificDetails {
         multidimensional: bool,
         // Names from the type's own `(...)` parameter list -- e.g. %String's `MAXLEN` -- easy to
         // confuse with the `[...]` keywords (see `check::mod`'s hint when one is written there).
-        // For a collection property (`list Of X(...)`), the element class `X` with its parameters.
-        element_ty: Option<Ty>,
+        // For a collection property (`list Of X(...)`), with the element class `X` and its parameters.
+        collection: Option<(bindings::CollectionKind, Ty)>,
         // `[ InitialExpression = v ]` when `v` is a constant.
         initial: Option<WithRange<Const>>,
         // `[ SqlFieldName = n ]`: the column's name in place of the property's.
@@ -983,9 +983,8 @@ fn process_member(
                     Left(t) => Ty::from(&**t),
                     Right(params) => with_params(Ty::from("%Library.String"), Some(params)),
                 }),
-                element_ty: (as_type.as_ref().and_then(|t| t.as_ref().left()))
-                    .filter(|t| t.collection.is_some())
-                    .map(|t| Ty::from(&t.ty)),
+                collection: (as_type.as_ref().and_then(|t| t.as_ref().left()))
+                    .and_then(|t| Some((t.collection.as_ref()?.into(), Ty::from(&t.ty)))),
                 initial: initial_expression(keywords.as_ref(), olc),
                 multidimensional: typed(keywords.as_ref()).any(|keyword| {
                     matches!(keyword, cos::PropertyKeyword::MultiDimensional(flag) if flag.is_set())
@@ -1016,7 +1015,7 @@ fn process_member(
                     } else {
                         class.map(|t| Ty::from(t.ty.class_name.print()))
                     },
-                    element_ty: None,
+                    collection: None,
                     initial: None,
                     multidimensional: false,
                     sql_field_name: sql_field_name(keywords.as_ref()),

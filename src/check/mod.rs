@@ -3457,7 +3457,7 @@ fn check_member_of<'a>(
 // The `%Collection.AbstractList`/`AbstractArray` methods whose signatures involve the element
 // type; the rest resolve on the collection class.
 fn collection_method(
-    kind: CollectionClass,
+    kind: bindings::CollectionKind,
     element: &Ty,
     name: &str,
     datatype: Option<bool>,
@@ -3469,8 +3469,8 @@ fn collection_method(
         // require it and take `RemoveAt(key, Output success)`. An unknown element gets both.
         "GetAt" => {
             let default = (datatype != Some(false)).then_some(match kind {
-                CollectionClass::List => "0",
-                CollectionClass::Array => "\"\"",
+                bindings::CollectionKind::List => "0",
+                bindings::CollectionKind::Array => "\"\"",
             });
             (vec![arg(None, "key", key, default)], element)
         }
@@ -3489,11 +3489,11 @@ fn collection_method(
             ],
             Ty::from("%Status"),
         ),
-        "Insert" if kind == CollectionClass::List => (
+        "Insert" if kind == bindings::CollectionKind::List => (
             vec![arg(None, "element", element, None)],
             Ty::from("%Status"),
         ),
-        "InsertAt" if kind == CollectionClass::List => (
+        "InsertAt" if kind == bindings::CollectionKind::List => (
             vec![
                 arg(None, "element", element, None),
                 arg(None, "key", key, None),
@@ -5083,7 +5083,7 @@ fn check_property_or_parameter_declaration(
     match &member.kind {
         MemberKindSpecificDetails::Property {
             ty,
-            element_ty,
+            collection,
             initial,
             ..
         } => {
@@ -5093,11 +5093,12 @@ fn check_property_or_parameter_declaration(
                     .check_pattern(&value, ty, initial.range, Some(&member.name.it));
             }
             // For `list Of X(...)` / `array Of X(...)` the parameters are the element's.
-            if let Some(Ty::OREF(ClsOrIns::Ins(cty))) = element_ty.as_ref().or(ty.as_ref())
+            let element = collection.as_ref().map(|(_, element)| element);
+            if let Some(Ty::OREF(ClsOrIns::Ins(cty))) = element.or(ty.as_ref())
                 && !cty.params.is_empty()
             {
                 let candidates =
-                    type_param_sources(env, class_name, Some(&cty.name), element_ty.is_some());
+                    type_param_sources(env, class_name, Some(&cty.name), collection.is_some());
                 // A missing type is reported on its own and says nothing about the parameter.
                 if !env.base.class_exists(&cty.name) {
                     return;
