@@ -1908,24 +1908,37 @@ impl<'a> WorkspaceEnv<'a> {
 
     // Runs `probe` and drops the diagnostics it records; a reference it finds stays.
     pub(crate) fn without_diagnostics<T>(&self, probe: impl FnOnce() -> T) -> T {
-        let mark = self.mark();
+        let mark = self.mark()[0];
         let result = probe();
-        self.outputs.borrow_mut().diagnostics.truncate(mark[0]);
+        self.outputs.borrow_mut().diagnostics.truncate(mark);
         result
     }
 
+    // Where the records to come begin: diagnostics, references, hints, hover types.
     pub(crate) fn mark(&self) -> [usize; 4] {
-        self.outputs.borrow().mark()
+        let all = self.outputs.borrow();
+        let (diagnostics, references) = (all.diagnostics.len(), all.references.len());
+        [
+            diagnostics,
+            references,
+            all.hints.len(),
+            all.hover_types.len(),
+        ]
+    }
+
+    pub(crate) fn outputs(&self) -> Outputs {
+        self.outputs.take()
     }
 
     // Everything recorded since `mark`, taken out.
     pub(crate) fn outputs_since(&self, mark: [usize; 4]) -> Outputs {
-        self.outputs.borrow_mut().split_off(mark)
-    }
-
-    // Everything recorded, taken out.
-    pub(crate) fn outputs(&self) -> Outputs {
-        self.outputs.take()
+        let mut all = self.outputs.borrow_mut();
+        Outputs {
+            diagnostics: all.diagnostics.split_off(mark[0]),
+            references: all.references.split_off(mark[1]),
+            hints: all.hints.split_off(mark[2]),
+            hover_types: all.hover_types.split_off(mark[3]),
+        }
     }
 
     pub(crate) fn add_outputs(&self, mut outputs: Outputs) {
@@ -2001,28 +2014,8 @@ pub(crate) struct Outputs {
 }
 
 impl Outputs {
-    // Where the records to come begin: diagnostics, references, hints, hover types.
-    fn mark(&self) -> [usize; 4] {
-        let (hints, hover_types) = (self.hints.len(), self.hover_types.len());
-        [
-            self.diagnostics.len(),
-            self.references.len(),
-            hints,
-            hover_types,
-        ]
-    }
-
-    fn split_off(&mut self, mark: [usize; 4]) -> Self {
-        Outputs {
-            diagnostics: self.diagnostics.split_off(mark[0]),
-            references: self.references.split_off(mark[1]),
-            hints: self.hints.split_off(mark[2]),
-            hover_types: self.hover_types.split_off(mark[3]),
-        }
-    }
-
-    // These records of the text `map` expanded, in its source moved by `shift`, the diagnostics
-    // as `diagnostics` places them. A reference or a hover type stays where the source holds its
+    // These records of the text `map` expanded, in its source moved by `shift`, each diagnostic
+    // as `diagnostic` places it. A reference or a hover type stays where the source holds its
     // whole range, a hint strictly inside source text: one at an expansion's edge would sit
     // beside the macro's text. A target under `local` is in that text too and goes to `uri`.
     pub(crate) fn relocate(
@@ -2030,7 +2023,7 @@ impl Outputs {
         map: &SourceMap,
         shift: impl Fn(bindings::Position) -> bindings::Position,
         (local, uri): (&str, &str),
-        diagnostics: impl FnOnce(Vec<bindings::Diagnostic>) -> Vec<bindings::Diagnostic>,
+        diagnostic: impl Fn(bindings::Diagnostic) -> Option<bindings::Diagnostic>,
     ) -> Self {
         let in_source = |range| Some(map.map_in_source(range)?.map(&shift));
         let reference = |(source, mut target): (_, bindings::Location)| {
@@ -2048,7 +2041,9 @@ impl Outputs {
             _ => None,
         };
         Outputs {
-            diagnostics: diagnostics(self.diagnostics),
+            diagnostics: (self.diagnostics.into_iter())
+                .filter_map(diagnostic)
+                .collect(),
             references: self.references.into_iter().filter_map(reference).collect(),
             hints: self.hints.into_iter().filter_map(hint).collect(),
             hover_types: (self.hover_types.into_iter())
@@ -2681,9 +2676,8 @@ impl<'a> CodeEnv<'a> {
             true => reports.contains(old),
             false => !(reports.iter()).any(|new| (new.range, &new.code) == (old.range, &old.code)),
         });
-        outputs
-            .diagnostics
-            .extend(earlier.into_iter().chain(reports));
+        let kept = earlier.into_iter().chain(reports);
+        outputs.diagnostics.extend(kept);
     }
 }
 

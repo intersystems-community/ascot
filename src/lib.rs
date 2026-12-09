@@ -909,16 +909,13 @@ impl WorkspaceStruct {
                 let env = WorkspaceEnv::new(self);
                 let doc_env = check::DocumentEnv::new(&env, &rtn.map.expanded_olc, uri)
                     .with_source_map(&rtn.map);
-                let mut diagnostics = check::check_rtn(&doc_env, &rtn.routine, &rtn.definitions);
-                let mut outputs = env.outputs().relocate(
-                    &rtn.map,
-                    |at| at,
-                    (uri, uri),
-                    |soft| {
-                        diagnostics.extend(soft);
-                        rtn.map.relocate_diagnostics(diagnostics, uri)
-                    },
-                );
+                let diagnostics = check::check_rtn(&doc_env, &rtn.routine, &rtn.definitions);
+                let relocated = |found| rtn.map.relocate_diagnostic(found, uri);
+                let diagnostics = diagnostics.into_iter().filter_map(relocated);
+                let mut outputs = env
+                    .outputs()
+                    .relocate(&rtn.map, |at| at, (uri, uri), relocated);
+                outputs.diagnostics.splice(0..0, diagnostics);
                 let diagnostics = &mut outputs.diagnostics;
                 diagnostics.extend(rtn.map.unresolved.iter().cloned());
                 let mut fixes = vec![];

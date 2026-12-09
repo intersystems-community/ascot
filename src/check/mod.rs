@@ -214,7 +214,7 @@ impl Shifter<'_> {
 }
 
 // A method's own text goes by this uri while it is checked. A location under it is relocated as
-// `relocate_diagnostics` does; one under the document's, a member's declaration, is not. No host
+// `relocate_diagnostic` does; one under the document's, a member's declaration, is not. No host
 // answers this uri, as one may an empty one, for an include file say.
 const METHOD_LOCAL: &str = "\0";
 
@@ -455,12 +455,9 @@ impl MethodDetails {
             &source_map,
             |position| shifter.position(position),
             (METHOD_LOCAL, env.uri()),
-            |diagnostics| {
-                let relocated = diagnostics.into_iter().map(|mut diagnostic| {
-                    relocate(&mut diagnostic.range, &mut diagnostic.related_information);
-                    diagnostic
-                });
-                relocated.collect()
+            |mut diagnostic| {
+                relocate(&mut diagnostic.range, &mut diagnostic.related_information);
+                Some(diagnostic)
             },
         );
         env.base.add_outputs(relocated);
