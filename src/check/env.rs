@@ -138,24 +138,20 @@ impl<A: Access> Namespace for Properties<A> {
     fn declared(member: &WithRange<MemberDetails>, _: &str) -> Option<(PropertyTy, bool)> {
         let MemberKindSpecificDetails::Property {
             ty,
-            element_ty,
+            collection,
             multidimensional,
             ..
         } = &member.kind
         else {
             return None;
         };
-        let ty = match (ty, element_ty) {
+        let ty = match collection {
             _ if *multidimensional => PropertyTy::Multidimensional(ty.clone().unwrap_or_default()),
-            (Some(Ty::OREF(cls)), Some(element)) => PropertyTy::Collection {
-                kind: if cls.name().ends_with("List") {
-                    CollectionClass::List
-                } else {
-                    CollectionClass::Array
-                },
+            Some((kind, element)) => PropertyTy::Collection {
+                kind: *kind,
                 element: element.clone(),
             },
-            _ => PropertyTy::Value(ty.clone().unwrap_or_default()),
+            None => PropertyTy::Value(ty.clone().unwrap_or_default()),
         };
         Some((ty, true))
     }
@@ -166,11 +162,8 @@ impl<A: Access> Namespace for Properties<A> {
                 PropertyTy::Multidimensional(ty_from_declared(info.t).unwrap_or_default())
             }
             MemberKind::Property(info) => match info.collection {
-                Some(collection) => PropertyTy::Collection {
-                    kind: match collection {
-                        bindings::CollectionKind::List => CollectionClass::List,
-                        bindings::CollectionKind::Array => CollectionClass::Array,
-                    },
+                Some(kind) => PropertyTy::Collection {
+                    kind,
                     element: ty_from_declared(info.t).unwrap_or_default(),
                 },
                 None => PropertyTy::Value(ty_from_declared(info.t).unwrap_or_default()),
@@ -760,12 +753,12 @@ impl<'a> WorkspaceEnv<'a> {
                 let mut qualify = |ty: &mut Ty| self.qualify_ty(ty, &details.name.it);
                 // By name: of two properties generating one method name, the same one wins.
                 for (name, property) in BTreeMap::from_iter(&details.members.property) {
-                    if let MemberKindSpecificDetails::Property { ty, element_ty, .. } =
+                    if let MemberKindSpecificDetails::Property { ty, collection, .. } =
                         &property.kind
                     {
                         let mut ty = ty.clone().unwrap_or_default();
                         qualify(&mut ty);
-                        add(name, self.property_methods(ty, element_ty.is_some()));
+                        add(name, self.property_methods(ty, collection.is_some()));
                     }
                 }
                 for (name, index) in &details.members.index {

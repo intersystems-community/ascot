@@ -381,11 +381,7 @@ impl MethodDetails {
                 for (name, range) in &inherited {
                     flow.note_inherited(name.clone(), *range);
                 }
-                let body = MethodBody {
-                    language,
-                    mode,
-                    body: WithRange::new(&expanded[header_len..], self.body.range),
-                };
+                let body = WithRange::new(&expanded[header_len..], self.body.range);
                 // In argument order, before the body.
                 let header_env = method_env.for_member(
                     0,
@@ -443,7 +439,7 @@ impl MethodDetails {
                         }
                     });
                 }
-                body.check(&code_env, flow)
+                check_method_body(language, mode, body, &code_env, flow)
             },
             true,
         );
@@ -502,55 +498,52 @@ impl<T: CheckCommandInner> CheckCommand for Ranged<T> {
     }
 }
 
-struct MethodBody<'a> {
+fn check_method_body<'a>(
     language: Option<bindings::Language>,
-    mode: Option<&'a cos::CodeMode>,
-    body: WithRange<&'a str>,
-}
-
-impl<'b> CheckCommand for MethodBody<'b> {
-    fn check<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<(), TypeError> {
-        match (&self.language, &self.mode, &self.body) {
-            (
-                Option::None | Option::Some(bindings::Language::Objectscript),
-                Option::None | Option::Some(cos::CodeMode::Code(..)),
-                body,
-            ) => {
-                let body = <cos::ProcedureBody>::parse(body)
-                    .map_err(|err| syntax_error(env, err, body))?;
-                env.shape(&body);
-                env.continued(&body);
-                if flow.is_procedure_block() {
-                    flow.make_public(sql_publics(&body))
-                        .map_err(|err| err.into_error(|| self.body.range))?;
-                }
-                check_block_body(&body, env, flow, true)
+    mode: Option<&cos::CodeMode>,
+    body: WithRange<&str>,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<(), TypeError> {
+    match (language, mode) {
+        (
+            Option::None | Option::Some(bindings::Language::Objectscript),
+            Option::None | Option::Some(cos::CodeMode::Code(..)),
+        ) => {
+            let range = body.range;
+            let body =
+                <cos::ProcedureBody>::parse(&body).map_err(|err| syntax_error(env, err, &body))?;
+            env.shape(&body);
+            env.continued(&body);
+            if flow.is_procedure_block() {
+                flow.make_public(sql_publics(&body))
+                    .map_err(|err| err.into_error(|| range))?;
             }
-            (
-                Option::None | Option::Some(bindings::Language::Objectscript),
-                Option::Some(cos::CodeMode::Expression(..)),
-                body,
-            ) => {
-                let body_expr = <cos::ExprBody>::parse(body)
-                    .map_err(|err| syntax_error(env, err, body))?
-                    .into_inner();
-                // An empty body compiles; a caller that takes its value raises <COMMAND>, as
-                // after a `Quit` without one.
-                let Some(body_expr) = body_expr else {
-                    return flow.handle_return(body.as_ref().map(|_| None));
-                };
-                let body_type = body_expr.to_power_ty(env, flow)?;
-                flow.with_range(body.range, |flow| {
-                    flow.value(&body_type, || body_expr.print())
-                })
-                .map_err(|err| err.into_error(|| body.range))?;
-                flow.handle_return(body.as_ref().map(|_| Some(body_type)))
-            }
-            // todo: check other kinds of ObjectScript methods
-            _ => {
-                flow.mark_incomplete();
-                flow.handle_void()
-            }
+            check_block_body(&body, env, flow, true)
+        }
+        (
+            Option::None | Option::Some(bindings::Language::Objectscript),
+            Option::Some(cos::CodeMode::Expression(..)),
+        ) => {
+            let body_expr = <cos::ExprBody>::parse(&body)
+                .map_err(|err| syntax_error(env, err, &body))?
+                .into_inner();
+            // An empty body compiles; a caller that takes its value raises <COMMAND>, as
+            // after a `Quit` without one.
+            let Some(body_expr) = body_expr else {
+                return flow.handle_return(body.as_ref().map(|_| None));
+            };
+            let body_type = body_expr.to_power_ty(env, flow)?;
+            flow.with_range(body.range, |flow| {
+                flow.value(&body_type, || body_expr.print())
+            })
+            .map_err(|err| err.into_error(|| body.range))?;
+            flow.handle_return(body.as_ref().map(|_| Some(body_type)))
+        }
+        // todo: check other kinds of ObjectScript methods
+        _ => {
+            flow.mark_incomplete();
+            flow.handle_void()
         }
     }
 }
@@ -733,7 +726,7 @@ fn written_commands(env: &CodeEnv, body: Either<&ProcedureBody, &RoutineMain>) -
     };
     match body {
         Left(body) => walk_blocks(body, &mut visit),
-        Right(lines) => (lines.as_command_lines().flat_map(commands_of))
+        Right(lines) => (command_lines(lines).flat_map(commands_of))
             .for_each(|command| walk_command(command, &mut visit)),
     }
     starts.len()
@@ -746,8 +739,8 @@ fn walk_blocks<'b>(
 ) {
     let labels = body.subroutines.iter().flat_map(|subs| subs.items.iter());
     let in_labels = labels.filter_map(|elem| match elem {
-        cos::RoutineElement::Subroutine(sub) => Some(sub.body.as_command_lines()),
-        cos::RoutineElement::Procedure(p) => Some(p.trailer.as_ref()?.lines.as_command_lines()),
+        cos::RoutineElement::Subroutine(sub) => Some(command_lines(&sub.body)),
+        cos::RoutineElement::Procedure(p) => Some(command_lines(&p.trailer.as_ref()?.lines)),
     });
     let commands =
         (procedure_commands(&body.main)).chain(in_labels.flatten().flat_map(commands_of));
@@ -3371,7 +3364,7 @@ fn base_property<'a, T: Print>(
         return Ok(PropertyTy::Value(Ty::OREF(cls)));
     }
     let (obj, mem) = match base.deref() {
-        ExprOps::Then { base: inner, op } if op.args.is_none() && !op.mem.is_parameter() => {
+        ExprOps::Then { base: inner, op } if op.args.is_none() => {
             (receiver(inner, env, flow)?, op.mem.deref())
         }
         ExprOps::Base(atom)
@@ -3382,12 +3375,24 @@ fn base_property<'a, T: Print>(
         }
         _ => return receiver(base, env, flow).map(PropertyTy::Value),
     };
-    let range = env.range(mem);
-    referenced(
-        env,
-        range,
-        env.resolve_mem::<Properties<Read>>(&obj, mem.id(), range),
-    )
+    read_member(env, &obj, mem.is_parameter(), mem.id(), env.range(mem))
+}
+
+// What `obj.name` or `obj.#name` holds, named at `range`.
+fn read_member(
+    env: &CodeEnv<'_>,
+    obj: &Ty,
+    is_parameter: bool,
+    name: String,
+    range: bindings::Range,
+) -> Result<PropertyTy, QuasiTypeError> {
+    if is_parameter {
+        let parameter = env.resolve_mem::<Parameters>(obj, name, range);
+        referenced(env, range, parameter).map(PropertyTy::Value)
+    } else {
+        let property = env.resolve_mem::<Properties<Read>>(obj, name, range);
+        referenced(env, range, property)
+    }
 }
 
 fn check_member_of<'a>(
@@ -3412,7 +3417,7 @@ fn check_member_of<'a>(
 // The `%Collection.AbstractList`/`AbstractArray` methods whose signatures involve the element
 // type; the rest resolve on the collection class.
 fn collection_method(
-    kind: CollectionClass,
+    kind: bindings::CollectionKind,
     element: &Ty,
     name: &str,
     datatype: Option<bool>,
@@ -3424,8 +3429,8 @@ fn collection_method(
         // require it and take `RemoveAt(key, Output success)`. An unknown element gets both.
         "GetAt" => {
             let default = (datatype != Some(false)).then_some(match kind {
-                CollectionClass::List => "0",
-                CollectionClass::Array => "\"\"",
+                bindings::CollectionKind::List => "0",
+                bindings::CollectionKind::Array => "\"\"",
             });
             (vec![arg(None, "key", key, default)], element)
         }
@@ -3444,11 +3449,11 @@ fn collection_method(
             ],
             Ty::from("%Status"),
         ),
-        "Insert" if kind == CollectionClass::List => (
+        "Insert" if kind == bindings::CollectionKind::List => (
             vec![arg(None, "element", element, None)],
             Ty::from("%Status"),
         ),
-        "InsertAt" if kind == CollectionClass::List => (
+        "InsertAt" if kind == bindings::CollectionKind::List => (
             vec![
                 arg(None, "element", element, None),
                 arg(None, "key", key, None),
@@ -3514,15 +3519,11 @@ fn check_member<'a>(
     let range = env.range(mem);
     let name = mem.id();
     match (mem.is_parameter(), args) {
-        (true, None) => {
-            let parameter = env.resolve_mem::<Parameters>(&ty, name, range);
-            Ok(Some(referenced(env, range, parameter)?))
+        (is_parameter, None) => {
+            let member = read_member(env, &ty, is_parameter, name, range)?;
+            Ok(Some(env.value_ty(&member)))
         }
         (true, Some(_)) => parameter_is_constant(env, &ty, name, range),
-        (false, None) => {
-            let property = env.resolve_mem::<Properties<Read>>(&ty, name, range);
-            Ok(Some(env.value_ty(&referenced(env, range, property)?)))
-        }
         // A method anywhere in the chain before a property anywhere, as IRIS resolves it, and the
         // `%DispatchMethod` hook once neither has the name.
         (false, Some(args)) => {
@@ -3533,20 +3534,9 @@ fn check_member<'a>(
                 None => match env.lookup_mem::<Properties<Called>>(&ty, &name, range)? {
                     Some(property) => {
                         let property = referenced(env, range, Ok(property))?;
-                        return match property {
-                            PropertyTy::Multidimensional(_)
-                                if args.items(env).all(|a| a.is_none()) =>
-                            {
-                                Err(TypeErrorKind::NodeWithoutSubscripts { name }.into())
-                            }
-                            // An unknown property, taken as present and untyped, may well be
-                            // multidimensional.
-                            PropertyTy::Multidimensional(ty) | PropertyTy::Value(ty @ Ty::Any) => {
-                                builtins::check_args_any(env, flow, args.items(env))?;
-                                Ok(Some(ty))
-                            }
-                            _ => Err(TypeErrorKind::NotMultidimensional { name }.into()),
-                        };
+                        let node = property.node_ty(name, args.items(env).any(|a| a.is_some()))?;
+                        builtins::check_args_any(env, flow, args.items(env))?;
+                        return Ok(Some(node));
                     }
                     None => env.dispatched_mem::<Methods>(&ty, &name, range),
                 },
@@ -3580,16 +3570,11 @@ fn require_multidimensional<'a>(
     let name = member.id();
     let property =
         env.lookup_mem::<Properties<Read>>(&env.this_ty(flow), &name, env.range(member))?;
-    match property.map(|property| property.ty) {
-        None
-        | Some(
-            PropertyTy::Multidimensional(_)
-            | PropertyTy::Dispatched(_)
-            | PropertyTy::Value(Ty::Any),
-        ) => Ok(()),
-        Some(_) => Err(TypeErrorKind::PropertyAsVariable { name }
+    match property.map(|property| property.ty.node_ty(name.clone(), true)) {
+        Some(Err(_)) => Err(TypeErrorKind::PropertyAsVariable { name }
             .at(env.range(member))
             .into()),
+        _ => Ok(()),
     }
 }
 
@@ -3681,16 +3666,7 @@ fn check_set_member<'a>(
             _ => None,
         });
     };
-    match property {
-        PropertyTy::Multidimensional(_) => {}
-        // A hook takes any subscripts; an unknown property, taken as present and untyped, may
-        // well be multidimensional.
-        PropertyTy::Dispatched(_) | PropertyTy::Value(Ty::Any) => return Ok(None),
-        _ => return Err(TypeErrorKind::NotMultidimensional { name }.into()),
-    }
-    if subs.items(env).all(|a| a.is_none()) {
-        return Err(TypeErrorKind::NodeWithoutSubscripts { name }.into());
-    }
+    property.node_ty(name, subs.items(env).any(|a| a.is_some()))?;
     Ok(None)
 }
 
@@ -3873,6 +3849,9 @@ fn check_call<'a, 'b>(
             {
                 args.clear();
             }
+            let declared_at = |par: &NormalArg| {
+                Some(bindings::Location::new(base.uri.clone()?, par.declared_at?))
+            };
             let mut count = 0;
             for (i, &arg) in args.iter().enumerate() {
                 count += 1;
@@ -3891,8 +3870,7 @@ fn check_call<'a, 'b>(
                     builtins::check_args_any(env, flow, args[i..].iter().copied())?;
                     break;
                 };
-                let declared_at = Option::zip(base.uri.clone(), par.declared_at)
-                    .map(|(uri, range)| bindings::Location::new(uri, range));
+                let declared_at = declared_at(&par);
                 check_param_arg(env, flow, par, arg, declared_at).with_range(|| env.range(arg))?;
                 if matches!(
                     arg.deref(),
@@ -3906,11 +3884,9 @@ fn check_call<'a, 'b>(
                 }
             }
             for par in (base.normal_args.iter().skip(count)).filter(|par| par.required()) {
-                let declared_at = Option::zip(base.uri.clone(), par.declared_at)
-                    .map(|(uri, range)| bindings::Location::new(uri, range));
                 flow.add_soft_diagnostic(QuasiTypeError::too_few_arguments(
                     par.name.clone(),
-                    declared_at,
+                    declared_at(par),
                 ));
             }
             if let Some(names) = &base.procedure_block {
@@ -4559,16 +4535,10 @@ fn check_instance_member(
         }
         Some(ClsOrIns::Ins(cty)) => {
             let obj = Ty::OREF(ClsOrIns::Ins(cty));
-            let member = env.resolve_mem::<Properties<Read>>(&obj, mem, mem_range);
-            Ok(Right(
-                env.value_ty(&referenced(env, mem_range, member)?).into(),
-            ))
+            let member = read_member(env, &obj, false, mem, mem_range)?;
+            Ok(Right(env.value_ty(&member).into()))
         }
     }
-}
-
-trait AsCommandLines<Start: 'static> {
-    fn as_command_lines(&self) -> impl Iterator<Item = &CommandLine<Start>>;
 }
 
 // Its first line is typed apart from the rest, so this yields commands rather than lines.
@@ -4580,17 +4550,13 @@ fn procedure_commands(main: &ProcedureMain) -> impl Iterator<Item = &Ranged<Comm
     )
 }
 
-impl AsCommandLines<SGap1> for RoutineMain {
-    fn as_command_lines(&self) -> impl Iterator<Item = &CommandLine<SGap1>> {
-        self.line_1
-            .iter()
-            .chain(self.line_n.iter().flat_map(|line_n| line_n.items.iter()))
-    }
+fn command_lines(main: &RoutineMain) -> impl Iterator<Item = &CommandLine<SGap1>> {
+    (main.line_1.iter()).chain(main.line_n.iter().flat_map(|line_n| line_n.items.iter()))
 }
 
 // The span of `main`'s commands, for highlighting the whole body in a "missing QUIT" diagnostic.
 fn body_end_range(env: &CodeEnv<'_>, main: &RoutineMain) -> Option<bindings::Range> {
-    let mut commands = main.as_command_lines().flat_map(commands_of);
+    let mut commands = command_lines(main).flat_map(commands_of);
     let first = commands.next()?;
     let end = commands.last().map_or(first.end, |last| last.end);
     Some(env.span(first.start, end))
@@ -4598,7 +4564,7 @@ fn body_end_range(env: &CodeEnv<'_>, main: &RoutineMain) -> Option<bindings::Ran
 
 impl CheckCommand for RoutineMain {
     fn check<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<(), TypeError> {
-        for line in self.as_command_lines() {
+        for line in command_lines(self) {
             line.check(env, flow)?;
         }
         Ok(())
@@ -4694,8 +4660,8 @@ pub(crate) fn check_rtn(
         cos::RoutineElement::Subroutine(sub) => Some(&*sub.body),
         cos::RoutineElement::Procedure(procedure) => Some(&procedure.trailer.as_ref()?.lines),
     });
-    for command in (once(&rtn.main).chain(lines))
-        .flat_map(|lines| lines.as_command_lines().flat_map(commands_of))
+    for command in
+        (once(&rtn.main).chain(lines)).flat_map(|lines| command_lines(lines).flat_map(commands_of))
     {
         walk_command(command, &mut |it| {
             let labels = it.right().into_iter().flat_map(|body| &body.subroutines);
@@ -4947,28 +4913,13 @@ pub(crate) fn check_cls(
             env.base.check_declared_class(&name, written.range);
         }
         let name = &member.name.it;
-        let (kind, overridden) = match MemberNs::of(&member.kind) {
-            MemberNs::Method => (
-                "Method",
-                env.base
-                    .overridden::<Methods>(&cls.name.it, name)
-                    .map(|f| (f.origin, f.member.final_)),
-            ),
-            MemberNs::Property => (
-                "Property",
-                env.base
-                    .overridden::<Properties<Read>>(&cls.name.it, name)
-                    .map(|f| (f.origin, f.member.final_)),
-            ),
-            MemberNs::Parameter => (
-                "Parameter",
-                env.base
-                    .overridden::<Parameters>(&cls.name.it, name)
-                    .map(|f| (f.origin, f.member.final_)),
-            ),
+        let (kind, origin) = match MemberNs::of(&member.kind) {
+            MemberNs::Method => ("Method", final_origin::<Methods>(env, cls, name)),
+            MemberNs::Property => ("Property", final_origin::<Properties<Read>>(env, cls, name)),
+            MemberNs::Parameter => ("Parameter", final_origin::<Parameters>(env, cls, name)),
             _ => ("", None),
         };
-        if let Some((origin, true)) = overridden {
+        if let Some(origin) = origin {
             diagnostics.push(
                 TypeErrorKind::FinalMemberChanged {
                     kind: kind.to_string(),
@@ -5016,6 +4967,16 @@ pub(crate) fn check_cls(
 
 fn contains_ci(words: &[&str], word: &str) -> bool {
     words.iter().any(|k| k.eq_ignore_ascii_case(word))
+}
+
+// The class whose `Final` declaration of `mem` in `N`'s namespace `cls`'s own changes.
+fn final_origin<N: env::Namespace>(
+    env: &DocumentEnv,
+    cls: &details::ClassDetails,
+    mem: &str,
+) -> Option<String> {
+    let found = env.base.overridden::<N>(&cls.name.it, mem)?;
+    found.member.final_.then_some(found.origin)
 }
 
 // IRIS refuses a class over a member keyword it can't place (#5559), whatever the member.
@@ -5076,7 +5037,7 @@ fn check_property_or_parameter_declaration(
     match &member.kind {
         MemberKindSpecificDetails::Property {
             ty,
-            element_ty,
+            collection,
             initial,
             ..
         } => {
@@ -5086,11 +5047,12 @@ fn check_property_or_parameter_declaration(
                     .check_pattern(&value, ty, initial.range, Some(&member.name.it));
             }
             // For `list Of X(...)` / `array Of X(...)` the parameters are the element's.
-            if let Some(Ty::OREF(ClsOrIns::Ins(cty))) = element_ty.as_ref().or(ty.as_ref())
+            let element = collection.as_ref().map(|(_, element)| element);
+            if let Some(Ty::OREF(ClsOrIns::Ins(cty))) = element.or(ty.as_ref())
                 && !cty.params.is_empty()
             {
                 let candidates =
-                    type_param_sources(env, class_name, Some(&cty.name), element_ty.is_some());
+                    type_param_sources(env, class_name, Some(&cty.name), collection.is_some());
                 // A missing type is reported on its own and says nothing about the parameter.
                 if !env.base.class_exists(&cty.name) {
                     return;

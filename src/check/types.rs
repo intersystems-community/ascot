@@ -13,9 +13,9 @@ use std::sync::Arc;
 
 use tygr::{Parse, Print};
 
-use crate::bindings::{self, RefMode};
+use crate::bindings::{self, CollectionKind, RefMode};
 use crate::check::{WorkspaceEnv, errors::*};
-use crate::cos::{CallType, CollectionKind, Formal, PropertyType, Type, TypeParamList};
+use crate::cos::{CallType, Formal, PropertyType, Type, TypeParamList};
 use crate::details::WithRange;
 
 #[derive(Clone, Debug, PartialEq, Eq, Copy)]
@@ -514,31 +514,25 @@ pub enum Ty {
     Param(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CollectionClass {
-    List,
-    Array,
-}
-
-impl CollectionClass {
+impl CollectionKind {
     /// The class a collection runs as: IRIS gives a `list Of` or `array Of` property a
     /// `%Collection.ListOfDT`, `ListOfObj`, `ArrayOfDT` or `ArrayOfObj` by its element's kind.
     /// With the element unresolved, the abstract class, which declares what every one has.
     pub fn class(self, datatype: Option<bool>) -> Ty {
         Ty::from(match (self, datatype) {
-            (CollectionClass::List, Some(true)) => "%Collection.ListOfDT",
-            (CollectionClass::List, Some(false)) => "%Collection.ListOfObj",
-            (CollectionClass::List, None) => "%Collection.AbstractList",
-            (CollectionClass::Array, Some(true)) => "%Collection.ArrayOfDT",
-            (CollectionClass::Array, Some(false)) => "%Collection.ArrayOfObj",
-            (CollectionClass::Array, None) => "%Collection.AbstractArray",
+            (CollectionKind::List, Some(true)) => "%Collection.ListOfDT",
+            (CollectionKind::List, Some(false)) => "%Collection.ListOfObj",
+            (CollectionKind::List, None) => "%Collection.AbstractList",
+            (CollectionKind::Array, Some(true)) => "%Collection.ArrayOfDT",
+            (CollectionKind::Array, Some(false)) => "%Collection.ArrayOfObj",
+            (CollectionKind::Array, None) => "%Collection.AbstractArray",
         })
     }
 
     pub fn key_ty(self) -> Ty {
         Ty::from(match self {
-            CollectionClass::List => "%Integer",
-            CollectionClass::Array => "%String",
+            CollectionKind::List => "%Integer",
+            CollectionKind::Array => "%String",
         })
     }
 }
@@ -680,11 +674,27 @@ pub struct Member<T> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PropertyTy {
     Value(Ty),
-    Collection { kind: CollectionClass, element: Ty },
+    Collection { kind: CollectionKind, element: Ty },
     // `Property X [ MultiDimensional ]`: `..X(subs)` addresses a node typed like the property.
     Multidimensional(Ty),
     // A name a property hook serves, with any subscripts, typed by the hook.
     Dispatched(Ty),
+}
+
+impl PropertyTy {
+    // The type of a node `..name(subs)`. A hook takes any subscripts; an unknown property, taken
+    // as present and untyped, may well be multidimensional.
+    pub(crate) fn node_ty(self, name: String, subscripted: bool) -> Result<Ty, TypeErrorKind> {
+        match self {
+            PropertyTy::Multidimensional(_) if !subscripted => {
+                Err(TypeErrorKind::NodeWithoutSubscripts { name })
+            }
+            PropertyTy::Multidimensional(ty)
+            | PropertyTy::Dispatched(ty)
+            | PropertyTy::Value(ty @ Ty::Any) => Ok(ty),
+            _ => Err(TypeErrorKind::NotMultidimensional { name }),
+        }
+    }
 }
 
 impl Default for PropertyTy {
@@ -783,8 +793,7 @@ impl From<&Type> for Ty {
 impl From<&PropertyType> for Ty {
     fn from(value: &PropertyType) -> Self {
         match &value.collection {
-            Some(CollectionKind::ListOf(..)) => CollectionClass::List.class(None),
-            Some(CollectionKind::ArrayOf(..)) => CollectionClass::Array.class(None),
+            Some(kind) => CollectionKind::from(kind).class(None),
             None => Self::from(&value.ty),
         }
     }

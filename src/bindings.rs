@@ -228,7 +228,7 @@ impl From<&details::MemberKindSpecificDetails> for wit_bind::MemberKind {
             }
             MemberKindSpecificDetails::Property {
                 ty,
-                element_ty,
+                collection,
                 multidimensional,
                 sql_field_name,
                 cardinality,
@@ -240,30 +240,25 @@ impl From<&details::MemberKindSpecificDetails> for wit_bind::MemberKind {
                 // objects (see `details`); reported as the relationship it is.
                 if cardinality.is_some() {
                     return MemberKind::Relationship(wit_bind::RelationshipInfo {
-                        t: match ty {
-                            Some(check::types::Ty::OREF(check::types::ClsOrIns::Ins(cls)))
-                                if cls.name == "%Library.RelationshipObject" =>
-                            {
-                                cls.param("ELEMENTTYPE")
-                            }
+                        t: match (cardinality, ty) {
+                            (
+                                Some(Cardinality::Many | Cardinality::Children),
+                                Some(check::types::Ty::OREF(check::types::ClsOrIns::Ins(cls))),
+                            ) => cls.param("ELEMENTTYPE"),
                             _ => ty.as_ref().map(|t| t.to_string()),
                         },
                         cardinality: *cardinality,
                         sql_field_name,
                     });
                 }
-                MemberKind::Property(match (ty, element_ty) {
-                    (Some(ty), Some(element)) => wit_bind::PropertyInfo {
+                MemberKind::Property(match collection {
+                    Some((kind, element)) => wit_bind::PropertyInfo {
                         t: Some(element.to_string()),
-                        collection: Some(if ty.to_string().ends_with("List") {
-                            wit_bind::CollectionKind::List
-                        } else {
-                            wit_bind::CollectionKind::Array
-                        }),
+                        collection: Some(*kind),
                         multidimensional,
                         sql_field_name,
                     },
-                    (ty, _) => wit_bind::PropertyInfo {
+                    None => wit_bind::PropertyInfo {
                         t: ty.as_ref().map(|t| t.to_string()),
                         collection: None,
                         multidimensional,
@@ -405,6 +400,15 @@ same_variants! {
     ClassType { Datatype, Dynamic, Index, Literal, Persistent, Serial, Stream, View }
     Inheritance { Left, Right }
     Cardinality { One, Many, Parent, Children }
+}
+
+impl From<&cos::CollectionKind> for CollectionKind {
+    fn from(kind: &cos::CollectionKind) -> Self {
+        match kind {
+            cos::CollectionKind::ListOf(..) => Self::List,
+            cos::CollectionKind::ArrayOf(..) => Self::Array,
+        }
+    }
 }
 
 impl From<&cos::MethodLanguage> for Language {
