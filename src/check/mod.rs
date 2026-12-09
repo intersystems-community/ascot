@@ -40,7 +40,7 @@ use types::*;
 
 use crate::diagnostic_filter::Place;
 
-pub(crate) use env::{DocumentEnv, Labels, WorkspaceEnv, labels_of};
+pub(crate) use env::{DocumentEnv, Labels, Outputs, WorkspaceEnv, labels_of};
 pub use errors::{
     ArgCount, Available, Declared, Detail, DynamicGet, InRoutine, OverrideDifference, Suggestions,
     SuperclassOf, SyntaxErrorText, SyntaxScope, TypeErrorKind, TypeParamHint, UnreadRole,
@@ -258,36 +258,6 @@ fn relocate_local(
     fidelity
 }
 
-// A reference in text a macro body generated is dropped.
-fn relocate_method_ranged<T>(
-    entries: Vec<(bindings::Range, T)>,
-    source_map: &SourceMap,
-    shifter: &Shifter,
-) -> Vec<(bindings::Range, T)> {
-    entries
-        .into_iter()
-        .filter_map(|(range, it)| Some((shifter.range(source_map.map_in_source(range)?), it)))
-        .collect()
-}
-
-// A hint at an expansion's edge would sit beside the macro's text, not the document's.
-fn relocate_method_hints(
-    hints: Vec<InlayHint>,
-    source_map: &SourceMap,
-    shifter: &Shifter,
-) -> Vec<InlayHint> {
-    hints
-        .into_iter()
-        .filter_map(|hint| match source_map.map_position(hint.position)? {
-            (position, Fidelity::Exact) => Some(InlayHint {
-                position: shifter.position(position),
-                ..hint
-            }),
-            _ => None,
-        })
-        .collect()
-}
-
 impl MethodDetails {
     fn check(&self, name: &str, env: &DocumentEnv, cls: &ClassDocument) -> Result<(), TypeError> {
         if self.is_abstract {
@@ -298,7 +268,7 @@ impl MethodDetails {
             position.character += 1;
             let kind = if self.is_class_method { "Class" } else { "" };
             let hint = trailing_hint(position, format!("{kind}Method {name}"));
-            env.inlay_hints.borrow_mut().push(hint);
+            env.base.hint(hint);
         }
         let language = self.language.or(cls.language);
         let mode = self.mode.as_ref();
@@ -382,8 +352,7 @@ impl MethodDetails {
             check_override(env, cls, name, origin, sup, self, &local_args, out.clone());
         }
         // The override check reports against the document; only what follows is relocated.
-        let diagnostics_mark = env.base.soft_diagnostics_mark();
-        let references_mark = env.base.references_mark();
+        let mark = env.base.mark();
         // An override's formal arguments are the superclass's, read or not (A4269).
         let inherited: Vec<(String, bindings::Range)> = match overridden {
             Some(_) => (local_args.iter())
@@ -482,33 +451,19 @@ impl MethodDetails {
                         related: &mut Vec<DiagnosticRelatedInformation>| {
             relocate_local(range, related, &source_map, env.uri(), &shifter)
         };
-        for mut diagnostic in env.base.soft_diagnostics_since(diagnostics_mark) {
-            relocate(&mut diagnostic.range, &mut diagnostic.related_information);
-            env.base.add_soft_diagnostic(diagnostic);
-        }
-        for (source, mut target) in relocate_method_ranged(
-            env.base.references_since(references_mark),
+        let relocated = env.base.outputs_since(mark).relocate(
             &source_map,
-            &shifter,
-        ) {
-            if target.uri == METHOD_LOCAL {
-                let Some(range) = source_map.map_in_source(target.range) else {
-                    continue;
-                };
-                target = Location::new(env.uri().to_string(), shifter.range(range));
-            }
-            env.base.reference(source, target);
-        }
-        env.inlay_hints.borrow_mut().extend(relocate_method_hints(
-            method_env.inlay_hints.into_inner(),
-            &source_map,
-            &shifter,
-        ));
-        env.hover_types.borrow_mut().extend(relocate_method_ranged(
-            method_env.hover_types.into_inner(),
-            &source_map,
-            &shifter,
-        ));
+            |position| shifter.position(position),
+            (METHOD_LOCAL, env.uri()),
+            |diagnostics| {
+                let relocated = diagnostics.into_iter().map(|mut diagnostic| {
+                    relocate(&mut diagnostic.range, &mut diagnostic.related_information);
+                    diagnostic
+                });
+                relocated.collect()
+            },
+        );
+        env.base.add_outputs(relocated);
         let comments = method_env.comments.into_inner().into_iter();
         let comments = comments.map(|c| self.header_start + c.start..self.header_start + c.end);
         env.comments.borrow_mut().extend(comments);
@@ -527,7 +482,7 @@ impl MethodDetails {
             err
         })?;
         if let Some(hint) = creates_hint(self.body.range.start, creates) {
-            env.inlay_hints.borrow_mut().push(hint);
+            env.base.hint(hint);
         }
         Ok(())
     }
@@ -693,9 +648,7 @@ fn check_block_body<'a>(
     // this pass sticks, and again while the sets still grow, since the labels call one another.
     if !subroutines.is_empty() {
         let primed = parent.with_nested_labels(labels, is_procedure);
-        let suppressed = primed.suppress_soft_diagnostics();
-        let references = primed.references_mark();
-        primed.with_hints_suppressed(|| {
+        primed.quietly(|| {
             for _ in 0..4 {
                 let before = primed.label_writes_total();
                 for (elem, details) in &subroutines {
@@ -706,8 +659,6 @@ fn check_block_body<'a>(
                 }
             }
         });
-        primed.references_since(references);
-        primed.restore_soft_diagnostics(suppressed);
     }
     let checked = body.main.check(env, flow);
     if is_body {
@@ -3260,7 +3211,7 @@ fn check_infix<'a, X>(
             // quiet pass walks it all the same, as it walks both branches of a constant `If`.
             if let (Some(c), cos::Operator::LA(_) | cos::Operator::LO(_)) = (lhs.as_const(), op)
                 && c.truthy() == matches!(op, cos::Operator::LO(_))
-                && !env.soft_diagnostics_suppressed()
+                && !env.is_quiet()
             {
                 return Ok(PowerTy::Const(c.truthy().into()));
             }
@@ -5299,22 +5250,22 @@ fn declares_param<'c>(
     name: &str,
     range: bindings::Range,
 ) -> (bool, Vec<&'c str>) {
-    let was_suppressed = env.base.suppress_soft_diagnostics();
-    let (mut found, mut absent) = (false, vec![]);
-    for cls in candidates {
-        let cty = ClassTy::from(cls.clone());
-        if !env.base.class_exists(&cty.name) {
-            continue;
+    env.base.without_diagnostics(|| {
+        let (mut found, mut absent) = (false, vec![]);
+        for cls in candidates {
+            let cty = ClassTy::from(cls.clone());
+            if !env.base.class_exists(&cty.name) {
+                continue;
+            }
+            let ty = Ty::OREF(ClsOrIns::Ins(cty));
+            match env.base.lookup_mem::<Parameters>(&ty, name, range) {
+                Ok(Some(_)) => found = true,
+                Ok(None) => absent.push(cls.as_str()),
+                Err(_) => {}
+            }
         }
-        let ty = Ty::OREF(ClsOrIns::Ins(cty));
-        match env.base.lookup_mem::<Parameters>(&ty, name, range) {
-            Ok(Some(_)) => found = true,
-            Ok(None) => absent.push(cls.as_str()),
-            Err(_) => {}
-        }
-    }
-    env.base.restore_soft_diagnostics(was_suppressed);
-    (found, absent)
+        (found, absent)
+    })
 }
 
 impl From<TypeError> for bindings::Diagnostic {
