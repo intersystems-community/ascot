@@ -581,11 +581,7 @@ fn check_method_body<'a>(
             let Some(body_expr) = body_expr else {
                 return flow.handle_return(body.as_ref().map(|_| None));
             };
-            let body_type = body_expr.to_power_ty(env, flow)?;
-            flow.with_range(body.range, |flow| {
-                flow.value(&body_type, || body_expr.print())
-            })
-            .map_err(|err| err.into_error(|| body.range))?;
+            let body_type = exit_value(&body_expr, env, flow).with_range(|| body.range)?;
             flow.handle_return(body.as_ref().map(|_| Some(body_type)))
         }
         // todo: check other kinds of ObjectScript methods
