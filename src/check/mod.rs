@@ -3593,20 +3593,9 @@ fn check_member<'a>(
                 None => match env.lookup_mem::<Properties<Called>>(&ty, &name, range)? {
                     Some(property) => {
                         let property = referenced(env, range, Ok(property))?;
-                        return match property {
-                            PropertyTy::Multidimensional(_)
-                                if args.items(env).all(|a| a.is_none()) =>
-                            {
-                                Err(TypeErrorKind::NodeWithoutSubscripts { name }.into())
-                            }
-                            // An unknown property, taken as present and untyped, may well be
-                            // multidimensional.
-                            PropertyTy::Multidimensional(ty) | PropertyTy::Value(ty @ Ty::Any) => {
-                                builtins::check_args_any(env, flow, args.items(env))?;
-                                Ok(Some(ty))
-                            }
-                            _ => Err(TypeErrorKind::NotMultidimensional { name }.into()),
-                        };
+                        let node = property.node_ty(name, args.items(env).any(|a| a.is_some()))?;
+                        builtins::check_args_any(env, flow, args.items(env))?;
+                        return Ok(Some(node));
                     }
                     None => env.dispatched_mem::<Methods>(&ty, &name, range),
                 },
@@ -3640,16 +3629,11 @@ fn require_multidimensional<'a>(
     let name = member.id();
     let property =
         env.lookup_mem::<Properties<Read>>(&env.this_ty(flow), &name, env.range(member))?;
-    match property.map(|property| property.ty) {
-        None
-        | Some(
-            PropertyTy::Multidimensional(_)
-            | PropertyTy::Dispatched(_)
-            | PropertyTy::Value(Ty::Any),
-        ) => Ok(()),
-        Some(_) => Err(TypeErrorKind::PropertyAsVariable { name }
+    match property.map(|property| property.ty.node_ty(name.clone(), true)) {
+        Some(Err(_)) => Err(TypeErrorKind::PropertyAsVariable { name }
             .at(env.range(member))
             .into()),
+        _ => Ok(()),
     }
 }
 
@@ -3741,16 +3725,7 @@ fn check_set_member<'a>(
             _ => None,
         });
     };
-    match property {
-        PropertyTy::Multidimensional(_) => {}
-        // A hook takes any subscripts; an unknown property, taken as present and untyped, may
-        // well be multidimensional.
-        PropertyTy::Dispatched(_) | PropertyTy::Value(Ty::Any) => return Ok(None),
-        _ => return Err(TypeErrorKind::NotMultidimensional { name }.into()),
-    }
-    if subs.items(env).all(|a| a.is_none()) {
-        return Err(TypeErrorKind::NodeWithoutSubscripts { name }.into());
-    }
+    property.node_ty(name, subs.items(env).any(|a| a.is_some()))?;
     Ok(None)
 }
 
