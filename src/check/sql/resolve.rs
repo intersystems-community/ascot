@@ -146,11 +146,15 @@ fn default_procedure_name(class: &str, member: &str) -> String {
     }
 }
 
-// The properties and relationships a class declares, each as IRIS tells one: none for a class
-// nobody can see.
+// The properties and relationships a class declares that SQL may see, each as IRIS tells one: none
+// for a class nobody can see. A workspace member typed `%RelationshipObject` has no column.
 fn properties(class: &Option<Class>) -> Vec<(String, MemberKind)> {
     match class {
         Some(Class::Workspace(_, details)) => (details.members.property.iter())
+            .filter(|(_, m)| {
+                !matches!(&m.it.kind, MemberKindSpecificDetails::Property { ty: Some(Ty::OREF(c)), .. }
+                    if c.name() == "%Library.RelationshipObject")
+            })
             .map(|(name, m)| (name.clone(), MemberKind::from(&m.it.kind)))
             .collect(),
         Some(Class::Iris(info)) => (info.members.iter())
@@ -415,18 +419,10 @@ impl<'a> WorkspaceEnv<'a> {
             };
             row_id = row_id.or(own_row_id.clone());
             let declared = in_workspace || self.sql_names_declared();
-            // A workspace property typed `%RelationshipObject` has no column, and a workspace
-            // relationship's class is asked for embedded columns: an IRIS class differs in both.
-            let no_column = |t: &Option<String>| {
-                let t = t.as_deref().filter(|_| in_workspace).map(Ty::from);
-                matches!(t, Some(Ty::OREF(c)) if c.name() == "%Library.RelationshipObject")
-            };
             for (property, kind) in properties(&class) {
                 let (sql_field_name, embedded) = match kind {
                     MemberKind::Property(p)
-                        if !p.multidimensional
-                            && p.collection != Some(CollectionKind::Array)
-                            && !no_column(&p.t) =>
+                        if !p.multidimensional && p.collection != Some(CollectionKind::Array) =>
                     {
                         if !declared && !property.starts_with('%') {
                             columns.complete = false;
