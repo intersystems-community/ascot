@@ -17,11 +17,11 @@ use crate::check::{CheckCommand, unimplemented};
 use crate::details::WithRange;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
 // Its `bool` in `Shared::reading_list` is `false` until read, then `true`.
-#[derive(PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Written {
     name: String,
     range: bindings::Range,
@@ -64,7 +64,7 @@ struct Shared<'a> {
     // return for this body (see `check_block_body`).
     output: OutputCell,
     ty_var: Cell<u32>,
-    reading_list: RefCell<HashMap<Written, bool>>,
+    reading_list: RefCell<BTreeMap<Written, bool>>,
     // The entries of `reading_list` that are information rather than a warning when never read.
     unread_roles: RefCell<HashMap<Written, UnreadRole>>,
     // In declaration order, for a deterministic diagnostic when more than one qualifies.
@@ -397,7 +397,7 @@ impl<'a> Flow<'a> {
         let procedure_block = env.in_procedure_block();
         let may_exist = public_list.is_none() && (join.is_none() || !env.only_label());
         let mut bindings = HashMap::new();
-        let mut reading_list = HashMap::new();
+        let mut reading_list = BTreeMap::new();
         let mut ref_params = Vec::new();
         let mut known_names = HashSet::new();
         for WithRange {
