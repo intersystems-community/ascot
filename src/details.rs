@@ -159,6 +159,11 @@ impl Members {
         .chain(&self.duplicates)
     }
 
+    // The member whose name is at `name`.
+    pub(crate) fn declared_at(&self, name: bindings::Range) -> Option<&WithRange<MemberDetails>> {
+        self.all().find(|member| member.it.name.range == name)
+    }
+
     /// Every member in source order.
     pub(crate) fn in_order(&self) -> Vec<&WithRange<MemberDetails>> {
         let mut members: Vec<_> = self.all().collect();
