@@ -2404,12 +2404,8 @@ fn check_pc<'a, X: Grammar, Y: Grammar>(
     and_then: impl FnOnce(&mut Flow<'a>) -> Result<(), QuasiTypeError>,
 ) -> Result<(), QuasiTypeError> {
     if let Some(pc) = pc {
-        let pc_ty = pc.as_ref().map(Deref::deref).to_power_ty(env, flow)?;
-        let pc_ty = Ranged::new(pc.start, pc_ty, pc.end);
-        let text = || pc.as_ref().map(Deref::deref).print();
-        ranged_quasi_ty_to_ty(env, flow, &pc_ty, Some(&text)).map_err(QuasiTypeError::WithRange)?;
-        let range = env.range(&pc_ty);
-        let old_flow = flow.with_range(range, |flow| flow.split_on(pc_ty.into_inner(), true));
+        let old_flow =
+            split_on_conjunction(pc.as_ref().map(|pc| pc.deref().deref()), env, flow, true)?;
         let skipped = old_flow.is_live() && !flow.is_live();
         if !skipped {
             and_then(flow)?;
