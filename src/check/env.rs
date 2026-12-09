@@ -415,6 +415,17 @@ pub(super) enum Class {
     Unknown(Option<String>),
 }
 
+impl Class {
+    // Its own or, from IRIS, its compiled class type; `None` too for one nobody can see.
+    pub(super) fn class_type(&self) -> Option<bindings::ClassType> {
+        match self {
+            Class::Workspace(_, details) => details.keywords.class_type.flatten(),
+            Class::Iris(info) => info.class_type,
+            Class::Unknown(_) => None,
+        }
+    }
+}
+
 // `Query Q(args)`'s generated family, in the shapes IRIS gives them (`QUERY_METHOD_SUFFIXES`):
 // `QFunc(args)` is its result set; `QExecute` takes a handle out and the query's arguments;
 // `QFetch`, `QFetchRows`, `QClose`, `QGetInfo` and `QGetODBCInfo` are fixed; `QPrepare` and
@@ -1519,11 +1530,7 @@ impl<'a> WorkspaceEnv<'a> {
 
     // `None` for a plain registered object, or when nobody can see.
     pub(super) fn class_type(&self, cls: &str) -> Option<bindings::ClassType> {
-        self.ancestry(cls).find_map(|(_, resolved)| match resolved {
-            Some(Class::Workspace(_, details)) => details.keywords.class_type.flatten(),
-            Some(Class::Iris(info)) => info.class_type,
-            Some(Class::Unknown(_)) | None => None,
-        })
+        (self.ancestry(cls)).find_map(|(_, resolved)| resolved?.class_type())
     }
 
     // Whose parameters (`CAPTION`, ...) a property of type `ty` takes besides the type's own. A
@@ -1562,16 +1569,12 @@ impl<'a> WorkspaceEnv<'a> {
                 _ if cls == "%Library.DataType" => Some(true),
                 // Never a datatype, even unresolved, and IRIS lets nothing mix it with one.
                 _ if cls == "%Library.RegisteredObject" => Some(false),
-                Some(Class::Workspace(_, details)) => (details.keywords.class_type.flatten()
-                    == Some(bindings::ClassType::Datatype))
-                .then_some(true),
-                // Outside the workspace, IRIS's compiled ClassType is known.
-                Some(Class::Iris(info)) => {
-                    (info.class_type == Some(bindings::ClassType::Datatype)).then_some(true)
-                }
                 Some(Class::Unknown(_)) | None => {
                     unknown = true;
                     None
+                }
+                Some(class) => {
+                    (class.class_type() == Some(bindings::ClassType::Datatype)).then_some(true)
                 }
             });
         yes.or((!unknown).then_some(false))

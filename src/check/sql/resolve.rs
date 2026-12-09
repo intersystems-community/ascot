@@ -275,12 +275,11 @@ impl<'a> WorkspaceEnv<'a> {
     fn is_serial(&self, cls: &str) -> bool {
         for (name, class) in self.ancestry(cls) {
             let class_type = match class {
-                Some(Class::Workspace(_, details)) => details.keywords.class_type.flatten(),
-                Some(Class::Iris(info)) => info.class_type,
                 Some(Class::Unknown(_)) | None => {
                     return name == "%Library.SerialObject"
                         || (name != cls && name != "%Library.Persistent");
                 }
+                Some(class) => class.class_type(),
             };
             match class_type {
                 Some(bindings::ClassType::Serial) => return true,
