@@ -814,22 +814,8 @@ impl CheckExprInner for cos::FunctionCall {
                 ..
             } => {
                 let _ = code.to_ty(env, flow)?;
-                for param in each_arg(params) {
-                    match param.deref() {
-                        cos::MthArg::Expr { expr, .. } => {
-                            let _ = expr.to_ty(env, flow)?;
-                        }
-                        // The code may assign it: whatever was known of it is gone.
-                        cos::MthArg::ByRef { target, .. } => {
-                            check_dottable(env, target, env.range(param));
-                            if let Some(variable) = target.as_variable()
-                                && let Left(local) = variable.as_local(env, flow)?
-                            {
-                                flow.invalidate(local, Ty::Any.into())?;
-                            }
-                        }
-                    }
-                }
+                let params = each_arg(params).map(|param| (&**param, env.range(param)));
+                check_xecute_params(env, flow, params)?;
                 flow.read_write_publics(false)?;
                 Ok(Ty::Any.into())
             }

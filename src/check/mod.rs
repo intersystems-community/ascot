@@ -1890,22 +1890,9 @@ impl CheckCommandInner for cos::Command {
                                 }
                                 cos::XecuteArgEnum::Paren(call) => {
                                     call.code.to_ty(env, flow)?;
-                                    for param in &call.params {
-                                        match param.deref() {
-                                            cos::MthArg::Expr { expr, .. } => {
-                                                expr.to_ty(env, flow)?;
-                                            }
-                                            cos::MthArg::ByRef { target, .. } => {
-                                                check_dottable(env, target, flow.range());
-                                                if let Some(variable) = target.as_variable()
-                                                    && let Left(local) =
-                                                        variable.as_local(env, flow)?
-                                                {
-                                                    flow.invalidate(local, Ty::Any.into())?;
-                                                }
-                                            }
-                                        }
-                                    }
+                                    let range = flow.range();
+                                    let params = call.params.iter().map(|param| (&**param, range));
+                                    check_xecute_params(env, flow, params)?;
                                 }
                             }
                             flow.read_write_publics(true)
@@ -3872,6 +3859,31 @@ fn check_param_arg<'a>(
         None => {
             if par.required() {
                 flow.add_soft_diagnostic(QuasiTypeError::too_few_arguments(par.name, declared_at));
+            }
+        }
+    }
+    Ok(())
+}
+
+// Types the parameters of XECUTE or `$XECUTE`, each with the range a refused by-reference one is
+// reported at. The code may assign a variable passed by reference: what was known of it is gone.
+fn check_xecute_params<'a, 'b>(
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+    params: impl Iterator<Item = (&'b cos::MthArg, bindings::Range)>,
+) -> Result<(), QuasiTypeError> {
+    for (param, range) in params {
+        match param {
+            cos::MthArg::Expr { expr, .. } => {
+                expr.to_ty(env, flow)?;
+            }
+            cos::MthArg::ByRef { target, .. } => {
+                check_dottable(env, target, range);
+                if let Some(variable) = target.as_variable()
+                    && let Left(local) = variable.as_local(env, flow)?
+                {
+                    flow.invalidate(local, Ty::Any.into())?;
+                }
             }
         }
     }
