@@ -582,7 +582,7 @@ impl<'a> Flow<'a> {
         optional: bool,
         infinite: bool,
         env: &CodeEnv,
-        handler: impl Fn(&mut Self) -> Result<(), TypeError>,
+        handler: impl Fn(&mut Self) -> Result<Option<Self>, TypeError>,
     ) -> Result<(), QuasiTypeError> {
         self.bindings()?;
         let before = self.split();
@@ -595,8 +595,13 @@ impl<'a> Flow<'a> {
         // Restored even when a pass failed: an enclosing `if` branch may swallow that failure
         // (`check_branch`) and carry on, and a leaked context would then trip its `merge`.
         let quits = std::mem::replace(&mut self.loop_context, outer).map(|context| context.quits);
-        result?;
+        let exit = result?;
         self.merge_states(quits.unwrap_or_default())?;
+        if let Some(mut exit) = exit {
+            // Split inside the loop, its context is the loop's own, and empty at the condition.
+            exit.loop_context = (self.loop_context.as_ref()).map(|c| LoopContext::new(c.range));
+            self.merge(exit)?;
+        }
         if optional {
             self.merge(before)?;
         }
@@ -608,8 +613,8 @@ impl<'a> Flow<'a> {
         range: bindings::Range,
         infinite: bool,
         env: &CodeEnv,
-        handler: impl Fn(&mut Self) -> Result<(), TypeError>,
-    ) -> Result<(), QuasiTypeError> {
+        handler: impl Fn(&mut Self) -> Result<Option<Self>, TypeError>,
+    ) -> Result<Option<Self>, QuasiTypeError> {
         // Each pass is an iteration: the first from the state before the loop, the next from
         // that joined with what the passes before it left at the head, until nothing is new.
         let state = |flow: &Self| {
@@ -620,7 +625,7 @@ impl<'a> Flow<'a> {
         loop {
             heads.push(state(self));
             let (mark, incomplete) = (env.pass_mark(), self.shared.incomplete.get());
-            let last = handler(self).and_then(|()| {
+            let last = handler(self).and_then(|exit| {
                 // A `Continue` heads back to the loop head like falling off the end of the body.
                 self.merge_continues(range)?;
                 let head = heads.last().and_then(|head| head.0.clone());
@@ -631,12 +636,12 @@ impl<'a> Flow<'a> {
                 if last {
                     self.bindings = end.filter(|_| !infinite);
                 }
-                Ok(last)
+                Ok((last, exit))
             });
-            let ended = last.as_ref().ok().copied();
+            let ended = last.as_ref().ok().map(|last| last.0);
             env.end_pass(start[0], mark, heads.len() == 1, ended);
-            if last? {
-                return Ok(());
+            if let (true, exit) = last? {
+                return Ok(exit);
             }
             // What this pass found dead the next may reach; only the last pass's `Quit`s leave.
             self.shared.incomplete.set(incomplete);
@@ -670,16 +675,6 @@ impl<'a> Flow<'a> {
             outer.continues.extend(context.continues);
         }
         Ok(())
-    }
-
-    // Merges a state split off inside the loop just left, as another way out of it: its loop
-    // context is the loop's own (and empty, being split at the condition), not this flow's.
-    pub(crate) fn merge_loop_exit(&mut self, mut them: Self) -> Result<(), QuasiTypeError> {
-        them.loop_context = self
-            .loop_context
-            .as_ref()
-            .map(|c| LoopContext::new(c.range));
-        self.merge(them)
     }
 
     pub(crate) fn split(&mut self) -> Self {
