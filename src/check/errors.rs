@@ -1568,8 +1568,8 @@ type_error_kinds! {
     /// ```
     #[code = "A4269"]
     #[severity = Information]
-    #[message = "{role} '{name}' is never read"]
-    UnreadRequired { role: UnreadRole, name: String },
+    #[message = "Inherited formal argument '{name}' is never read"]
+    UnreadRequired { name: String },
     /// The method never assigns this `Output` formal argument. IRIS compiles the method all the
     /// same, and a caller that passes a variable with `.` to receive a value gets none. The
     /// variable keeps what it held, and if it was undefined before the call, reading it raises
@@ -3173,7 +3173,7 @@ type_error_kinds! {
     #[message = "Syntax error {scope}: {detail}"]
     InvalidSyntax {
         scope: SyntaxScope,
-        detail: SyntaxErrorText,
+        detail: String,
     },
     /// A formal argument's default is neither a literal nor an expression in `{braces}`, as in
     /// `= $Username` or `= $$$OK`. A literal is a string or a number with an optional sign. IRIS
@@ -3215,7 +3215,7 @@ type_error_kinds! {
     #[message = "Syntax error {scope}: {detail}"]
     DocumentSyntaxError {
         scope: SyntaxScope,
-        detail: SyntaxErrorText,
+        detail: String,
     },
     /// The body of a label, or a routine's main body, ends without a `Quit` or `Return`, and no
     /// label follows for it to fall into. Either is reported when nothing follows it or a procedure
@@ -3531,20 +3531,6 @@ impl std::fmt::Display for TypeParamHint {
     }
 }
 
-/// What makes an unread assignment one the body cannot drop (A4269).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnreadRole {
-    Inherited,
-}
-
-impl std::fmt::Display for UnreadRole {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            UnreadRole::Inherited => "Inherited formal argument",
-        })
-    }
-}
-
 /// How an override departs from the method it overrides (A1841, A3604).
 #[derive(Debug)]
 pub enum OverrideDifference {
@@ -3752,19 +3738,10 @@ impl std::fmt::Display for SyntaxScope {
     }
 }
 
-/// A syntax error in one line: the grammar's own words where it has some (an unknown command, a
-/// function given the wrong arguments, a value that fails a check), else what could come next.
-#[derive(Debug)]
-pub struct SyntaxErrorText(pub String);
-
-impl std::fmt::Display for SyntaxErrorText {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl SyntaxErrorText {
-    pub fn new(error: &tygr::Error, src: &str) -> Self {
+impl TypeError {
+    // A syntax error in one line: the grammar's own words where it has some (an unknown command, a
+    // function given the wrong arguments, a value that fails a check), else what could come next.
+    fn syntax_error_text(error: &tygr::Error, src: &str) -> String {
         // A function's arguments (`cos::fun_args!`) are a rule named after it, which words the whole
         // message; when several of its forms fail at the same spot, the first form's stands for all.
         let mut named = std::collections::HashSet::new();
@@ -3794,7 +3771,7 @@ impl SyntaxErrorText {
         let mut seen = std::collections::HashSet::new();
         friendly.retain(|message| seen.insert(message.clone()));
         if !friendly.is_empty() {
-            return Self(friendly.join("; "));
+            return friendly.join("; ");
         }
         let pos = error.pos();
         let mut expected: Vec<String> = error
@@ -3823,7 +3800,7 @@ impl SyntaxErrorText {
         };
         expected.sort_by_key(|what| (rank(what), what.clone()));
         expected.dedup();
-        Self(match expected.len() {
+        match expected.len() {
             0 => "unexpected text".into(),
             1 => format!("expected {}", expected[0]),
             n if n <= 10 => format!(
@@ -3832,7 +3809,7 @@ impl SyntaxErrorText {
                 expected[n - 1]
             ),
             n => format!("expected {} or {} more", expected[..9].join(", "), n - 9),
-        })
+        }
     }
 }
 
@@ -3925,7 +3902,7 @@ impl TypeError {
     }
 
     pub fn syntax_error(range: Range, err: &tygr::Error, src: &str, scope: SyntaxScope) -> Self {
-        let detail = SyntaxErrorText::new(err, src);
+        let detail = Self::syntax_error_text(err, src);
         let kind = match scope {
             SyntaxScope::MethodBody | SyntaxScope::ArgumentDefault => {
                 TypeErrorKind::InvalidSyntax { scope, detail }

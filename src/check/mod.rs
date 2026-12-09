@@ -43,7 +43,7 @@ use crate::diagnostic_filter::Place;
 pub(crate) use env::{DocumentEnv, Labels, WorkspaceEnv, labels_of};
 pub use errors::{
     ArgCount, Available, Declared, Detail, DynamicGet, InRoutine, OverrideDifference, Suggestions,
-    SuperclassOf, SyntaxErrorText, SyntaxScope, TypeErrorKind, TypeParamHint, UnreadRole,
+    SuperclassOf, SyntaxScope, TypeErrorKind, TypeParamHint,
 };
 pub(crate) use errors::{
     Break, CommaSpace, Expansion, IntoTypeError, IrisLookup, QuasiTypeError, Replacement, TypeError,
@@ -410,7 +410,7 @@ impl MethodDetails {
             local_out,
             |flow| {
                 for (name, range) in &inherited {
-                    flow.note_unread_role(name.clone(), *range, UnreadRole::Inherited);
+                    flow.note_inherited(name.clone(), *range);
                 }
                 let body = MethodBody {
                     language,

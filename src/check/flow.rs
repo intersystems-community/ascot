@@ -66,7 +66,7 @@ struct Shared<'a> {
     ty_var: Cell<u32>,
     reading_list: RefCell<BTreeMap<Written, bool>>,
     // The entries of `reading_list` that are information rather than a warning when never read.
-    unread_roles: RefCell<HashMap<Written, UnreadRole>>,
+    inherited: RefCell<HashSet<Written>>,
     // In declaration order, for a deterministic diagnostic when more than one qualifies.
     ref_params: RefCell<Vec<RefParam>>,
     // Visible in the signature already, so excluded from `creates` below.
@@ -503,7 +503,7 @@ impl<'a> Flow<'a> {
                 output,
                 ty_var: Cell::new(0),
                 reading_list: RefCell::new(reading_list),
-                unread_roles: RefCell::new(HashMap::new()),
+                inherited: RefCell::new(HashSet::new()),
                 ref_params: RefCell::new(ref_params),
                 known_names,
                 creates: RefCell::new(HashSet::new()),
@@ -1090,18 +1090,19 @@ impl<'a> Flow<'a> {
     }
 
     // An assignment at `range` that is information rather than a warning when never read.
-    pub(crate) fn note_unread_role(&self, name: String, range: bindings::Range, role: UnreadRole) {
+    pub(crate) fn note_inherited(&self, name: String, range: bindings::Range) {
         self.shared
-            .unread_roles
+            .inherited
             .borrow_mut()
-            .insert(Written::new(name, range), role);
+            .insert(Written::new(name, range));
     }
 
     fn unread(&self, name: String, range: bindings::Range) -> TypeError {
-        let role = self.shared.unread_roles.borrow();
-        match role.get(&Written::new(name.clone(), range)) {
-            Some(role) => TypeErrorKind::UnreadRequired { role: *role, name }.at(range),
-            None => TypeErrorKind::UnreadAssignment { name }.at(range),
+        let inherited = self.shared.inherited.borrow();
+        if inherited.contains(&Written::new(name.clone(), range)) {
+            TypeErrorKind::UnreadRequired { name }.at(range)
+        } else {
+            TypeErrorKind::UnreadAssignment { name }.at(range)
         }
     }
 
