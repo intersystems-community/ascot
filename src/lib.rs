@@ -3885,6 +3885,21 @@ SELECT 1
     }
 
     #[test]
+    fn a_description_line_states_for_its_document() {
+        let workspace = styled(r#"{"command": {"case": "pascal"}}"#);
+        let count = |name: &str, head: &str, about: &str| -> usize {
+            let body = "{\n    set y = x\n    write y\n}";
+            let text = format!("{head}Class Test.{name}\n{{\n{about}ClassMethod Foo(x)\n{body}\n}}\n");
+            workspace.open(format!("{name}.cls"), text);
+            workspace.diagnostics(format!("{name}.cls")).len()
+        };
+        assert_eq!(count("Plain", "", ""), 2);
+        assert_eq!(count("Head", "/// @ascot for doc: off:S2839\n", ""), 0);
+        assert_eq!(count("Member", "", "/// @ascot for doc: off:S2839\n"), 0);
+        assert_eq!(count("Prose", "/// See @ascot for doc: off:S2839\n", ""), 2);
+    }
+
+    #[test]
     fn a_fix_is_offered_and_made_where_its_finding_is_reported() {
         let workspace = styled(
             r#"{"command": {"case": "pascal"}, "openBrace": {"newlineBefore": false}, "indent": {"unit": "    "}}"#,

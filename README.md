@@ -412,9 +412,10 @@ member below it.
 
 With `for doc` before the colon the line applies to its whole document, a
 class, a routine or an include file, wherever in it the line stands:
-`// @ascot for doc: off:A5579` reports that code nowhere in the document. Its
-values come after the `-d` ones and before those of the `@ascot:` lines, so
-`// @ascot: on:A5579` still reports the one line below it.
+`// @ascot for doc: off:A5579` reports that code nowhere in the document
+(above the `Class` line, write it with `///` or `/* */`). Its values come after
+the `-d` ones and before those of the `@ascot:` lines, so `// @ascot: on:A5579`
+still reports the one line below it.
 
 ### Inlay Hints
 
