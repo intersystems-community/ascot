@@ -3438,7 +3438,7 @@ fn base_property<'a, T: Print>(
         return Ok(PropertyTy::Value(Ty::OREF(cls)));
     }
     let (obj, mem) = match base.deref() {
-        ExprOps::Then { base: inner, op } if op.args.is_none() && !op.mem.is_parameter() => {
+        ExprOps::Then { base: inner, op } if op.args.is_none() => {
             (receiver(inner, env, flow)?, op.mem.deref())
         }
         ExprOps::Base(atom)
@@ -3449,12 +3449,24 @@ fn base_property<'a, T: Print>(
         }
         _ => return receiver(base, env, flow).map(PropertyTy::Value),
     };
-    let range = env.range(mem);
-    referenced(
-        env,
-        range,
-        env.resolve_mem::<Properties<Read>>(&obj, mem.id(), range),
-    )
+    read_member(env, &obj, mem.is_parameter(), mem.id(), env.range(mem))
+}
+
+// What `obj.name` or `obj.#name` holds, named at `range`.
+fn read_member(
+    env: &CodeEnv<'_>,
+    obj: &Ty,
+    is_parameter: bool,
+    name: String,
+    range: bindings::Range,
+) -> Result<PropertyTy, QuasiTypeError> {
+    if is_parameter {
+        let parameter = env.resolve_mem::<Parameters>(obj, name, range);
+        referenced(env, range, parameter).map(PropertyTy::Value)
+    } else {
+        let property = env.resolve_mem::<Properties<Read>>(obj, name, range);
+        referenced(env, range, property)
+    }
 }
 
 fn check_member_of<'a>(
@@ -3581,15 +3593,11 @@ fn check_member<'a>(
     let range = env.range(mem);
     let name = mem.id();
     match (mem.is_parameter(), args) {
-        (true, None) => {
-            let parameter = env.resolve_mem::<Parameters>(&ty, name, range);
-            Ok(Some(referenced(env, range, parameter)?))
+        (is_parameter, None) => {
+            let member = read_member(env, &ty, is_parameter, name, range)?;
+            Ok(Some(env.value_ty(&member)))
         }
         (true, Some(_)) => parameter_is_constant(env, &ty, name, range),
-        (false, None) => {
-            let property = env.resolve_mem::<Properties<Read>>(&ty, name, range);
-            Ok(Some(env.value_ty(&referenced(env, range, property)?)))
-        }
         // A method anywhere in the chain before a property anywhere, as IRIS resolves it, and the
         // `%DispatchMethod` hook once neither has the name.
         (false, Some(args)) => {
@@ -4601,10 +4609,8 @@ fn check_instance_member(
         }
         Some(ClsOrIns::Ins(cty)) => {
             let obj = Ty::OREF(ClsOrIns::Ins(cty));
-            let member = env.resolve_mem::<Properties<Read>>(&obj, mem, mem_range);
-            Ok(Right(
-                env.value_ty(&referenced(env, mem_range, member)?).into(),
-            ))
+            let member = read_member(env, &obj, false, mem, mem_range)?;
+            Ok(Right(env.value_ty(&member).into()))
         }
     }
 }
