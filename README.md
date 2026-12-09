@@ -409,6 +409,12 @@ off. A comment beside code is not a directive. Above a class member or the
 `Class` line write `///`: IRIS keeps that line with the definition below it,
 and moves any other comment there when it saves the class.
 
+An editor's quick fix "Turn off A5579 for this line" inserts this line for you,
+in the form that IRIS keeps in its place and that leaves the compiled routine
+as it is: `#;` in code, `///` above a member or the `Class` line, where it is
+the last line of the description. Where no form does, as in an `.int` routine
+or a method that is one expression, there is no such quick fix.
+
 ### Inlay Hints
 
 `inlay_hints` says how a hint is spelled; nothing is reported. `typeAnnotation`

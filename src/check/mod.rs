@@ -38,6 +38,8 @@ use tygr_objectscript::cos::{KeywordKind, KeywordUse, Spelled};
 use tygr_objectscript::sql::desugar::Desugar;
 use types::*;
 
+use crate::diagnostic_filter::Place;
+
 pub(crate) use env::{DocumentEnv, Labels, WorkspaceEnv, labels_of};
 pub use errors::{
     ArgCount, Available, Declared, Detail, DynamicGet, InRoutine, OverrideDifference, Suggestions,
@@ -338,6 +340,19 @@ impl MethodDetails {
             doc_olc: env.olc(),
             body_start_offset: self.header_start,
         };
+        // Measured on IRIS 2026.2: a `#;` line above the body's `{` is refused, one above a `}` on a
+        // line of its own gives the routine a line, and a body that is one expression takes none.
+        let code = matches!(language, None | Some(bindings::Language::Objectscript))
+            && !matches!(
+                mode,
+                Some(cos::CodeMode::Expression(_) | cos::CodeMode::Call(_))
+            );
+        let last = self.body.it.trim_end().len();
+        if let Some(first) = (self.body.it.find('\n')).filter(|first| code && *first < last) {
+            let body = self.header_start + header_len;
+            let lines = env.olc().span(body + first + 1, body + last);
+            env.places.borrow_mut().push((lines, Place::Code));
+        }
         for diagnostic in &source_map.unresolved {
             let mut diagnostic = diagnostic.clone();
             diagnostic.range = shifter.range(diagnostic.range);
@@ -4851,6 +4866,9 @@ pub(crate) fn check_cls(
         .borrow_mut()
         .extend(cls.comments.iter().cloned());
     env.continued.borrow_mut().extend(&cls.headers);
+    let definitions = cls.headers.iter().map(|header| header.start);
+    let definitions = definitions.map(|start| (bindings::Range::point(start), Place::Definition));
+    env.places.borrow_mut().extend(definitions);
     let mut diagnostics = Vec::new();
     for issue in &cls.keyword_issues {
         diagnostics.push(class_keyword_issue(issue).into());

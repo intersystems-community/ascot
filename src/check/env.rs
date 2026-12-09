@@ -29,6 +29,7 @@ pub use crate::details::Positions;
 use crate::details::{
     MemberDetails, MemberKindSpecificDetails, MemberNs, RoutineElementDetails, WithRange,
 };
+use crate::diagnostic_filter::Place;
 use crate::{
     Definitions, DocKind, MacroDefinitions, Name, SourceMap, WorkspaceStruct, bindings,
     format::{Finding, Span},
@@ -2051,6 +2052,8 @@ pub struct DocumentEnv<'a> {
     // `olc`'s coordinates: where an `@ascot:` line stands and how far it reaches.
     pub comments: RefCell<Vec<std::ops::Range<usize>>>,
     pub continued: RefCell<Vec<bindings::Range>>,
+    // Where a comment line of its own can stand, in `olc`'s coordinates.
+    pub places: RefCell<Vec<(bindings::Range, Place)>>,
     // What the shape pass found in the method bodies checked so far.
     pub findings: RefCell<Vec<crate::format::Finding>>,
     // The commands the method body checked last writes, under a style that counts them.
@@ -2076,6 +2079,7 @@ impl<'a> DocumentEnv<'a> {
             hover_types: RefCell::new(vec![]),
             comments: RefCell::new(vec![]),
             continued: RefCell::new(vec![]),
+            places: RefCell::new(vec![]),
             findings: RefCell::new(vec![]),
             commands: Cell::new(0),
             pinned: Cell::new(false),
