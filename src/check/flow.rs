@@ -995,10 +995,7 @@ impl<'a> Flow<'a> {
         let previous = binding.new_at;
         binding.new = true;
         binding.new_at = Some(range);
-        // Like `Kill`: undefined until set again.
-        binding.assigned = PowerTy::undefined();
-        binding.assigned_at = HashSet::new();
-        binding.subscript_assigned = MaybeTy::Undefined;
+        binding.kill();
         if let Some(previous) = previous {
             self.add_soft_diagnostic(
                 TypeError::redundant_new(name, range, Location::new(uri, previous)).into(),
@@ -1031,9 +1028,7 @@ impl<'a> Flow<'a> {
             }
             binding.new = true;
             binding.new_at = Some(range);
-            binding.assigned = PowerTy::undefined();
-            binding.assigned_at = HashSet::new();
-            binding.subscript_assigned = MaybeTy::Undefined;
+            binding.kill();
         }
         self.new_all = true;
         Ok(())
@@ -1240,9 +1235,7 @@ impl<'a> Flow<'a> {
         self.note_ref_param(&local.name, RefUse::Set)?;
         if local.subs.is_empty() {
             let binding = self.lookup(local.name)?;
-            binding.assigned = PowerTy::undefined();
-            binding.assigned_at = HashSet::new();
-            binding.subscript_assigned = MaybeTy::Undefined;
+            binding.kill();
             binding.incoming = false;
         }
         Ok(())
@@ -1412,6 +1405,12 @@ impl Binding {
             *value = declared.clone();
         }
         self.assigned = ty;
+    }
+
+    fn kill(&mut self) {
+        self.assigned = PowerTy::undefined();
+        self.assigned_at = HashSet::new();
+        self.subscript_assigned = MaybeTy::Undefined;
     }
 
     fn public(range: bindings::Range) -> Binding {
