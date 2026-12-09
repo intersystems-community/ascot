@@ -687,6 +687,22 @@ pub enum PropertyTy {
     Dispatched(Ty),
 }
 
+impl PropertyTy {
+    // The type of a node `..name(subs)`. A hook takes any subscripts; an unknown property, taken
+    // as present and untyped, may well be multidimensional.
+    pub(crate) fn node_ty(self, name: String, subscripted: bool) -> Result<Ty, TypeErrorKind> {
+        match self {
+            PropertyTy::Multidimensional(_) if !subscripted => {
+                Err(TypeErrorKind::NodeWithoutSubscripts { name })
+            }
+            PropertyTy::Multidimensional(ty)
+            | PropertyTy::Dispatched(ty)
+            | PropertyTy::Value(ty @ Ty::Any) => Ok(ty),
+            _ => Err(TypeErrorKind::NotMultidimensional { name }),
+        }
+    }
+}
+
 impl Default for PropertyTy {
     fn default() -> Self {
         PropertyTy::Value(Ty::Any)
