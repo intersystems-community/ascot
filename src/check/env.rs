@@ -29,7 +29,6 @@ pub use crate::details::Positions;
 use crate::details::{
     MemberDetails, MemberKindSpecificDetails, MemberNs, RoutineElementDetails, WithRange,
 };
-use crate::diagnostic_filter::Filter;
 use crate::{
     Definitions, DocKind, MacroDefinitions, Name, SourceMap, WorkspaceStruct, bindings,
     format::{Finding, Span},
@@ -2048,8 +2047,10 @@ pub struct DocumentEnv<'a> {
     uri: &'a str,
     pub inlay_hints: RefCell<Vec<bindings::InlayHint>>,
     pub hover_types: RefCell<Vec<(bindings::Range, String)>>,
-    // What `@ascot:` directives state for the statements they govern, in `olc`'s coordinates.
-    pub line_filters: RefCell<Vec<(bindings::Range, Filter)>>,
+    // The document's comments, as spans of its own text, and what continues on a next line, in
+    // `olc`'s coordinates: where an `@ascot:` line stands and how far it reaches.
+    pub comments: RefCell<Vec<std::ops::Range<usize>>>,
+    pub continued: RefCell<Vec<bindings::Range>>,
     // What the shape pass found in the method bodies checked so far.
     pub findings: RefCell<Vec<crate::format::Finding>>,
     // The commands the method body checked last writes, under a style that counts them.
@@ -2073,7 +2074,8 @@ impl<'a> DocumentEnv<'a> {
             uri,
             inlay_hints: RefCell::new(vec![]),
             hover_types: RefCell::new(vec![]),
-            line_filters: RefCell::new(vec![]),
+            comments: RefCell::new(vec![]),
+            continued: RefCell::new(vec![]),
             findings: RefCell::new(vec![]),
             commands: Cell::new(0),
             pinned: Cell::new(false),
@@ -2084,6 +2086,7 @@ impl<'a> DocumentEnv<'a> {
     }
 
     pub fn with_source_map(mut self, source_map: &'a SourceMap) -> Self {
+        self.comments = RefCell::new(source_map.comments.clone());
         self.source_map = Some(source_map);
         self
     }
@@ -2573,10 +2576,22 @@ impl<'a> CodeEnv<'a> {
         }
     }
 
-    // A quiet pass records nothing, as for hints.
-    pub fn line_filter(&self, range: bindings::Range, filter: Filter) {
-        if !self.base.suppress_hints.get() {
-            self.base.line_filters.borrow_mut().push((range, filter))
+    // `node`'s line breaks inside a command, each continued on the line where its gap ends.
+    pub fn continued(&self, node: &impl tygr::Print) {
+        let gaps = crate::cos::continuations(node).into_iter();
+        let continued = gaps.map(|found| self.span(found.gap.start, found.gap.end));
+        self.base.continued.borrow_mut().extend(continued);
+    }
+
+    // An SQL statement at `range` is one command over its lines, and what reads as a comment inside it is SQL text.
+    pub fn sql(&self, range: bindings::Range) {
+        self.base.continued.borrow_mut().push(range);
+        let olc = self.base.olc;
+        let expanded = olc.offset(range.start)..olc.offset(range.end);
+        let source = (self.base.source_map).and_then(|map| Some(map.map_range(expanded)?.0));
+        if let Some(source) = source {
+            let outside = |c: &std::ops::Range<usize>| c.start < source.start || source.end < c.end;
+            self.base.comments.borrow_mut().retain(outside);
         }
     }
 

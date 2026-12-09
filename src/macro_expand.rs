@@ -330,6 +330,10 @@ pub struct SourceMap {
     include_directives: Vec<(std::ops::Range<usize>, String)>,
     // Every `#include` name this expansion asked for, resolved or not, nested ones included.
     pub(crate) include_names: HashSet<String>,
+    // The comments of the top-level file's own text, as source spans, and whatever else the
+    // preprocessor reads as one piece over several lines: a macro call, a `#define` continued.
+    pub(crate) comments: Vec<std::ops::Range<usize>>,
+    joined: Vec<std::ops::Range<usize>>,
 }
 
 impl SourceMap {
@@ -337,6 +341,11 @@ impl SourceMap {
         self.include_directives
             .iter()
             .map(|(span, name)| (self.source_olc.span(span.start, span.end), name.as_str()))
+    }
+
+    pub(crate) fn joined(&self) -> impl Iterator<Item = bindings::Range> {
+        let span = |span: &std::ops::Range<usize>| self.source_olc.span(span.start, span.end);
+        self.joined.iter().map(span)
     }
 
     // `None` past the expanded text.
@@ -735,6 +744,7 @@ impl WorkspaceStruct {
         } = RoutineWithMacro::parse(src)?;
         let header_text = header.print();
         dones.push(&header_text, &Origin::top_level(0..header_text.len()), true);
+        dones.note_own(src, &macroed_units);
         // A `.int` is the compiler's own output: already expanded, nothing to do here.
         if header
             .type_spec
@@ -1335,6 +1345,7 @@ impl WorkspaceStruct {
         let text = format!("{header}{body}");
         let result = (|| -> Result<(), tygr::Error> {
             let units = <Vec<Ranged<MacroedUnit>>>::parse(&text)?;
+            dones.note_own(&text, &units);
             let (in_header, in_body): (Vec<_>, Vec<_>) =
                 units.iter().partition(|x| x.end <= header.len());
             for x in in_header {
@@ -1504,6 +1515,8 @@ struct DoneList {
     failed_includes: Vec<FailedInclude>,
     include_directives: Vec<(std::ops::Range<usize>, String)>,
     include_names: HashSet<String>,
+    comments: Vec<std::ops::Range<usize>>,
+    joined: Vec<std::ops::Range<usize>>,
     // Macros `#define`d in an earlier method's body, by the method's name: usable, but warned.
     body_macros: HashMap<String, String>,
 }
@@ -1537,6 +1550,26 @@ impl DoneList {
         self.text.push_str(text);
         self.map
             .push((start..self.text.len(), origin.clone(), precise));
+    }
+
+    // Of `units`, which make up `text`, the top-level file's own: the comments, and whatever else
+    // the preprocessor reads as one piece over several lines.
+    fn note_own<'u>(
+        &mut self,
+        text: &str,
+        units: impl IntoIterator<Item = &'u Ranged<MacroedUnit>>,
+    ) {
+        for unit in units {
+            match &**unit {
+                MacroedUnit::Redex(MacroRedex::RC(_) | MacroRedex::LC(_)) => {
+                    self.comments.push(unit.start..unit.end)
+                }
+                MacroedUnit::Redex(_) if text[unit.start..unit.end].contains('\n') => {
+                    self.joined.push(unit.start..unit.end)
+                }
+                _ => {}
+            }
+        }
     }
 
     // Appends an expansion made apart (see `expand_arg`), its pieces mapped as they were.
@@ -1597,6 +1630,8 @@ impl DoneList {
             unresolved: Vec::new(),
             include_directives: self.include_directives,
             include_names: self.include_names,
+            comments: self.comments,
+            joined: self.joined,
         };
         // Reported against the document checked: one from an included file sits at the top-level
         // `#include` that pulled it in, the hops down as related information.

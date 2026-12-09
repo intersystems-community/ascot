@@ -32,13 +32,11 @@ use env::*;
 use flow::*;
 use std::collections::HashSet;
 use std::{iter::once, ops::Deref};
-use tygr::{IntoInner, OLC, Parse, Prefix, Print, Ranged, Raw, Vec1};
+use tygr::{IntoInner, OLC, Parse, Print, Ranged};
 use tygr_objectscript::cos::VecSep;
 use tygr_objectscript::cos::{KeywordKind, KeywordUse, Spelled};
 use tygr_objectscript::sql::desugar::Desugar;
 use types::*;
-
-use crate::diagnostic_filter::Filter;
 
 pub(crate) use env::{DocumentEnv, Labels, WorkspaceEnv, labels_of};
 pub use errors::{
@@ -496,12 +494,15 @@ impl MethodDetails {
             &source_map,
             &shifter,
         ));
-        // A statement a macro wrote maps to the invocation's lines, so its directive still holds.
-        let line_filters = method_env.line_filters.into_inner().into_iter();
-        let relocated = line_filters.filter_map(|(range, filter)| {
-            Some((shifter.range(source_map.map_lsp_range(range)?.0), filter))
-        });
-        env.line_filters.borrow_mut().extend(relocated);
+        let comments = method_env.comments.into_inner().into_iter();
+        let comments = comments.map(|c| self.header_start + c.start..self.header_start + c.end);
+        env.comments.borrow_mut().extend(comments);
+        // A line break a macro wrote maps to the invocation's lines.
+        let continued = method_env.continued.into_inner().into_iter();
+        let continued = (continued.filter_map(|range| Some(source_map.map_lsp_range(range)?.0)))
+            .chain(source_map.joined())
+            .map(|range| shifter.range(range));
+        env.continued.borrow_mut().extend(continued);
         env.commands.set(method_env.commands.get());
         let found = method_env.findings.into_inner().into_iter();
         let shifted = found.map(|finding| finding.shifted(self.header_start));
@@ -551,6 +552,7 @@ impl<'b> CheckCommand for MethodBody<'b> {
                 let body = <cos::ProcedureBody>::parse(body)
                     .map_err(|err| syntax_error(env, err, body))?;
                 env.shape(&body);
+                env.continued(&body);
                 if flow.is_procedure_block() {
                     flow.make_public(sql_publics(&body))
                         .map_err(|err| err.into_error(|| self.body.range))?;
@@ -884,45 +886,11 @@ impl CheckCommand for cos::ProcedureMain {
         if let Some(line) = &self.line_1 {
             line.check(env, flow)?;
         }
-        check_lines(&self.line_n, env, flow)
-    }
-}
-
-type LineN<S> = Prefix<Raw<Vec1<cos::NL>>, VecSep<CommandLine<S>, Raw<Vec1<cos::NL>>>>;
-
-// A directive among the comment lines before a line with commands governs the lines it covers.
-fn check_lines<'a, S>(
-    line_n: &Option<LineN<S>>,
-    env: &CodeEnv<'a>,
-    flow: &mut Flow<'a>,
-) -> Result<(), TypeError> {
-    let Some(lines) = line_n else {
-        return Ok(());
-    };
-    let gaps = once(&lines.prefix).chain(&lines.prefixed.seps);
-    let mut pending = Filter::default();
-    for (gap, line) in gaps.zip(&lines.prefixed.items) {
-        for comment in cos::line_comments(gap) {
-            if let Some(filter) = Filter::directive(&comment) {
-                pending.0.extend(filter.0);
-            }
+        for line in self.line_n.iter().flat_map(|lines| lines.items.iter()) {
+            line.check(env, flow)?;
         }
-        if let Some(range) = line_range(env, line)
-            && !pending.0.is_empty()
-        {
-            env.line_filter(range, std::mem::take(&mut pending));
-        }
-        line.check(env, flow)?;
+        Ok(())
     }
-    Ok(())
-}
-
-// The span of a line's commands, if it has any.
-fn line_range<S>(env: &CodeEnv<'_>, line: &CommandLine<S>) -> Option<bindings::Range> {
-    let mut commands = commands_of(line);
-    let first = commands.next()?;
-    let end = commands.last().map_or(first.end, |last| last.end);
-    Some(env.span(first.start, end))
 }
 
 impl CheckCommand for cos::ProcedureBody {
@@ -1985,7 +1953,10 @@ impl CheckCommandInner for cos::Command {
                 }
                 check_macro_call(x, true, env, flow).map(drop)
             }
-            cos::Command::ESQL(_, statement, _) => check_embedded_sql(env, flow, statement),
+            cos::Command::ESQL(_, statement, _) => {
+                env.sql(flow.range());
+                check_embedded_sql(env, flow, statement)
+            }
             cos::Command::HTML(_, html, _) => check_embedded_expressions(flow, &html.print()),
             cos::Command::JS(cos::JSCommand { content, .. }) => {
                 check_embedded_expressions(flow, &content.print())
@@ -4669,10 +4640,10 @@ fn body_end_range(env: &CodeEnv<'_>, main: &RoutineMain) -> Option<bindings::Ran
 
 impl CheckCommand for RoutineMain {
     fn check<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<(), TypeError> {
-        if let Some(line) = &self.line_1 {
+        for line in self.as_command_lines() {
             line.check(env, flow)?;
         }
-        check_lines(&self.line_n, env, flow)
+        Ok(())
     }
 }
 
@@ -4785,6 +4756,7 @@ pub(crate) fn check_rtn(
         labels.entry(name).or_insert(entry);
     }
     let env = env.for_routine(labels, &definitions);
+    env.continued(rtn);
     let mut diagnostics = Vec::new();
     // The label loose lines fall through to: the element at `i`, when it is a label of the old kind.
     let label_at = |i: usize| match elements.get(i)? {
@@ -4875,6 +4847,10 @@ pub(crate) fn check_cls(
     env: &DocumentEnv,
     cls: &details::ClassDetails,
 ) -> Vec<bindings::Diagnostic> {
+    env.comments
+        .borrow_mut()
+        .extend(cls.comments.iter().cloned());
+    env.continued.borrow_mut().extend(&cls.headers);
     let mut diagnostics = Vec::new();
     for issue in &cls.keyword_issues {
         diagnostics.push(class_keyword_issue(issue).into());

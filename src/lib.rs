@@ -895,10 +895,14 @@ impl WorkspaceStruct {
                 diagnostics.extend(self.duplicate_class_name_diagnostic(uri, cls.name.range));
                 diagnostics.extend(env.soft_diagnostics());
                 let found = doc_env.findings.take();
-                let fixes = format::fixes(found, &text, &olc, &mut diagnostics).into();
+                let mut fixes = format::fixes(found, &text, &olc, &mut diagnostics);
                 let hints = doc_env.inlay_hints.into_inner();
                 let hover_types = doc_env.hover_types.into_inner();
-                let line_filters = doc_env.line_filters.into_inner().into_iter().collect();
+                let comments = doc_env.comments.into_inner();
+                let continued = doc_env.continued.into_inner();
+                let line_filters =
+                    diagnostic_filter::LineFilters::new(&text, &comments, &continued);
+                fixes.retain(|(_, edits)| !line_filters.parts(&text, edits));
                 let references = env.references();
                 self.record_deps(uri, env.touched_names());
                 CachedCheck {
@@ -907,7 +911,7 @@ impl WorkspaceStruct {
                     references,
                     hover_types,
                     line_filters,
-                    fixes,
+                    fixes: fixes.into(),
                 }
             }
             DocDetails::Rtn(rtn, None) => {
@@ -918,13 +922,13 @@ impl WorkspaceStruct {
                 diagnostics.extend(env.soft_diagnostics());
                 let mut diagnostics = rtn.map.relocate_diagnostics(diagnostics, uri);
                 diagnostics.extend(rtn.map.unresolved.iter().cloned());
-                let mut fixes = Arc::default();
+                let mut fixes = vec![];
+                let text = self.doc_text(uri).unwrap_or_default();
                 if let Some(style) = &self.style {
-                    let text = self.doc_text(uri).unwrap_or_default();
                     let mut found = format::findings_rtn(&rtn.routine, &rtn.map, style);
                     found.extend(doc_env.findings.take());
                     let olc = OLC::new(&text);
-                    fixes = format::fixes(found, &text, &olc, &mut diagnostics).into();
+                    fixes = format::fixes(found, &text, &olc, &mut diagnostics);
                 }
                 // Hints only strictly inside source text; hovers and references at its edges too.
                 let hints = doc_env
@@ -961,9 +965,14 @@ impl WorkspaceStruct {
                         .include_directives()
                         .filter_map(|(range, name)| Some((range, self.inc_definition(name)?))),
                 );
-                let line_filters = (doc_env.line_filters.into_inner().into_iter())
-                    .filter_map(|(range, filter)| Some((rtn.map.map_lsp_range(range)?.0, filter)))
+                let continued: Vec<_> = (doc_env.continued.into_inner().into_iter())
+                    .filter_map(|range| Some(rtn.map.map_lsp_range(range)?.0))
+                    .chain(rtn.map.joined())
                     .collect();
+                let comments = doc_env.comments.into_inner();
+                let line_filters =
+                    diagnostic_filter::LineFilters::new(&text, &comments, &continued);
+                fixes.retain(|(_, edits)| !line_filters.parts(&text, edits));
                 let mut deps = env.touched_names();
                 deps.extend(include_names(&rtn.map.include_names));
                 self.record_deps(uri, deps);
@@ -973,7 +982,7 @@ impl WorkspaceStruct {
                     references,
                     hover_types,
                     line_filters,
-                    fixes,
+                    fixes: fixes.into(),
                 }
             }
             // An include that parses has nothing to check on its own -- see `DocDetails::Inc`.
