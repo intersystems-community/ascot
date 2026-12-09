@@ -3889,7 +3889,8 @@ SELECT 1
         let workspace = styled(r#"{"command": {"case": "pascal"}}"#);
         let count = |name: &str, head: &str, about: &str| -> usize {
             let body = "{\n    set y = x\n    write y\n}";
-            let text = format!("{head}Class Test.{name}\n{{\n{about}ClassMethod Foo(x)\n{body}\n}}\n");
+            let text =
+                format!("{head}Class Test.{name}\n{{\n{about}ClassMethod Foo(x)\n{body}\n}}\n");
             workspace.open(format!("{name}.cls"), text);
             workspace.diagnostics(format!("{name}.cls")).len()
         };
