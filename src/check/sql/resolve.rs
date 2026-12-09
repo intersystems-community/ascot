@@ -146,12 +146,19 @@ fn default_procedure_name(class: &str, member: &str) -> String {
     }
 }
 
-// A `list Of` property is a column; an `array Of` property is a child table (see `details`).
-fn is_array(ty: &Option<Ty>, element_ty: &Option<Ty>) -> bool {
-    element_ty.is_some()
-        && ty
-            .as_ref()
-            .is_some_and(|ty| !ty.to_string().ends_with("List"))
+// The properties and relationships a class declares, each as IRIS tells one: none for a class
+// nobody can see.
+fn properties(class: &Option<Class>) -> Vec<(String, MemberKind)> {
+    match class {
+        Some(Class::Workspace(_, details)) => (details.members.property.iter())
+            .map(|(name, m)| (name.clone(), MemberKind::from(&m.it.kind)))
+            .collect(),
+        Some(Class::Iris(info)) => (info.members.iter())
+            .filter(|m| MemberNs::of_info(&m.kind) == MemberNs::Property)
+            .map(|m| (m.name.clone(), m.kind.clone()))
+            .collect(),
+        Some(Class::Unknown(_)) | None => vec![],
+    }
 }
 
 fn package_of(schema: &str) -> String {
@@ -187,41 +194,29 @@ impl<'a> WorkspaceEnv<'a> {
             let Ok(details) = self.workspace.cls_details(&uri) else {
                 continue;
             };
-            let name = details.name.it.clone();
-            let Some((package, short)) = name.rsplit_once('.') else {
+            let info = bindings::ClassInfo::from(&*details);
+            let Some((package, short)) = info.name.rsplit_once('.') else {
                 continue;
             };
             let schema = sql_schema(package);
-            (index.classes.entry(key(&schema, short)).or_default()).push(name.clone());
-            let table = details.keywords.sql_table_name.as_deref().unwrap_or(short);
-            (index.tables.entry(key(&schema, table)).or_default()).push(Table::Class(name.clone()));
-            index.table_names.push((schema.clone(), table.to_string()));
-            for (member, m) in details.members.method.iter().chain(&details.members.query) {
-                let sql = match &m.it.kind {
-                    MemberKindSpecificDetails::MethodOrClassMethod(method) => method.sql.as_ref(),
-                    MemberKindSpecificDetails::Query { sql, .. } => sql.as_ref(),
-                    _ => None,
-                };
-                let Some(sql) = sql else {
+            (index.classes.entry(key(&schema, short)).or_default()).push(info.name.clone());
+            for (name, is_view) in super::projected_names(&info) {
+                let table = if is_view { Table::View } else { Table::Class };
+                (index.tables.entry(key(&schema, name)).or_default())
+                    .push(table(info.name.clone()));
+                index.table_names.push((schema.clone(), name.to_string()));
+            }
+            for m in &info.members {
+                let Some(sql) = super::projection(&m.kind).filter(|sql| sql.procedure) else {
                     continue;
                 };
-                if sql.procedure
-                    && let Some(sql_name) = &sql.name
-                {
+                if let Some(sql_name) = &sql.name {
                     (index.procedures.entry(key(&schema, sql_name)).or_default())
-                        .push(name.clone());
+                        .push(info.name.clone());
                 }
-                if sql.procedure {
-                    let default = default_procedure_name(short, member);
-                    let procedure = sql.name.clone().unwrap_or(default);
-                    index.procedure_names.push((schema.clone(), procedure));
-                }
-                if sql.view {
-                    let view = sql.view_name.as_deref().unwrap_or(member);
-                    index.table_names.push((schema.clone(), view.to_string()));
-                    (index.tables.entry(key(&schema, view)).or_default())
-                        .push(Table::View(name.clone()));
-                }
+                let default = default_procedure_name(short, &m.name);
+                let procedure = sql.name.clone().unwrap_or(default);
+                index.procedure_names.push((schema.clone(), procedure));
             }
         }
         index
@@ -362,9 +357,8 @@ impl<'a> WorkspaceEnv<'a> {
         match iris.find_cls_by_sql(schema, table) {
             Ok(Some(cls)) => {
                 let is_view = match self.resolve(&cls) {
-                    Some(Class::Iris(info)) => {
-                        super::views(&info).any(|view| view.eq_ignore_ascii_case(table))
-                    }
+                    Some(Class::Iris(info)) => super::projected_names(&info)
+                        .any(|(name, is_view)| is_view && name.eq_ignore_ascii_case(table)),
                     _ => false,
                 };
                 if is_view {
@@ -382,31 +376,14 @@ impl<'a> WorkspaceEnv<'a> {
 
     // The column name of the `array Of` property of `cls` projected as `column`.
     fn array_property(&self, cls: &str, column: &str) -> Option<String> {
-        self.ancestry(cls).find_map(|(_, class)| match class {
-            Some(Class::Workspace(_, details)) => {
-                details.members.property.iter().find_map(|(name, m)| {
-                    let MemberKindSpecificDetails::Property {
-                        ty,
-                        element_ty,
-                        sql_field_name,
-                        ..
-                    } = &m.it.kind
-                    else {
-                        return None;
-                    };
-                    let own = sql_field_name.as_deref().unwrap_or(name);
-                    (is_array(ty, element_ty) && own.eq_ignore_ascii_case(column))
-                        .then(|| own.to_string())
-                })
-            }
-            Some(Class::Iris(info)) => info.members.iter().find_map(|m| match &m.kind {
+        self.ancestry(cls).find_map(|(_, class)| {
+            (properties(&class).into_iter()).find_map(|(name, kind)| match kind {
                 MemberKind::Property(p) if p.collection == Some(CollectionKind::Array) => {
-                    let own = p.sql_field_name.as_deref().unwrap_or(&m.name);
-                    own.eq_ignore_ascii_case(column).then(|| own.to_string())
+                    let own = p.sql_field_name.unwrap_or(name);
+                    own.eq_ignore_ascii_case(column).then_some(own)
                 }
                 _ => None,
-            }),
-            Some(Class::Unknown(_)) | None => None,
+            })
         })
     }
 
@@ -421,77 +398,50 @@ impl<'a> WorkspaceEnv<'a> {
     // A multidimensional or `array Of` property and the `many`/`children` side of a relationship
     // have no column; a serial property's fields come along as `Property_Field`.
     fn property_columns(&self, cls: &str, depth: usize) -> (Columns, Option<String>) {
-        let declared = self.sql_names_declared();
         let mut columns = Columns {
             names: vec![],
             complete: true,
         };
         let mut row_id = None;
         for (name, class) in self.ancestry(cls) {
-            match class {
-                Some(Class::Workspace(_, details)) => {
-                    row_id = row_id.or(details.keywords.sql_row_id_name.clone());
-                    for (property, m) in &details.members.property {
-                        let MemberKindSpecificDetails::Property {
-                            ty,
-                            element_ty,
-                            multidimensional,
-                            sql_field_name,
-                            ..
-                        } = &m.it.kind
-                        else {
-                            continue;
-                        };
-                        let many = matches!(ty, Some(Ty::OREF(ClsOrIns::Ins(c))) if c.name == "%Library.RelationshipObject");
-                        if *multidimensional || many || is_array(ty, element_ty) {
-                            continue;
-                        }
-                        let column = sql_field_name.clone().unwrap_or_else(|| property.clone());
-                        if element_ty.is_none()
-                            && let Some(Ty::OREF(ClsOrIns::Ins(c))) = ty
-                        {
-                            self.embedded_columns(&c.name, &name, &column, &mut columns, depth);
-                        }
-                        columns.names.push(column);
-                    }
+            let (own_row_id, in_workspace) = match &class {
+                Some(Class::Workspace(_, details)) => (&details.keywords.sql_row_id_name, true),
+                Some(Class::Iris(info)) => (&info.sql_row_id_name, false),
+                Some(Class::Unknown(_)) => {
+                    columns.complete = false;
+                    continue;
                 }
-                Some(Class::Iris(info)) => {
-                    row_id = row_id.or(info.sql_row_id_name.clone());
-                    for m in &info.members {
-                        match &m.kind {
-                            MemberKind::Property(p)
-                                if !p.multidimensional
-                                    && p.collection != Some(CollectionKind::Array) =>
-                            {
-                                if !declared && !m.name.starts_with('%') {
-                                    columns.complete = false;
-                                }
-                                let column =
-                                    p.sql_field_name.clone().unwrap_or_else(|| m.name.clone());
-                                if p.collection.is_none()
-                                    && let Some(t) = &p.t
-                                {
-                                    self.embedded_columns(t, &name, &column, &mut columns, depth);
-                                }
-                                columns.names.push(column);
-                            }
-                            MemberKind::Relationship(r)
-                                if matches!(
-                                    r.cardinality,
-                                    Some(Cardinality::One | Cardinality::Parent)
-                                ) =>
-                            {
-                                columns.complete &= declared;
-                                let column =
-                                    r.sql_field_name.clone().unwrap_or_else(|| m.name.clone());
-                                columns.names.push(column)
-                            }
-                            _ => {}
+                None => continue,
+            };
+            row_id = row_id.or(own_row_id.clone());
+            let declared = in_workspace || self.sql_names_declared();
+            for (property, kind) in properties(&class) {
+                let (sql_field_name, embedded) = match kind {
+                    MemberKind::Property(p)
+                        if !p.multidimensional && p.collection != Some(CollectionKind::Array) =>
+                    {
+                        if !declared && !property.starts_with('%') {
+                            columns.complete = false;
                         }
+                        (p.sql_field_name, p.t.filter(|_| p.collection.is_none()))
                     }
+                    // Only a workspace class's related class is asked for embedded columns.
+                    MemberKind::Relationship(r)
+                        if matches!(
+                            r.cardinality,
+                            Some(Cardinality::One | Cardinality::Parent)
+                        ) =>
+                    {
+                        columns.complete &= declared;
+                        (r.sql_field_name, r.t.filter(|_| in_workspace))
+                    }
+                    _ => continue,
+                };
+                let column = sql_field_name.unwrap_or(property);
+                if let Some(t) = embedded {
+                    self.embedded_columns(&t, &name, &column, &mut columns, depth);
                 }
-                Some(Class::Unknown(_)) => columns.complete = false,
-                None => {}
+                columns.names.push(column);
             }
         }
         (columns, row_id)

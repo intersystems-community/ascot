@@ -145,15 +145,18 @@ pub(crate) fn projection(kind: &MemberKind) -> Option<&SqlProjection> {
     }
 }
 
-// The views the class's `[ SqlView ]` queries project, by name.
-pub(crate) fn views(info: &ClassInfo) -> impl Iterator<Item = &str> {
-    info.members.iter().filter_map(|m| match &m.kind {
+// The table and the views a class projects as declared, each name with whether it is a view.
+pub(crate) fn projected_names(info: &ClassInfo) -> impl Iterator<Item = (&str, bool)> {
+    let short = info.name.rsplit('.').next().unwrap_or(&info.name);
+    let table = info.sql_table_name.as_deref().unwrap_or(short);
+    let views = info.members.iter().filter_map(|m| match &m.kind {
         MemberKind::Query(sig) => {
             let sql = sig.sql.as_ref().filter(|sql| sql.view)?;
             Some(sql.view_name.as_deref().unwrap_or(&m.name))
         }
         _ => None,
-    })
+    });
+    std::iter::once((table, false)).chain(views.map(|view| (view, true)))
 }
 
 pub(super) fn analyze(sql: &SQLCore, check: Option<&dyn Resolver>) -> Hosts {

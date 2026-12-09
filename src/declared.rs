@@ -95,10 +95,8 @@ impl IrisContext for Declarations {
             let Some(info) = self.get_cls(name)? else {
                 continue;
             };
-            let short = name.rsplit('.').next().unwrap_or(name);
-            let own = info.sql_table_name.as_deref().unwrap_or(short);
-            if own.eq_ignore_ascii_case(table)
-                || crate::check::sql::views(&info).any(|view| view.eq_ignore_ascii_case(table))
+            if crate::check::sql::projected_names(&info)
+                .any(|(own, _)| own.eq_ignore_ascii_case(table))
             {
                 return Ok(Some(name.clone()));
             }
