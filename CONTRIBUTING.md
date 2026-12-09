@@ -92,8 +92,7 @@ random styles:
 
 - every difference in what is reported is traced to a change in the release;
 - `ascot format` run a second time changes nothing;
-- formatting changes no report other than the style findings it fixes, apart from a few known
-  corner cases;
+- formatting changes nothing that is reported without a style;
 - no `%SYS` document gets a syntax error.
 
 ### Pre-built declarations
