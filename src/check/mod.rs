@@ -56,16 +56,12 @@ trait CheckExprInner {
         flow: &mut Flow<'a>,
     ) -> Result<PowerTy, QuasiTypeError>;
 
-    fn to_maybe_ty<'a>(
-        &self,
-        env: &CodeEnv<'a>,
-        flow: &mut Flow<'a>,
-    ) -> Result<MaybeTy, QuasiTypeError> {
-        Ok(self.to_power_ty(env, flow)?.to_maybe_ty(env))
-    }
-
-    fn to_ty<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<Ty, QuasiTypeError> {
-        self.to_power_ty(env, flow)?.to_ty(env)
+    fn to_ty<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<Ty, QuasiTypeError>
+    where
+        Self: Print,
+    {
+        let ty = self.to_power_ty(env, flow)?;
+        flow.value(&ty, || self.print())
     }
 }
 
@@ -119,24 +115,11 @@ impl<T: CheckExprInner + Grammar> CheckExpr for Ranged<&T> {
     }
 
     fn to_maybe_ty<'a>(self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<MaybeTy, TypeError> {
-        check_ranged(&self, env, flow, T::to_maybe_ty)
+        Ok(self.to_power_ty(env, flow)?.to_maybe_ty(env))
     }
 
-    // A value undefined or possibly undefined is reported softly and read as `Any` or as its
-    // type, so the rest of the body is still checked.
     fn to_ty<'a>(self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<Ty, TypeError> {
-        match check_ranged(&self, env, flow, T::to_ty) {
-            Err(err) => {
-                let ty = match &err.kind {
-                    TypeErrorKind::Undefined { .. } => Ty::Any,
-                    TypeErrorKind::MaybeUndefined { ty, .. } => ty.clone(),
-                    _ => return Err(err),
-                };
-                env.soft_diagnostic(err);
-                Ok(ty)
-            }
-            ty => ty,
-        }
+        check_ranged(&self, env, flow, T::to_ty)
     }
 }
 
@@ -974,10 +957,10 @@ impl CheckCommandInner for cos::EntryRefAndArgs {
                 cos::MethodOrFuncCallExpr::Super(sup) => {
                     check_super_call(env, flow, &sup.prefixed)?
                 }
-                cos::MethodOrFuncCallExpr::Function(call) => match call.to_maybe_ty(env, flow)? {
-                    MaybeTy::Maybe(ty) | MaybeTy::Plain(ty) => Some(ty),
-                    MaybeTy::Undefined => None,
-                },
+                cos::MethodOrFuncCallExpr::Function(call) => {
+                    let ty = call.to_power_ty(env, flow)?;
+                    ty.to_maybe_ty(env).maybe_defined().cloned()
+                }
             },
             EntryRefAndArgs::Legacy { proc, args } => {
                 // A block's own label is a name alone to the compiler: `Do Inner+1` within the
@@ -1820,7 +1803,7 @@ impl CheckCommandInner for cos::Command {
                         match location {
                             Some(cos::JobLocation::Brackets(_, exprs, _)) => {
                                 for part in exprs.items.iter().flatten().flat_map(|e| &e.items) {
-                                    part.to_ty(env, flow)?;
+                                    part.to_power_ty(env, flow)?.to_ty(env)?;
                                 }
                             }
                             Some(cos::JobLocation::Bars(_, e, _)) => {
@@ -2633,20 +2616,14 @@ impl CheckCommandInner for cos::SetArgument {
         env: &CodeEnv<'a>,
         flow: &mut Flow<'a>,
     ) -> Result<(), QuasiTypeError> {
-        let ty = self.value.to_ranged_power_ty(env, flow)?.into_inner();
+        let ty = self.value.to_ranged_power_ty(env, flow)?;
         // A maybe-undefined value is reported here, where IRIS raises <UNDEFINED>, and the
         // target holds the type it has when defined: a later read of the target is not the place.
-        let maybe = ty.to_maybe_ty(env);
-        let defined = maybe.maybe_defined().cloned();
-        let ty = match maybe.to_ty() {
-            Ok(_) => ty,
-            Err(err) => {
-                env.soft_diagnostic(
-                    err.with_expr_text(|| self.value.print())
-                        .into_error(|| env.range(&self.value)),
-                );
-                PowerTy::plain(defined.unwrap_or_default())
-            }
+        let value = ranged_quasi_ty_to_ty(env, flow, &ty, Some(&|| self.value.print()))?;
+        let ty = if ty.to_maybe_ty(env).maybe_undefined() {
+            PowerTy::plain(value)
+        } else {
+            ty.into_inner()
         };
         if self.value.deref().type_unclear() {
             let (label, padding_left) = match env.workspace.inlay_hints.type_annotation {
