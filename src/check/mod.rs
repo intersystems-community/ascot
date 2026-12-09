@@ -763,7 +763,7 @@ fn written_commands(env: &CodeEnv, body: Either<&ProcedureBody, &RoutineMain>) -
     };
     match body {
         Left(body) => walk_blocks(body, &mut visit),
-        Right(lines) => (lines.as_command_lines().flat_map(commands_of))
+        Right(lines) => (command_lines(lines).flat_map(commands_of))
             .for_each(|command| walk_command(command, &mut visit)),
     }
     starts.len()
@@ -776,8 +776,8 @@ fn walk_blocks<'b>(
 ) {
     let labels = body.subroutines.iter().flat_map(|subs| subs.items.iter());
     let in_labels = labels.filter_map(|elem| match elem {
-        cos::RoutineElement::Subroutine(sub) => Some(sub.body.as_command_lines()),
-        cos::RoutineElement::Procedure(p) => Some(p.trailer.as_ref()?.lines.as_command_lines()),
+        cos::RoutineElement::Subroutine(sub) => Some(command_lines(&sub.body)),
+        cos::RoutineElement::Procedure(p) => Some(command_lines(&p.trailer.as_ref()?.lines)),
     });
     let commands =
         (procedure_commands(&body.main)).chain(in_labels.flatten().flat_map(commands_of));
@@ -3883,6 +3883,9 @@ fn check_call<'a, 'b>(
             {
                 args.clear();
             }
+            let declared_at = |par: &NormalArg| {
+                Some(bindings::Location::new(base.uri.clone()?, par.declared_at?))
+            };
             let mut count = 0;
             for (i, &arg) in args.iter().enumerate() {
                 count += 1;
@@ -3901,8 +3904,7 @@ fn check_call<'a, 'b>(
                     builtins::check_args_any(env, flow, args[i..].iter().copied())?;
                     break;
                 };
-                let declared_at = Option::zip(base.uri.clone(), par.declared_at)
-                    .map(|(uri, range)| bindings::Location::new(uri, range));
+                let declared_at = declared_at(&par);
                 check_param_arg(env, flow, par, arg, declared_at).with_range(|| env.range(arg))?;
                 if matches!(
                     arg.deref(),
@@ -3916,11 +3918,9 @@ fn check_call<'a, 'b>(
                 }
             }
             for par in (base.normal_args.iter().skip(count)).filter(|par| par.required()) {
-                let declared_at = Option::zip(base.uri.clone(), par.declared_at)
-                    .map(|(uri, range)| bindings::Location::new(uri, range));
                 flow.add_soft_diagnostic(QuasiTypeError::too_few_arguments(
                     par.name.clone(),
-                    declared_at,
+                    declared_at(par),
                 ));
             }
             if let Some(names) = &base.procedure_block {
@@ -4577,10 +4577,6 @@ fn check_instance_member(
     }
 }
 
-trait AsCommandLines<Start: 'static> {
-    fn as_command_lines(&self) -> impl Iterator<Item = &CommandLine<Start>>;
-}
-
 // Its first line is typed apart from the rest, so this yields commands rather than lines.
 fn procedure_commands(main: &ProcedureMain) -> impl Iterator<Item = &Ranged<Command>> {
     (main.line_1.iter().flat_map(commands_of)).chain(
@@ -4590,17 +4586,13 @@ fn procedure_commands(main: &ProcedureMain) -> impl Iterator<Item = &Ranged<Comm
     )
 }
 
-impl AsCommandLines<SGap1> for RoutineMain {
-    fn as_command_lines(&self) -> impl Iterator<Item = &CommandLine<SGap1>> {
-        self.line_1
-            .iter()
-            .chain(self.line_n.iter().flat_map(|line_n| line_n.items.iter()))
-    }
+fn command_lines(main: &RoutineMain) -> impl Iterator<Item = &CommandLine<SGap1>> {
+    (main.line_1.iter()).chain(main.line_n.iter().flat_map(|line_n| line_n.items.iter()))
 }
 
 // The span of `main`'s commands, for highlighting the whole body in a "missing QUIT" diagnostic.
 fn body_end_range(env: &CodeEnv<'_>, main: &RoutineMain) -> Option<bindings::Range> {
-    let mut commands = main.as_command_lines().flat_map(commands_of);
+    let mut commands = command_lines(main).flat_map(commands_of);
     let first = commands.next()?;
     let end = commands.last().map_or(first.end, |last| last.end);
     Some(env.span(first.start, end))
@@ -4608,7 +4600,7 @@ fn body_end_range(env: &CodeEnv<'_>, main: &RoutineMain) -> Option<bindings::Ran
 
 impl CheckCommand for RoutineMain {
     fn check<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<(), TypeError> {
-        for line in self.as_command_lines() {
+        for line in command_lines(self) {
             line.check(env, flow)?;
         }
         Ok(())
@@ -4708,8 +4700,8 @@ pub(crate) fn check_rtn(
         cos::RoutineElement::Subroutine(sub) => Some(&*sub.body),
         cos::RoutineElement::Procedure(procedure) => Some(&procedure.trailer.as_ref()?.lines),
     });
-    for command in (once(&rtn.main).chain(lines))
-        .flat_map(|lines| lines.as_command_lines().flat_map(commands_of))
+    for command in
+        (once(&rtn.main).chain(lines)).flat_map(|lines| command_lines(lines).flat_map(commands_of))
     {
         walk_command(command, &mut |it| {
             let labels = it.right().into_iter().flat_map(|body| &body.subroutines);
@@ -4958,28 +4950,13 @@ pub(crate) fn check_cls(
             env.base.check_declared_class(&name, written.range);
         }
         let name = &member.name.it;
-        let (kind, overridden) = match MemberNs::of(&member.kind) {
-            MemberNs::Method => (
-                "Method",
-                env.base
-                    .overridden::<Methods>(&cls.name.it, name)
-                    .map(|f| (f.origin, f.member.final_)),
-            ),
-            MemberNs::Property => (
-                "Property",
-                env.base
-                    .overridden::<Properties<Read>>(&cls.name.it, name)
-                    .map(|f| (f.origin, f.member.final_)),
-            ),
-            MemberNs::Parameter => (
-                "Parameter",
-                env.base
-                    .overridden::<Parameters>(&cls.name.it, name)
-                    .map(|f| (f.origin, f.member.final_)),
-            ),
+        let (kind, origin) = match MemberNs::of(&member.kind) {
+            MemberNs::Method => ("Method", final_origin::<Methods>(env, cls, name)),
+            MemberNs::Property => ("Property", final_origin::<Properties<Read>>(env, cls, name)),
+            MemberNs::Parameter => ("Parameter", final_origin::<Parameters>(env, cls, name)),
             _ => ("", None),
         };
-        if let Some((origin, true)) = overridden {
+        if let Some(origin) = origin {
             diagnostics.push(
                 TypeErrorKind::FinalMemberChanged {
                     kind: kind.to_string(),
@@ -5027,6 +5004,16 @@ pub(crate) fn check_cls(
 
 fn contains_ci(words: &[&str], word: &str) -> bool {
     words.iter().any(|k| k.eq_ignore_ascii_case(word))
+}
+
+// The class whose `Final` declaration of `mem` in `N`'s namespace `cls`'s own changes.
+fn final_origin<N: env::Namespace>(
+    env: &DocumentEnv,
+    cls: &details::ClassDetails,
+    mem: &str,
+) -> Option<String> {
+    let found = env.base.overridden::<N>(&cls.name.it, mem)?;
+    found.member.final_.then_some(found.origin)
 }
 
 // IRIS refuses a class over a member keyword it can't place (#5559), whatever the member.
