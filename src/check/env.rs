@@ -415,17 +415,6 @@ pub(super) enum Class {
     Unknown(Option<String>),
 }
 
-impl Class {
-    // Its own or, from IRIS, its compiled class type; `None` too for one nobody can see.
-    pub(super) fn class_type(&self) -> Option<bindings::ClassType> {
-        match self {
-            Class::Workspace(_, details) => details.keywords.class_type.flatten(),
-            Class::Iris(info) => info.class_type,
-            Class::Unknown(_) => None,
-        }
-    }
-}
-
 // `Query Q(args)`'s generated family, in the shapes IRIS gives them (`QUERY_METHOD_SUFFIXES`):
 // `QFunc(args)` is its result set; `QExecute` takes a handle out and the query's arguments;
 // `QFetch`, `QFetchRows`, `QClose`, `QGetInfo` and `QGetODBCInfo` are fixed; `QPrepare` and
@@ -791,7 +780,8 @@ impl<'a> WorkspaceEnv<'a> {
                 let declares_id_key = details.members.index.values().any(|index| {
                     matches!(&index.kind, MemberKindSpecificDetails::Index(index) if index.id_key)
                 });
-                if !declares_id_key && self.is_persistent(cls) {
+                let persistent = Some(Some(bindings::ClassType::Persistent));
+                if !declares_id_key && self.class_type(cls) == persistent {
                     add("IDKEY", self.index_methods(cls, &default_id_key()));
                 }
                 for (name, query) in &details.members.query {
@@ -880,7 +870,7 @@ impl<'a> WorkspaceEnv<'a> {
         if is_datatype.is_some_and(|is_datatype| is_datatype != Some(true)) {
             methods.extend(family(OBJECT_ACCESSORS));
             let class_type = type_class.as_deref().and_then(|cls| self.class_type(cls));
-            if !is_reference || class_type == Some(bindings::ClassType::Serial) {
+            if !is_reference || class_type == Some(Some(bindings::ClassType::Serial)) {
                 methods.extend(family(SERIAL_ACCESSORS));
             }
         }
@@ -1528,9 +1518,37 @@ impl<'a> WorkspaceEnv<'a> {
         }
     }
 
-    // `None` for a plain registered object, or when nobody can see.
-    pub(super) fn class_type(&self, cls: &str) -> Option<bindings::ClassType> {
-        (self.ancestry(cls)).find_map(|(_, resolved)| resolved?.class_type())
+    // The class type IRIS compiles `cls` with, `Some(None)` for none: its own `ClassType`, else
+    // its leftmost superclass's, whatever `Inheritance` says (IRIS 2026.2). `None` when a class
+    // nobody can see decides.
+    pub(crate) fn class_type(&self, cls: &str) -> Option<Option<bindings::ClassType>> {
+        use bindings::ClassType::*;
+        let (mut name, mut seen) = (cls.to_string(), HashSet::new());
+        while seen.insert(name.clone()) {
+            match self.resolve(&name) {
+                Some(Class::Workspace(_, details)) => {
+                    if let Some(own) = details.keywords.class_type {
+                        return Some(own);
+                    }
+                    let Some(leftmost) = details.extends.first() else {
+                        return Some(None);
+                    };
+                    name = self.qualify_class_name(&leftmost.it, Some(&name));
+                }
+                Some(Class::Iris(info)) => return Some(info.class_type),
+                Some(Class::Unknown(_)) | None => {
+                    return match name.as_str() {
+                        "%Library.Persistent" => Some(Some(Persistent)),
+                        "%Library.SerialObject" => Some(Some(Serial)),
+                        "%Library.DataType" => Some(Some(Datatype)),
+                        "%Library.RegisteredObject" => Some(None),
+                        _ => None,
+                    };
+                }
+            }
+        }
+        // A cycle of superclasses.
+        Some(None)
     }
 
     // Whose parameters (`CAPTION`, ...) a property of type `ty` takes besides the type's own. A
@@ -1538,11 +1556,11 @@ impl<'a> WorkspaceEnv<'a> {
     // 2026.2), not `%Compiler.Type.Embedded`'s, which declares none.
     pub(crate) fn property_class(&self, ty: &str) -> Option<&'static str> {
         use bindings::ClassType::*;
-        Some(match (self.is_datatype(ty)?, self.class_type(ty)) {
-            (true, _) => "%Compiler.Type.Literal",
-            (false, Some(Persistent | Serial)) => "%Compiler.Type.Object",
-            (false, Some(Stream)) => "%Compiler.Type.Stream",
-            (false, _) => "%Compiler.Type.RegisteredObject",
+        Some(match self.class_type(ty)? {
+            Some(Datatype) => "%Compiler.Type.Literal",
+            Some(Persistent | Serial) => "%Compiler.Type.Object",
+            Some(Stream) => "%Compiler.Type.Stream",
+            _ => "%Compiler.Type.RegisteredObject",
         })
     }
 
@@ -1562,22 +1580,7 @@ impl<'a> WorkspaceEnv<'a> {
 
     // `None` means we can't tell (class outside the workspace with no IRIS connection).
     pub(crate) fn is_datatype(&self, cls: &str) -> Option<bool> {
-        let mut unknown = false;
-        let yes = self
-            .ancestry(cls)
-            .find_map(|(cls, resolved)| match resolved {
-                _ if cls == "%Library.DataType" => Some(true),
-                // Never a datatype, even unresolved, and IRIS lets nothing mix it with one.
-                _ if cls == "%Library.RegisteredObject" => Some(false),
-                Some(Class::Unknown(_)) | None => {
-                    unknown = true;
-                    None
-                }
-                Some(class) => {
-                    (class.class_type() == Some(bindings::ClassType::Datatype)).then_some(true)
-                }
-            });
-        yes.or((!unknown).then_some(false))
+        (self.class_type(cls)).map(|class_type| class_type == Some(bindings::ClassType::Datatype))
     }
 
     // A class name written in a declaration: a reference to the class, or a report that there is
@@ -1836,11 +1839,6 @@ impl<'a> WorkspaceEnv<'a> {
         }
         let shared = x_ancestors.into_iter().find(|a| y_ancestors.contains(a));
         ClassTy::from(shared.unwrap_or_else(|| "%Any".to_string()))
-    }
-
-    pub(super) fn is_persistent(&self, cls: &str) -> bool {
-        self.ancestry(cls)
-            .any(|(cls, _)| cls == "%Library.Persistent")
     }
 
     pub fn new(workspace: &'a WorkspaceStruct) -> Self {
