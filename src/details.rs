@@ -13,12 +13,12 @@
 use std::collections::HashMap;
 use std::ops::Deref;
 
-use either::Either::{self, Left, Right};
+use either::Either::{Left, Right};
 use tygr::{Grammar, IntoInner, OLC, Parse, Prefix, Print, Ranged, StringOf};
 
 use crate::bindings::{self, RefMode};
 use crate::check::types::{
-    Const, NormalArg, ProcedureBlock, Ty, TyProcedure, VariadicArg, parameter_ty, with_params,
+    Const, NormalArg, ProcedureBlock, Ty, TyProcedure, parameter_ty, with_params,
 };
 use crate::cos::{self, AllowMacro, FailableKeyword, HasMemberKeyword, KeywordList};
 
@@ -157,6 +157,11 @@ impl Members {
         .flat_map(HashMap::values)
         .chain(&self.other)
         .chain(&self.duplicates)
+    }
+
+    // The member whose name is at `name`.
+    pub(crate) fn declared_at(&self, name: bindings::Range) -> Option<&WithRange<MemberDetails>> {
+        self.all().find(|member| member.it.name.range == name)
     }
 
     /// Every member in source order.
@@ -324,7 +329,7 @@ pub enum MemberKindSpecificDetails {
     Storage,
     Query {
         normal_args: Vec<WithRange<NormalArg>>,
-        variadic_arg: Option<WithRange<VariadicArg>>,
+        variadic_arg: Option<WithRange<NormalArg>>,
         ty: Option<Ty>,
         sql: Option<bindings::SqlProjection>,
     },
@@ -333,7 +338,7 @@ pub enum MemberKindSpecificDetails {
 pub struct MethodDetails {
     pub is_class_method: bool,
     pub normal_args: Vec<WithRange<NormalArg>>,
-    pub variadic_arg: Option<WithRange<VariadicArg>>,
+    pub variadic_arg: Option<WithRange<NormalArg>>,
     pub out: WithRange<Option<Ty>>,
     pub language: Option<bindings::Language>,
     pub mode: Option<cos::CodeMode>,
@@ -378,7 +383,7 @@ pub struct RoutineElementDetails {
     // method's `///` lines are. Filled in by `routine_elements`.
     pub doc: String,
     pub normal_args: Vec<WithRange<NormalArg>>,
-    pub variadic_arg: Option<WithRange<VariadicArg>>,
+    pub variadic_arg: Option<WithRange<NormalArg>>,
     pub kind: RoutineElementKind,
     pub formal_list: bool,
 }
@@ -412,7 +417,7 @@ impl RoutineElementDetails {
     }
 }
 
-type Args = (Vec<WithRange<NormalArg>>, Option<WithRange<VariadicArg>>);
+type Args = (Vec<WithRange<NormalArg>>, Option<WithRange<NormalArg>>);
 
 fn import_args(pos: &impl Positions, params: Option<&cos::SpaceThen<cos::ParameterList>>) -> Args {
     let args = params
@@ -424,10 +429,10 @@ fn import_args(pos: &impl Positions, params: Option<&cos::SpaceThen<cos::Paramet
             let name = entry.param.deref().print();
             let at = entry.param.as_ref();
             if entry.expand.is_some() {
-                Right(pos.with_range(at.map(|_| VariadicArg::new(mode, name, None))))
+                pos.with_range(at.map(|_| NormalArg::variadic(mode, name, None)))
             } else {
                 let default = entry.default.as_deref().map(|default| default.print());
-                Left(pos.with_range(at.map(|_| NormalArg::new(mode, name, None, default))))
+                pos.with_range(at.map(|_| NormalArg::new(mode, name, None, default)))
             }
         })
         .collect();
@@ -439,13 +444,7 @@ fn formal_args(olc: &OLC, spec: Option<&cos::FormalSpec>) -> Args {
     let args = spec
         .iter()
         .flat_map(|spec| spec.formals().into_iter())
-        .map(|formal| {
-            if formal.variadic.is_none() {
-                Left(olc.with_range(formal.as_ref().map(NormalArg::from)))
-            } else {
-                Right(olc.with_range(formal.as_ref().map(VariadicArg::from)))
-            }
-        })
+        .map(|formal| olc.with_range(formal.as_ref().map(NormalArg::from)))
         .collect();
     split_args(args)
 }
@@ -465,12 +464,10 @@ pub(crate) const QUERY_METHOD_SUFFIXES: [&str; 9] = [
 ];
 
 // A variadic parameter can only come last.
-fn split_args(mut args: Vec<Either<WithRange<NormalArg>, WithRange<VariadicArg>>>) -> Args {
-    let variadic_arg = args.pop_if(|last| last.is_right()).and_then(Either::right);
-    (
-        args.into_iter().filter_map(Either::left).collect(),
-        variadic_arg,
-    )
+fn split_args(mut args: Vec<WithRange<NormalArg>>) -> Args {
+    let variadic_arg = args.pop_if(|last| last.variadic);
+    args.retain(|arg| !arg.variadic);
+    (args, variadic_arg)
 }
 
 fn public_list(

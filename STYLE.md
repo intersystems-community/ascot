@@ -70,7 +70,7 @@ A style without `version` is read as `"0.1.0"`. An unknown key or value is refus
 |---|---|---|
 | `form` [S2839](docs/unreleased/S2839.md) | `long`, `short` | `s` under `long`, `Set` under `short`. |
 | `case` [S2839](docs/unreleased/S2839.md) | `lower`, `upper`, `pascal` | `SET` under `pascal`, which spells a keyword as the documentation does (`TStart`, `$HOROLOG`, `LB` for `ListBuild`). |
-| `allowPostconditionOnArgument` (commands only) [S6307](docs/unreleased/S6307.md) | boolean | Under `false`, a postconditional on an argument (`Do ^R:x`) instead of the keyword (`Do:x ^R`). No fix where the argument passes a value IRIS would evaluate before the condition: `Do Log(name):x`. |
+| `allowPostconditionOnArgument` (commands only) [S6307](docs/unreleased/S6307.md) | boolean | Under `false`, a postconditional on an argument (`Do ^R:x`) instead of the keyword (`Do:x ^R`). No fix where the argument passes a value IRIS would evaluate before the condition (`Do Log(name):x`), or where one of several arguments behind the first continues on another line. |
 
 ## Code shape
 
