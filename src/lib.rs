@@ -3927,7 +3927,7 @@ SELECT 1
                 start: (0, 0).into(),
                 end: (99, 0).into(),
             };
-            let fixes = workspace.code_actions(format!("{name}.cls"), whole).len();
+            let fixes = style_fixes(&workspace, &format!("{name}.cls"), whole).len();
             places.chain([format!("{fixes} fixed")]).collect()
         };
         let plain = "    set y = x\n    write y\n";
