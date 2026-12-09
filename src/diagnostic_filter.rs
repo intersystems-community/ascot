@@ -1,5 +1,6 @@
 //! `--diagnostics` and `create_workspace`'s `diagnostics`: which codes are reported, and at what
-//! severity; and the `@ascot: …` comment lines that say the same for single lines.
+//! severity; and the `@ascot: …` comment lines that say the same for single lines or, as
+//! `@ascot for doc: …`, for their document.
 
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -70,19 +71,27 @@ pub fn bnf() -> String {
 }
 
 impl Filter {
-    /// What a comment line states when all of it is `@ascot: VERB:TARGETS …`; an invalid value
-    /// states nothing.
-    pub fn directive(comment: &str) -> Option<Self> {
-        comment.trim().strip_prefix("@ascot:")?.parse().ok()
+    /// What a comment line states when all of it is `@ascot: VERB:TARGETS …`, and whether for the
+    /// whole document, as `@ascot for doc: …` does; an invalid value or scope states nothing.
+    pub fn directive(comment: &str) -> Option<(bool, Self)> {
+        let (scope, values) = comment.trim().strip_prefix("@ascot")?.split_once(':')?;
+        let blank = scope.starts_with(char::is_whitespace);
+        let for_doc = match scope.split_whitespace().collect::<Vec<_>>()[..] {
+            [] if scope.is_empty() => false,
+            ["for", "doc"] if blank && !scope.ends_with(char::is_whitespace) => true,
+            _ => return None,
+        };
+        Some((for_doc, values.parse().ok()?))
     }
 
-    /// `diagnostic` arrives at its code's own severity; what `@ascot:` directives say for its line
-    /// comes after this filter's values.
+    /// `diagnostic` arrives at its code's own severity; what `@ascot` directives say for its
+    /// document and then for its line comes after this filter's values.
     pub fn apply(&self, lines: &LineFilters, mut diagnostic: Diagnostic) -> Option<Diagnostic> {
         let own = diagnostic.severity;
         let line = lines.lines.get(&diagnostic.range.start.line).into_iter();
+        let stated = lines.doc.0.iter().chain(line.flat_map(|filter| &filter.0));
         let mut on = true;
-        for batch in self.0.iter().chain(line.flat_map(|filter| &filter.0)) {
+        for batch in self.0.iter().chain(stated) {
             if !batch.names(&diagnostic) {
                 continue;
             }
@@ -115,11 +124,13 @@ impl Place {
     }
 }
 
-/// The filters `@ascot:` directives state for the lines they govern, by line; the spans of text
-/// from each run of directives to the end of what it governs; and for each line a directive can
-/// govern, the line to put one above and the place that is.
+/// The filters `@ascot` directives state for the document and for the lines they govern, by
+/// line; the spans of text of each `for doc` line and from each run of line directives to the end
+/// of what it governs; and for each line a directive can govern, the line to put one above and
+/// the place that is.
 #[derive(Clone, Default)]
 pub struct LineFilters {
+    doc: Filter,
     lines: HashMap<u32, Filter>,
     groups: Vec<std::ops::Range<usize>>,
     above: Vec<Option<(u32, Place)>>,
@@ -129,7 +140,8 @@ impl LineFilters {
     /// What the directives among `comments`, spans of `text`, state: each a comment or a `///`
     /// description line alone on its line, for the next line that holds more than comments and
     /// the lines `continued` joins to it, where a command or a declaration that starts there
-    /// goes on. An `@ascot:` line can stand in `places`.
+    /// goes on; or, when it says `for doc`, for all of `text`. An `@ascot:` line can stand in
+    /// `places`.
     pub fn new(
         text: &str,
         comments: &[std::ops::Range<usize>],
@@ -142,6 +154,7 @@ impl LineFilters {
         let line_of = |at: usize| starts.partition_point(|start| *start <= at) - 1;
         let end_of = |line: usize| starts.get(line + 1).map_or(text.len(), |next| next - 1);
         let mut directives: HashMap<usize, Filter> = HashMap::new();
+        let mut doc = std::collections::BTreeMap::new();
         let mut joined: HashMap<usize, usize> = HashMap::new();
         let mut join = |first: usize, last: usize| {
             let reach = joined.entry(first).or_insert(last);
@@ -151,6 +164,7 @@ impl LineFilters {
             join(range.start.line as usize, range.end.line as usize);
         }
         let mut code = text.as_bytes().to_vec();
+        let mut groups = vec![];
         for comment in comments {
             let Some(written) = text.get(comment.clone()) else {
                 continue;
@@ -161,11 +175,16 @@ impl LineFilters {
                 && text[starts[line]..comment.start].trim().is_empty()
                 && text[comment.end..end_of(line)].trim().is_empty();
             let described = |written: &str| written.strip_prefix("///").map(str::to_string);
-            let stated = ((alone && written.contains("@ascot:")).then_some(written))
+            let stated = ((alone && written.contains("@ascot")).then_some(written))
                 .and_then(|written| described(written).or_else(|| cos::comment_text(written)))
                 .and_then(|stated| Filter::directive(&stated));
-            if let Some(filter) = stated {
-                directives.insert(line, filter);
+            match stated {
+                Some((true, filter)) => {
+                    doc.insert(line, filter.0);
+                    groups.push(starts[line]..end_of(line));
+                }
+                Some((false, filter)) => drop(directives.insert(line, filter)),
+                None => {}
             }
         }
         let holds_code = |line: usize| !code[starts[line]..end_of(line)].trim_ascii().is_empty();
@@ -178,7 +197,6 @@ impl LineFilters {
             last.min(starts.len() - 1)
         };
         let mut lines: HashMap<u32, Filter> = HashMap::new();
-        let mut groups = vec![];
         let mut pending = Filter::default();
         let mut first = 0;
         for (line, start) in starts.iter().enumerate() {
@@ -228,7 +246,9 @@ impl LineFilters {
             }
             line = last + 1;
         }
+        let doc = Filter(doc.into_values().flatten().collect());
         Self {
+            doc,
             lines,
             groups,
             above,
@@ -241,7 +261,8 @@ impl LineFilters {
     }
 
     /// Whether one of `edits` changes a line break of `text` between a directive and the end of
-    /// what it governs: it would part the two, or bring other code under the directive.
+    /// what it governs, or at a `for doc` line: it would part the two, bring other code under the
+    /// directive, or put code beside it.
     pub(crate) fn parts(&self, text: &str, edits: &[crate::format::Edit]) -> bool {
         edits.iter().any(|edit| {
             let touched =

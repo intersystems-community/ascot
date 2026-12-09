@@ -3914,6 +3914,61 @@ SELECT 1
     }
 
     #[test]
+    fn a_for_doc_line_governs_its_whole_document() {
+        let workspace = styled(r#"{"command": {"case": "pascal"}}"#);
+        let codes = |name: &str, body: &str| -> String {
+            let text = format!("Class Test.{name}\n{{\nClassMethod Foo(x)\n{{\n{body}}}\n}}\n");
+            workspace.open(format!("{name}.cls"), text);
+            let found = workspace.diagnostics(format!("{name}.cls"));
+            let places = found
+                .iter()
+                .map(|d| format!("{}@{} ", d.code, d.range.start.line));
+            let whole = bindings::Range {
+                start: (0, 0).into(),
+                end: (99, 0).into(),
+            };
+            let fixes = style_fixes(&workspace, &format!("{name}.cls"), whole).len();
+            places.chain([format!("{fixes} fixed")]).collect()
+        };
+        let plain = "    set y = x\n    write y\n";
+        assert_eq!(codes("Plain", plain), "S2839@4 S2839@5 2 fixed");
+        // Lines above the directive included, and a line's own directive after the document's.
+        let off = "    set y = x\n    // @ascot for doc: off:S2839\n    write y\n";
+        assert_eq!(codes("Off", off), "0 fixed");
+        let on = "    ; @ascot  for  doc: off:all\n    // @ascot: on:S2839\n    set y = x\n    write y\n";
+        assert_eq!(codes("On", on), "S2839@6 1 fixed");
+        let two = "    /* @ascot for doc: off:S2839 */\n    set y = x\n    #; @ascot for doc: error:S2839\n    write y\n";
+        assert_eq!(codes("Two", two), "S2839@5 S2839@7 2 fixed");
+        // Another scope, or a comment beside code, states nothing; `for doc` governs no next line.
+        let block = "    // @ascot for block: off:S2839\n    set y = x // @ascot for doc: off:S2839\n    write y\n";
+        assert_eq!(codes("Block", block), "S2839@5 S2839@6 2 fixed");
+        // As in `@ascot : …`, no blank stands before the colon.
+        let blank = "    // @ascot for doc : off:all\n    set y = x\n    write y\n";
+        assert_eq!(codes("Blank", blank), "S2839@5 S2839@6 2 fixed");
+        // The workspace's values come first.
+        workspace.set_diagnostics(vec!["off:S2839".into()]).unwrap();
+        let back = "    // @ascot for doc: on:S2839\n    set y = x\n    write y\n";
+        assert_eq!(codes("Back", back), "S2839@5 S2839@6 2 fixed");
+        assert_eq!(codes("Plain", plain), "0 fixed");
+    }
+
+    #[test]
+    fn a_description_line_states_for_its_document() {
+        let workspace = styled(r#"{"command": {"case": "pascal"}}"#);
+        let count = |name: &str, head: &str, about: &str| -> usize {
+            let body = "{\n    set y = x\n    write y\n}";
+            let text =
+                format!("{head}Class Test.{name}\n{{\n{about}ClassMethod Foo(x)\n{body}\n}}\n");
+            workspace.open(format!("{name}.cls"), text);
+            workspace.diagnostics(format!("{name}.cls")).len()
+        };
+        assert_eq!(count("Plain", "", ""), 2);
+        assert_eq!(count("Head", "/// @ascot for doc: off:S2839\n", ""), 0);
+        assert_eq!(count("Member", "", "/// @ascot for doc: off:S2839\n"), 0);
+        assert_eq!(count("Prose", "/// See @ascot for doc: off:S2839\n", ""), 2);
+    }
+
+    #[test]
     fn a_fix_is_offered_and_made_where_its_finding_is_reported() {
         let workspace = styled(
             r#"{"command": {"case": "pascal"}, "openBrace": {"newlineBefore": false}, "indent": {"unit": "    "}}"#,

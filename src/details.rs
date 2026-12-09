@@ -824,6 +824,11 @@ impl TryFrom<&str> for ClassDetails {
         }
         let declared = cls.extends.print().len() + cls.keyword_list.print().len();
         let mut headers = vec![olc.span(at, cls.name.end + declared)];
+        let end = src.len() - cls.gap_end.0.as_str().len();
+        comments.extend(gap_comments(&cls.gap_end, end));
+        if let Some(last) = cls.member_list.members.items.last() {
+            comments.extend(gap_comments(last, end - 1 - last.0.as_str().len()));
+        }
         let mut members = Members::default();
         for (before_member, member) in cls.member_list.members.into_item_sep() {
             let doc = extract_document_comments(before_member.0.as_str());
