@@ -4711,13 +4711,9 @@ fn check_loose_lines(
 
 fn inputs_of(
     normal_args: &[WithRange<NormalArg>],
-    variadic_arg: &Option<WithRange<VariadicArg>>,
+    variadic_arg: &Option<WithRange<NormalArg>>,
 ) -> Vec<WithRange<NormalArg>> {
-    let mut args = normal_args.to_vec();
-    if let Some(arg) = variadic_arg {
-        args.push(arg.as_ref().map(NormalArg::from));
-    }
-    args
+    normal_args.iter().chain(variadic_arg).cloned().collect()
 }
 
 impl CheckCommand for Subroutine {
