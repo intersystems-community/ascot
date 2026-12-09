@@ -1034,6 +1034,37 @@ impl<'a> Flow<'a> {
         Ok(())
     }
 
+    // What a command leaves behind whose target is named at run time: any name may hold any
+    // value. One that might be undefined still might, as might every public one where the
+    // command `kills`. Measured: such a name reaches no private variable of a procedure block.
+    pub(crate) fn forget_values(&mut self, kills: bool) -> Result<(), QuasiTypeError> {
+        let (env, range) = (self.shared.env, self.current_range);
+        for name in self.other_names(&[])? {
+            let binding = self.lookup(name.clone())?;
+            let public = !binding.private;
+            let killed = kills && public;
+            let maybe = killed || binding.assigned.to_maybe_ty(env).maybe_undefined();
+            let any = if maybe {
+                MaybeTy::Maybe(Ty::Any)
+            } else {
+                MaybeTy::Plain(Ty::Any)
+            };
+            binding.assign(env, &name, any.into(), range);
+            binding.subscript_assigned = if killed {
+                MaybeTy::Maybe(Ty::Any)
+            } else {
+                MaybeTy::Plain(Ty::Any)
+            };
+            // Measured: the name may mention a public variable, `Set @"arr(a)"=1` reads `a`.
+            if public {
+                self.note_ref_param(&name, RefUse::Get)?;
+                self.read(&name)?;
+            }
+        }
+        self.new_all = false;
+        Ok(())
+    }
+
     // What a loop that is not checked leaves behind: any name may hold any value.
     pub(crate) fn forget_all(&mut self) -> Result<(), QuasiTypeError> {
         self.invalidate_all()?;

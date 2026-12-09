@@ -3344,6 +3344,26 @@ type_error_kinds! {
     #[severity = Information]
     #[message = "{what} is beyond what ascot checks"]
     NotChecked { what: &'static str },
+    /// A `Set`, `Merge`, `Read`, `Kill`, `ZKill` or `New` command, or an argument passed by
+    /// reference, names its target with `@`, so the variable it changes is chosen at run time.
+    /// ascot cannot tell which variable that is. From here it no longer knows what any variable
+    /// holds, and after `Kill`, `ZKill` or `New` it takes every public variable as possibly
+    /// undefined. IRIS compiles and runs the code like any other. Nothing needs changing for
+    /// IRIS. To keep what ascot knows, name the variable itself, or keep the values in one array
+    /// under a subscript, as in `Set totals(name) = 1`.
+    ///
+    /// ```objectscript compiles
+    /// ROUTINE Demo.IndirectTarget
+    /// Main(name)
+    ///     Set total = 0
+    ///     Set @name = 1 //! A7914
+    ///     Write total, !
+    ///     Quit
+    /// ```
+    #[code = "A7914"]
+    #[severity = Information]
+    #[message = "The target is chosen at run time, so what is known of every variable is forgotten from here"]
+    IndirectTarget,
     /// `ZQUIT` stands in a procedure block that has no private variables. IRIS compiles it and lets
     /// it unwind. The same block with any private variable, whether a formal argument or a local,
     /// also compiles, but its `ZQUIT` raises `<COMMAND>` when it runs. The code works as it stands,

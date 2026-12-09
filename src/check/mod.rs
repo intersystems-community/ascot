@@ -1519,18 +1519,33 @@ impl CheckCommandInner for cos::Command {
                         match target.deref() {
                             cos::AllowMacro::Plain(arg) => match &arg {
                                 cos::KillArgument::Single(target) => {
-                                    if let Some(local) = kill_target_local(target, env, flow)? {
+                                    if let cos::SetTarget::Indirection(indir) = target.deref() {
+                                        check_indirect_target(indir, true, env, flow)?;
+                                    } else if let Some(local) =
+                                        kill_target_local(target, env, flow)?
+                                    {
                                         flow.handle_kill(local)?;
                                     }
                                 }
                                 cos::KillArgument::Except(keep) => {
                                     let mut names = Vec::new();
+                                    // The one kept by indirection may be any other: each is
+                                    // killed or kept.
+                                    let mut kept = None;
                                     for target in keep.items(env) {
-                                        if let Some(local) = kill_target_local(target, env, flow)? {
+                                        if let cos::SetTarget::Indirection(indir) = target.deref() {
+                                            check_indirect_target(indir, false, env, flow)?;
+                                            kept = Some(flow.split());
+                                        } else if let Some(local) =
+                                            kill_target_local(target, env, flow)?
+                                        {
                                             names.push(local.name);
                                         }
                                     }
                                     flow.handle_kill_except(&names)?;
+                                    if let Some(kept) = kept {
+                                        flow.merge(kept)?;
+                                    }
                                 }
                             },
                             cos::AllowMacro::Macro(..) => {
@@ -1574,24 +1589,29 @@ impl CheckCommandInner for cos::Command {
                                 cos::NewArgument::Single(cos::AllowMacro::Plain(
                                     cos::AllowIndirection::Indirection(indir),
                                 )) => {
-                                    indir.to_ty(env, flow)?;
+                                    check_indirect_target(indir, true, env, flow)?;
                                 }
                                 cos::NewArgument::Single(name) => {
                                     flow.handle_new(name.print(), env.range(target))?;
                                 }
                                 cos::NewArgument::Except(keep) => {
                                     let mut names = Vec::new();
+                                    let mut kept = None;
                                     for name in keep.items(env) {
                                         match name {
                                             cos::AllowMacro::Plain(
                                                 cos::AllowIndirection::Indirection(indir),
                                             ) => {
-                                                indir.to_ty(env, flow)?;
+                                                check_indirect_target(indir, false, env, flow)?;
+                                                kept = Some(flow.split());
                                             }
                                             _ => names.push(name.print()),
                                         }
                                     }
                                     flow.handle_new_except(&names, env.range(target))?;
+                                    if let Some(kept) = kept {
+                                        flow.merge(kept)?;
+                                    }
                                 }
                             }
                         }
@@ -1992,16 +2012,12 @@ impl CheckCommandInner for cos::Command {
     }
 }
 
-// The local a `Kill` target names; an indirection is read, naming no one local.
+// The local a `Kill` target that is no indirection names.
 fn kill_target_local<'a>(
     target: &cos::SetTarget,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<Option<Local>, QuasiTypeError> {
-    if let cos::SetTarget::Indirection(indir) = target {
-        indir.expr.to_ty(env, flow)?;
-        return Ok(None);
-    }
     if matches!(target, cos::SetTarget::Special(_)) {
         check_target(target, env, flow)?;
     }
@@ -2618,10 +2634,8 @@ impl CheckCommandInner for cos::MergeArgument {
                 }
                 Ok(())
             }
-            // The target is whatever the text names: every binding may have changed.
             cos::MergeArgument::Indirect(indirection) => {
-                let _ = indirection.to_ty(env, flow)?;
-                Ok(flow.invalidate_all()?)
+                check_indirect_target(indirection, false, env, flow)
             }
         }
     }
@@ -2702,8 +2716,7 @@ impl CheckCommandInner for cos::ZKillTarget {
                 Ok(())
             }
             cos::AllowIndirection::Indirection(indirection) => {
-                let _ = indirection.expr.to_ty(env, flow)?;
-                flow.invalidate_all()
+                check_indirect_target(indirection, true, env, flow)
             }
         }
     }
@@ -2791,6 +2804,23 @@ fn check_set_target<'a>(
     Ok(())
 }
 
+// Checks an indirection that names a target, which may be any variable: `kills` says whether the
+// command leaves the variable undefined.
+fn check_indirect_target<'a>(
+    indirection: &Ranged<impl std::borrow::Borrow<cos::Indirection>>,
+    kills: bool,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<(), QuasiTypeError> {
+    let name: &cos::Indirection = indirection.deref().borrow();
+    name.expr.to_ty(env, flow)?;
+    for subscript in (name.subscript_indirection.iter()).flat_map(|s| s.items.iter()) {
+        subscript.to_ty(env, flow)?;
+    }
+    env.soft_diagnostic(TypeErrorKind::IndirectTarget.at(env.range(indirection)));
+    flow.forget_values(kills)
+}
+
 // What a `Set` target names: a tracked local, or a property with its declared type.
 type Assigned = Either<Local, (String, Ty)>;
 
@@ -2823,8 +2853,7 @@ fn check_target<'a>(
         }
         SetTarget::Fun(fun) => builtins::check_settarget_fun(fun, env, flow)?,
         SetTarget::Indirection(indirection) => {
-            let _ = indirection.expr.to_ty(env, flow)?;
-            flow.invalidate_all()?;
+            check_indirect_target(indirection, false, env, flow)?;
         }
         SetTarget::CacheDirectCallback(..) => return Err(TypeErrorKind::CacheDirectCallback.into()),
         SetTarget::Special(var) if matches!(var.deref(), SpecialVariable::Unknown(_)) => {
@@ -5290,7 +5319,7 @@ impl<T: CheckExprInner> CheckExprInner for AllowIndirection<T> {
     }
 }
 
-impl<T: CheckCommandInner> CheckCommandInner for AllowIndirection<T> {
+impl CheckCommandInner for AllowIndirection<SetArgument> {
     fn inner_check<'a>(
         &self,
         env: &CodeEnv<'a>,
@@ -5299,8 +5328,7 @@ impl<T: CheckCommandInner> CheckCommandInner for AllowIndirection<T> {
         match self {
             AllowIndirection::Plain(x) => x.inner_check(env, flow),
             AllowIndirection::Indirection(indirection) => {
-                let _ = indirection.to_power_ty(env, flow)?;
-                Ok(())
+                check_indirect_target(indirection, false, env, flow)
             }
         }
     }
