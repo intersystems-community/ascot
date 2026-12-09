@@ -4941,4 +4941,25 @@ SELECT 1
         );
         assert_eq!(at("R.mac", 1, 12), Some(expected));
     }
+
+    // Four unread assignments share the macro call's range and message, so one report survives:
+    // the same one in every workspace, though each hashes with its own seed.
+    #[test]
+    fn duplicate_reports_keep_the_same_one() {
+        let text = "Class Test.Pick {\nClassMethod M(x) {\n\
+            #define Pick if x=1 { ##continue\n set a=1 ##continue\n\
+            } elseif x=2 { ##continue\n set a=2 ##continue\n\
+            } elseif x=3 { ##continue\n set a=3 ##continue\n\
+            } else { ##continue\n set a=4 ##continue\n }\n $$$Pick\n quit\n}\n}\n";
+        let check = || {
+            let workspace = Workspace::new();
+            workspace.open("Pick.cls".to_string(), text.to_string());
+            workspace.diagnostics("Pick.cls".to_string())
+        };
+        let first = check();
+        assert_eq!(first.len(), 1, "{first:?}");
+        for _ in 0..16 {
+            assert_eq!(check(), first);
+        }
+    }
 }
