@@ -2231,7 +2231,7 @@ fn check_for<'a>(
             let local = var.as_local(env, flow)?.left();
             if let Some(local) = local.clone() {
                 let name = local.name.clone();
-                let first = first.map_or_else(|| declared.clone().into(), PowerTy::Const);
+                let first = first.map_or_else(|| declared.clone().into(), PowerTy::constant);
                 flow.handle_set(local, first, env.range(var))?;
                 if ranged {
                     flow.read(&name)?;
@@ -3262,7 +3262,7 @@ fn check_infix<'a, X>(
                 && c.truthy() == matches!(op, cos::Operator::LO(_))
                 && !env.soft_diagnostics_suppressed()
             {
-                return Ok(PowerTy::Const(c.truthy().into()));
+                return Ok(PowerTy::constant(c.truthy().into()));
             }
             let rhs = rhs_node.to_ranged_power_ty(env, flow)?;
             if let Ok(o) = TermOp::try_from(op)
@@ -3271,13 +3271,14 @@ fn check_infix<'a, X>(
                 return Ok(related);
             }
             // A fold that overflows or divides by zero falls through to the plain typing.
-            if let (Ok(o), Some(xs), Some(ys)) = (TermOp::try_from(op), consts(&lhs), consts(&rhs))
-                && let Some(cs) = xs
+            if let (Ok(o), Some(xs), Some(ys)) = (TermOp::try_from(op), lhs.consts(), rhs.consts())
+                && let Some(mut cs) = xs
                     .iter()
                     .flat_map(|x| ys.iter().map(|y| eval(x, o, y)))
-                    .collect()
+                    .collect::<Option<Vec<_>>>()
+                && let Some(c) = cs.pop()
             {
-                return Ok(PowerTy::union(cs));
+                return Ok(PowerTy::union(c, cs));
             }
             if matches!(op, cos::Operator::Concat(_))
                 && *lhs == PowerTy::NullFreeList
@@ -3312,14 +3313,6 @@ fn check_infix<'a, X>(
     }
 }
 
-// The constants a `Const` or `Union` is one of.
-fn consts(ty: &PowerTy) -> Option<Vec<&Const>> {
-    match ty {
-        PowerTy::Union(x1, x2, xn) => Some(once(x1).chain(once(x2)).chain(xn).collect()),
-        _ => ty.as_const().map(|x| vec![x]),
-    }
-}
-
 fn eval(x: &Const, o: TermOp, y: &Const) -> Option<Const> {
     let t = Term::infix(Term::Const(x.clone()), o, Term::Const(y.clone()));
     // the const doesn't matter
@@ -3345,11 +3338,11 @@ impl<T: Print> CheckExprInner for cos::OpsExpr<T> {
 fn check_prefix(op: &PrefixOperator, ty: PowerTy, env: &CodeEnv) -> Result<PowerTy, TypeError> {
     match ty {
         _ if let Some(c) = ty.as_const() => Ok(match op {
-            cos::PrefixOperator::Not(_) => PowerTy::Const((!c.truthy()).into()),
+            cos::PrefixOperator::Not(_) => PowerTy::constant((!c.truthy()).into()),
             cos::PrefixOperator::Minus(_) => PowerTy::from("%DataType"),
             cos::PrefixOperator::Plus(_) => c
                 .as_integer()
-                .map_or(PowerTy::from("%DataType"), |n| PowerTy::Const(n.into())),
+                .map_or(PowerTy::from("%DataType"), |n| PowerTy::constant(n.into())),
         }),
         PowerTy::Term { target, term } if matches!(op, cos::PrefixOperator::Not(_)) => {
             Ok(PowerTy::Term {
@@ -4219,9 +4212,9 @@ impl CheckExprInner for AtomicExpr {
             AtomicExpr::Variable(variable) => variable.to_power_ty(env, flow),
             // `""` inside a string literal is a single, literal `"` -- unescape it so the
             // tracked constant is the value the string actually holds, not its source spelling.
-            AtomicExpr::String(string) => Ok(PowerTy::union(vec![types::Const::String(
+            AtomicExpr::String(string) => Ok(PowerTy::constant(types::Const::String(
                 string.deref().print().replace("\"\"", "\""),
-            )])),
+            ))),
             AtomicExpr::SpecialVariable { var, .. } => {
                 report_style(env, cos::special_variable_use(var), &[]);
                 var.deref().to_power_ty(env, flow)
@@ -5142,7 +5135,7 @@ fn check_property_or_parameter_declaration(
             ..
         } => {
             if let (Some(ty), Some(initial)) = (ty, initial) {
-                let value = PowerTy::union(vec![initial.it.clone()]);
+                let value = PowerTy::constant(initial.it.clone());
                 env.base
                     .check_pattern(&value, ty, initial.range, Some(&member.name.it));
             }
