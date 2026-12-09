@@ -618,9 +618,11 @@ fn report_diagnostics(workspace: &Workspace, files: &[PathBuf], format: Format) 
             }
         }
         Format::Lsp => {
-            serde_json::to_writer_pretty(std::io::stdout(), &DiagnosticsResult { files })
+            // Standard output alone flushes at every line of the JSON.
+            let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+            serde_json::to_writer_pretty(&mut out, &DiagnosticsResult { files })
                 .expect("writing to stdout");
-            println!();
+            writeln!(out).expect("writing to stdout");
         }
         Format::Sarif => println!("{}", files.into_iter().collect::<ascot::sarif::Log>()),
     }
