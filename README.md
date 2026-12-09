@@ -397,18 +397,17 @@ The exit code follows what is reported, so a dropped or downgraded warning no
 longer fails a build.
 
 A comment line of its own reading `// @ascot: VERB:TARGETS …` (or `;`, `#;` or
-`///` in place of `//`, or `/* @ascot: … */`), in the same syntax and nothing else in
-the comment, applies to what is reported on the next line that holds code,
+`///` in place of `//`, or `/* @ascot: … */`), in the same syntax and nothing
+else in the comment, applies to what is reported on the next line that holds code,
 whatever stands there: a command, a `}`, a label, a member of a class. A
 command or declaration that starts on that line is covered as far as its own
 text goes on, not the block or body it opens. Blank lines and other comment
 lines between are skipped, and several such lines add up. Its values come after
 the `-d` ones, so `// @ascot: off:A5579` above a call drops that one report, and
 `// @ascot: on:A4471` reports that code there even when the workspace turned it
-off. A comment beside code is not a directive. IRIS takes only `//` and
-`/* */` as comments between the members of a class, and only `/* */` above the
-`Class` line; a `///` line there belongs to the description of the class or
-member below it.
+off. A comment beside code is not a directive. Above a class member or the
+`Class` line write `///`: IRIS keeps that line with the definition below it,
+and moves any other comment there when it saves the class.
 
 With `for doc` before the colon the line applies to its whole document, a
 class, a routine or an include file, wherever in it the line stands:
