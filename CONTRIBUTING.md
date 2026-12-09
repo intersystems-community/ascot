@@ -86,6 +86,15 @@ A private corpus of annotated ObjectScript pins what ascot reports on every file
 all. It is not run in CI, so a PR that changes what is reported should say so in its
 description, and the maintainer runs the corpus against it and before every release.
 
+Before every release the maintainer also compares the candidate with the previous release on
+the corpus and on IRIS's own `%SYS` code, without a style, with `style.json` and with a few
+random styles:
+
+- every difference in what is reported is traced to a change in the release;
+- `ascot format` run a second time changes nothing;
+- formatting changes nothing that is reported without a style;
+- no `%SYS` document gets a syntax error.
+
 ### Pre-built declarations
 
 `scripts/prebuilt-declarations.sh [RELEASE] [OUT]` writes the declaration file of an IRIS
