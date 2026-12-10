@@ -755,4 +755,31 @@ mod tests {
         assert_eq!(signature.normal[0].default.as_deref(), Some("…"));
         assert_eq!(DeclaredClass::from(&info).members[0].header, header);
     }
+
+    // IRIS 2026.2: a `SqlName` without `SqlProc`, as on a view's query, names no procedure.
+    #[test]
+    fn a_sql_name_without_sql_proc_names_no_procedure() {
+        let class = |name: &str, member: &str| DeclaredClass {
+            doc: String::new(),
+            header: format!("Class {name}"),
+            import: vec![],
+            include: vec![],
+            storage: None,
+            members: vec![DeclaredMember {
+                doc: String::new(),
+                header: member.to_string(),
+                aliases: vec![],
+            }],
+        };
+        let view = "Query Recent() As %SQLQuery [ SqlName = Latest, SqlView ]";
+        let procedure = "ClassMethod Newest() As %Integer [ SqlName = Latest, SqlProc ]";
+        let mut declarations = Declarations::default();
+        (declarations.classes).insert("Demo.Listing".to_string(), class("Demo.Listing", view));
+        assert_eq!(declarations.find_sql_proc("Demo", "Latest"), Ok(None));
+        (declarations.classes).insert("Demo.Person".to_string(), class("Demo.Person", procedure));
+        assert_eq!(
+            declarations.find_sql_proc("Demo", "Latest"),
+            Ok(Some("Demo.Person".to_string()))
+        );
+    }
 }
