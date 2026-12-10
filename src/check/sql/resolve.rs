@@ -1111,7 +1111,9 @@ pub(super) fn column_issue(
         tables: text(scopes[0].0),
         suggestions: Suggestions(top_similar(name, columns, 5)),
     };
-    issue(field, scopes[0].0)
+    // A query without a `FROM` is named with no table and points at the nearest query's.
+    let nearest = (scopes.iter()).find_map(|&(tables, _)| Some(tables).filter(|t| !t.is_empty()));
+    issue(field, nearest.unwrap_or_default())
 }
 
 fn tables_text(tables: &[FromItem]) -> String {
