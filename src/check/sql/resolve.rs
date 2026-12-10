@@ -463,7 +463,11 @@ impl<'a> WorkspaceEnv<'a> {
             return;
         };
         let class = self.qualify_class_name(&c.name, Some(context));
-        if !self.is_serial(&class) {
+        // A class stored by `%Library.CompleteCustomStorage` (`%RelationshipObject`,
+        // `%ListOfDataTypes`, their subclasses) is one column (IRIS 2026.2: SQLCODE -29).
+        let custom =
+            (self.ancestry(&class)).any(|(name, _)| name == "%Library.CompleteCustomStorage");
+        if !self.is_serial(&class) || custom {
             return;
         }
         let (inner, _) = self.property_columns(&class, depth + 1);
