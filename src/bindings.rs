@@ -160,8 +160,8 @@ impl Range {
     }
 }
 
-impl From<&check::types::NormalArg> for wit_bind::NormalArg {
-    fn from(arg: &check::types::NormalArg) -> Self {
+impl From<&check::types::FormalArg> for wit_bind::NormalArg {
+    fn from(arg: &check::types::FormalArg) -> Self {
         Self {
             mode: arg.mode,
             name: arg.name.clone(),
@@ -171,8 +171,8 @@ impl From<&check::types::NormalArg> for wit_bind::NormalArg {
     }
 }
 
-impl From<&check::types::NormalArg> for wit_bind::VariadicArg {
-    fn from(arg: &check::types::NormalArg) -> Self {
+impl From<&check::types::FormalArg> for wit_bind::VariadicArg {
+    fn from(arg: &check::types::FormalArg) -> Self {
         Self {
             mode: arg.mode,
             name: arg.name.clone(),

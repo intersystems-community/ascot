@@ -283,7 +283,7 @@ impl<'a> Flow<'a> {
     pub(crate) fn with_label(
         env: &'a CodeEnv<'a>,
         range: bindings::Range,
-        args: Vec<WithRange<NormalArg>>,
+        args: Vec<WithRange<FormalArg>>,
         output: OutputCell,
         mut join: Option<Join>,
         body: &impl CheckCommand,
@@ -357,7 +357,7 @@ impl<'a> Flow<'a> {
     pub(crate) fn with_procedure(
         env: &'a CodeEnv<'a>,
         range: bindings::Range,
-        args: Vec<WithRange<NormalArg>>,
+        args: Vec<WithRange<FormalArg>>,
         public_list: ProcedureBlock,
         output: WithRange<Option<Option<Ty>>>,
         handler: impl FnOnce(&mut Self) -> Result<(), TypeError>,
@@ -386,7 +386,7 @@ impl<'a> Flow<'a> {
     fn run(
         env: &'a CodeEnv<'a>,
         range: bindings::Range,
-        args: Vec<WithRange<NormalArg>>,
+        args: Vec<WithRange<FormalArg>>,
         public_list: ProcedureBlock,
         output: OutputCell,
         join: Option<Join>,
@@ -402,7 +402,7 @@ impl<'a> Flow<'a> {
         let mut known_names = HashSet::new();
         for WithRange {
             it:
-                NormalArg {
+                FormalArg {
                     mode,
                     name,
                     ty,

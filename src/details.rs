@@ -18,7 +18,7 @@ use tygr::{Grammar, IntoInner, OLC, Parse, Prefix, Print, Ranged, StringOf};
 
 use crate::bindings::{self, RefMode};
 use crate::check::types::{
-    Const, NormalArg, ProcedureBlock, Ty, TyProcedure, parameter_ty, with_params,
+    Const, FormalArg, ProcedureBlock, Ty, TyProcedure, parameter_ty, with_params,
 };
 use crate::cos::{self, AllowMacro, FailableKeyword, HasMemberKeyword, KeywordList};
 
@@ -328,8 +328,8 @@ pub enum MemberKindSpecificDetails {
     XData,
     Storage,
     Query {
-        normal_args: Vec<WithRange<NormalArg>>,
-        variadic_arg: Option<WithRange<NormalArg>>,
+        normal_args: Vec<WithRange<FormalArg>>,
+        variadic_arg: Option<WithRange<FormalArg>>,
         ty: Option<Ty>,
         sql: Option<bindings::SqlProjection>,
     },
@@ -337,8 +337,8 @@ pub enum MemberKindSpecificDetails {
 
 pub struct MethodDetails {
     pub is_class_method: bool,
-    pub normal_args: Vec<WithRange<NormalArg>>,
-    pub variadic_arg: Option<WithRange<NormalArg>>,
+    pub normal_args: Vec<WithRange<FormalArg>>,
+    pub variadic_arg: Option<WithRange<FormalArg>>,
     pub out: WithRange<Option<Ty>>,
     pub language: Option<bindings::Language>,
     pub mode: Option<cos::CodeMode>,
@@ -382,8 +382,8 @@ pub struct RoutineElementDetails {
     // The comment lines right above the label, their markers dropped: its description, as a
     // method's `///` lines are. Filled in by `routine_elements`.
     pub doc: String,
-    pub normal_args: Vec<WithRange<NormalArg>>,
-    pub variadic_arg: Option<WithRange<NormalArg>>,
+    pub normal_args: Vec<WithRange<FormalArg>>,
+    pub variadic_arg: Option<WithRange<FormalArg>>,
     pub kind: RoutineElementKind,
     pub formal_list: bool,
 }
@@ -417,7 +417,7 @@ impl RoutineElementDetails {
     }
 }
 
-type Args = (Vec<WithRange<NormalArg>>, Option<WithRange<NormalArg>>);
+type Args = (Vec<WithRange<FormalArg>>, Option<WithRange<FormalArg>>);
 
 fn import_args(pos: &impl Positions, params: Option<&cos::SpaceThen<cos::ParameterList>>) -> Args {
     let args = params
@@ -429,10 +429,10 @@ fn import_args(pos: &impl Positions, params: Option<&cos::SpaceThen<cos::Paramet
             let name = entry.param.deref().print();
             let at = entry.param.as_ref();
             if entry.expand.is_some() {
-                pos.with_range(at.map(|_| NormalArg::variadic(mode, name, None)))
+                pos.with_range(at.map(|_| FormalArg::variadic(mode, name, None)))
             } else {
                 let default = entry.default.as_deref().map(|default| default.print());
-                pos.with_range(at.map(|_| NormalArg::new(mode, name, None, default)))
+                pos.with_range(at.map(|_| FormalArg::new(mode, name, None, default)))
             }
         })
         .collect();
@@ -444,7 +444,7 @@ fn formal_args(olc: &OLC, spec: Option<&cos::FormalSpec>) -> Args {
     let args = spec
         .iter()
         .flat_map(|spec| spec.formals().into_iter())
-        .map(|formal| olc.with_range(formal.as_ref().map(NormalArg::from)))
+        .map(|formal| olc.with_range(formal.as_ref().map(FormalArg::from)))
         .collect();
     split_args(args)
 }
@@ -464,7 +464,7 @@ pub(crate) const QUERY_METHOD_SUFFIXES: [&str; 9] = [
 ];
 
 // A variadic parameter can only come last.
-fn split_args(mut args: Vec<WithRange<NormalArg>>) -> Args {
+fn split_args(mut args: Vec<WithRange<FormalArg>>) -> Args {
     let variadic_arg = args.pop_if(|last| last.variadic);
     args.retain(|arg| !arg.variadic);
     (args, variadic_arg)
