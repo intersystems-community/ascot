@@ -146,14 +146,6 @@ fn default_procedure_name(class: &str, member: &str) -> String {
     }
 }
 
-// A `list Of` property is a column; an `array Of` property is a child table (see `details`).
-fn is_array(ty: &Option<Ty>, element_ty: &Option<Ty>) -> bool {
-    element_ty.is_some()
-        && ty
-            .as_ref()
-            .is_some_and(|ty| !ty.to_string().ends_with("List"))
-}
-
 fn package_of(schema: &str) -> String {
     if schema.eq_ignore_ascii_case("SQLUser") {
         "User".to_string()
@@ -331,8 +323,7 @@ impl<'a> WorkspaceEnv<'a> {
             Some(Class::Workspace(_, details)) => {
                 details.members.property.iter().find_map(|(name, m)| {
                     let MemberKindSpecificDetails::Property {
-                        ty,
-                        element_ty,
+                        collection: Some((CollectionKind::Array, _)),
                         sql_field_name,
                         ..
                     } = &m.it.kind
@@ -340,8 +331,7 @@ impl<'a> WorkspaceEnv<'a> {
                         return None;
                     };
                     let own = sql_field_name.as_deref().unwrap_or(name);
-                    (is_array(ty, element_ty) && own.eq_ignore_ascii_case(column))
-                        .then(|| own.to_string())
+                    own.eq_ignore_ascii_case(column).then(|| own.to_string())
                 })
             }
             Some(Class::Iris(info)) => info.members.iter().find_map(|m| match &m.kind {
@@ -379,20 +369,23 @@ impl<'a> WorkspaceEnv<'a> {
                     for (property, m) in &details.members.property {
                         let MemberKindSpecificDetails::Property {
                             ty,
-                            element_ty,
+                            collection,
                             multidimensional,
                             sql_field_name,
+                            cardinality,
                             ..
                         } = &m.it.kind
                         else {
                             continue;
                         };
-                        let many = matches!(ty, Some(Ty::OREF(ClsOrIns::Ins(c))) if c.name == "%Library.RelationshipObject");
-                        if *multidimensional || many || is_array(ty, element_ty) {
+                        let many =
+                            matches!(cardinality, Some(Cardinality::Many | Cardinality::Children));
+                        let kind = collection.as_ref().map(|(kind, _)| *kind);
+                        if *multidimensional || many || kind == Some(CollectionKind::Array) {
                             continue;
                         }
                         let column = sql_field_name.clone().unwrap_or_else(|| property.clone());
-                        if element_ty.is_none()
+                        if kind.is_none()
                             && let Some(Ty::OREF(ClsOrIns::Ins(c))) = ty
                         {
                             self.embedded_columns(&c.name, &name, &column, &mut columns, depth);

@@ -56,16 +56,12 @@ trait CheckExprInner {
         flow: &mut Flow<'a>,
     ) -> Result<PowerTy, QuasiTypeError>;
 
-    fn to_maybe_ty<'a>(
-        &self,
-        env: &CodeEnv<'a>,
-        flow: &mut Flow<'a>,
-    ) -> Result<MaybeTy, QuasiTypeError> {
-        Ok(self.to_power_ty(env, flow)?.to_maybe_ty(env))
-    }
-
-    fn to_ty<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<Ty, QuasiTypeError> {
-        self.to_power_ty(env, flow)?.to_ty(env)
+    fn to_ty<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<Ty, QuasiTypeError>
+    where
+        Self: Print,
+    {
+        let ty = self.to_power_ty(env, flow)?;
+        flow.value(&ty, || self.print())
     }
 }
 
@@ -119,24 +115,11 @@ impl<T: CheckExprInner + Grammar> CheckExpr for Ranged<&T> {
     }
 
     fn to_maybe_ty<'a>(self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<MaybeTy, TypeError> {
-        check_ranged(&self, env, flow, T::to_maybe_ty)
+        Ok(self.to_power_ty(env, flow)?.to_maybe_ty(env))
     }
 
-    // A value undefined or possibly undefined is reported softly and read as `Any` or as its
-    // type, so the rest of the body is still checked.
     fn to_ty<'a>(self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<Ty, TypeError> {
-        match check_ranged(&self, env, flow, T::to_ty) {
-            Err(err) => {
-                let ty = match &err.kind {
-                    TypeErrorKind::Undefined { .. } => Ty::Any,
-                    TypeErrorKind::MaybeUndefined { ty, .. } => ty.clone(),
-                    _ => return Err(err),
-                };
-                env.soft_diagnostic(err);
-                Ok(ty)
-            }
-            ty => ty,
-        }
+        check_ranged(&self, env, flow, T::to_ty)
     }
 }
 
@@ -974,10 +957,10 @@ impl CheckCommandInner for cos::EntryRefAndArgs {
                 cos::MethodOrFuncCallExpr::Super(sup) => {
                     check_super_call(env, flow, &sup.prefixed)?
                 }
-                cos::MethodOrFuncCallExpr::Function(call) => match call.to_maybe_ty(env, flow)? {
-                    MaybeTy::Maybe(ty) | MaybeTy::Plain(ty) => Some(ty),
-                    MaybeTy::Undefined => None,
-                },
+                cos::MethodOrFuncCallExpr::Function(call) => {
+                    let ty = call.to_power_ty(env, flow)?;
+                    ty.to_maybe_ty(env).maybe_defined().cloned()
+                }
             },
             EntryRefAndArgs::Legacy { proc, args } => {
                 // A block's own label is a name alone to the compiler: `Do Inner+1` within the
@@ -1820,7 +1803,7 @@ impl CheckCommandInner for cos::Command {
                         match location {
                             Some(cos::JobLocation::Brackets(_, exprs, _)) => {
                                 for part in exprs.items.iter().flatten().flat_map(|e| &e.items) {
-                                    part.to_ty(env, flow)?;
+                                    part.to_power_ty(env, flow)?.to_ty(env)?;
                                 }
                             }
                             Some(cos::JobLocation::Bars(_, e, _)) => {
@@ -2389,12 +2372,8 @@ fn check_pc<'a, X: Grammar, Y: Grammar>(
     and_then: impl FnOnce(&mut Flow<'a>) -> Result<(), QuasiTypeError>,
 ) -> Result<(), QuasiTypeError> {
     if let Some(pc) = pc {
-        let pc_ty = pc.as_ref().map(Deref::deref).to_power_ty(env, flow)?;
-        let pc_ty = Ranged::new(pc.start, pc_ty, pc.end);
-        let text = || pc.as_ref().map(Deref::deref).print();
-        ranged_quasi_ty_to_ty(env, flow, &pc_ty, Some(&text)).map_err(QuasiTypeError::WithRange)?;
-        let range = env.range(&pc_ty);
-        let old_flow = flow.with_range(range, |flow| flow.split_on(pc_ty.into_inner(), true));
+        let old_flow =
+            split_on_conjunction(pc.as_ref().map(|pc| pc.deref().deref()), env, flow, true)?;
         let skipped = old_flow.is_live() && !flow.is_live();
         if !skipped {
             and_then(flow)?;
@@ -2633,20 +2612,14 @@ impl CheckCommandInner for cos::SetArgument {
         env: &CodeEnv<'a>,
         flow: &mut Flow<'a>,
     ) -> Result<(), QuasiTypeError> {
-        let ty = self.value.to_ranged_power_ty(env, flow)?.into_inner();
+        let ty = self.value.to_ranged_power_ty(env, flow)?;
         // A maybe-undefined value is reported here, where IRIS raises <UNDEFINED>, and the
         // target holds the type it has when defined: a later read of the target is not the place.
-        let maybe = ty.to_maybe_ty(env);
-        let defined = maybe.maybe_defined().cloned();
-        let ty = match maybe.to_ty() {
-            Ok(_) => ty,
-            Err(err) => {
-                env.soft_diagnostic(
-                    err.with_expr_text(|| self.value.print())
-                        .into_error(|| env.range(&self.value)),
-                );
-                PowerTy::plain(defined.unwrap_or_default())
-            }
+        let value = ranged_quasi_ty_to_ty(env, flow, &ty, Some(&|| self.value.print()))?;
+        let ty = if ty.to_maybe_ty(env).maybe_undefined() {
+            PowerTy::plain(value)
+        } else {
+            ty.into_inner()
         };
         if self.value.deref().type_unclear() {
             let (label, padding_left) = match env.workspace.inlay_hints.type_annotation {
@@ -3416,7 +3389,7 @@ fn base_property<'a, T: Print>(
         return Ok(PropertyTy::Value(Ty::OREF(cls)));
     }
     let (obj, mem) = match base.deref() {
-        ExprOps::Then { base: inner, op } if op.args.is_none() && !op.mem.is_parameter() => {
+        ExprOps::Then { base: inner, op } if op.args.is_none() => {
             (receiver(inner, env, flow)?, op.mem.deref())
         }
         ExprOps::Base(atom)
@@ -3427,12 +3400,24 @@ fn base_property<'a, T: Print>(
         }
         _ => return receiver(base, env, flow).map(PropertyTy::Value),
     };
-    let range = env.range(mem);
-    referenced(
-        env,
-        range,
-        env.resolve_mem::<Properties<Read>>(&obj, mem.id(), range),
-    )
+    read_member(env, &obj, mem.is_parameter(), mem.id(), env.range(mem))
+}
+
+// What `obj.name` or `obj.#name` holds, named at `range`.
+fn read_member(
+    env: &CodeEnv<'_>,
+    obj: &Ty,
+    is_parameter: bool,
+    name: String,
+    range: bindings::Range,
+) -> Result<PropertyTy, QuasiTypeError> {
+    if is_parameter {
+        let parameter = env.resolve_mem::<Parameters>(obj, name, range);
+        referenced(env, range, parameter).map(PropertyTy::Value)
+    } else {
+        let property = env.resolve_mem::<Properties<Read>>(obj, name, range);
+        referenced(env, range, property)
+    }
 }
 
 fn check_member_of<'a>(
@@ -3457,7 +3442,7 @@ fn check_member_of<'a>(
 // The `%Collection.AbstractList`/`AbstractArray` methods whose signatures involve the element
 // type; the rest resolve on the collection class.
 fn collection_method(
-    kind: CollectionClass,
+    kind: bindings::CollectionKind,
     element: &Ty,
     name: &str,
     datatype: Option<bool>,
@@ -3469,8 +3454,8 @@ fn collection_method(
         // require it and take `RemoveAt(key, Output success)`. An unknown element gets both.
         "GetAt" => {
             let default = (datatype != Some(false)).then_some(match kind {
-                CollectionClass::List => "0",
-                CollectionClass::Array => "\"\"",
+                bindings::CollectionKind::List => "0",
+                bindings::CollectionKind::Array => "\"\"",
             });
             (vec![arg(None, "key", key, default)], element)
         }
@@ -3489,11 +3474,11 @@ fn collection_method(
             ],
             Ty::from("%Status"),
         ),
-        "Insert" if kind == CollectionClass::List => (
+        "Insert" if kind == bindings::CollectionKind::List => (
             vec![arg(None, "element", element, None)],
             Ty::from("%Status"),
         ),
-        "InsertAt" if kind == CollectionClass::List => (
+        "InsertAt" if kind == bindings::CollectionKind::List => (
             vec![
                 arg(None, "element", element, None),
                 arg(None, "key", key, None),
@@ -3559,15 +3544,11 @@ fn check_member<'a>(
     let range = env.range(mem);
     let name = mem.id();
     match (mem.is_parameter(), args) {
-        (true, None) => {
-            let parameter = env.resolve_mem::<Parameters>(&ty, name, range);
-            Ok(Some(referenced(env, range, parameter)?))
+        (is_parameter, None) => {
+            let member = read_member(env, &ty, is_parameter, name, range)?;
+            Ok(Some(env.value_ty(&member)))
         }
         (true, Some(_)) => parameter_is_constant(env, &ty, name, range),
-        (false, None) => {
-            let property = env.resolve_mem::<Properties<Read>>(&ty, name, range);
-            Ok(Some(env.value_ty(&referenced(env, range, property)?)))
-        }
         // A method anywhere in the chain before a property anywhere, as IRIS resolves it, and the
         // `%DispatchMethod` hook once neither has the name.
         (false, Some(args)) => {
@@ -4579,10 +4560,8 @@ fn check_instance_member(
         }
         Some(ClsOrIns::Ins(cty)) => {
             let obj = Ty::OREF(ClsOrIns::Ins(cty));
-            let member = env.resolve_mem::<Properties<Read>>(&obj, mem, mem_range);
-            Ok(Right(
-                env.value_ty(&referenced(env, mem_range, member)?).into(),
-            ))
+            let member = read_member(env, &obj, false, mem, mem_range)?;
+            Ok(Right(env.value_ty(&member).into()))
         }
     }
 }
@@ -5083,7 +5062,7 @@ fn check_property_or_parameter_declaration(
     match &member.kind {
         MemberKindSpecificDetails::Property {
             ty,
-            element_ty,
+            collection,
             initial,
             ..
         } => {
@@ -5093,11 +5072,12 @@ fn check_property_or_parameter_declaration(
                     .check_pattern(&value, ty, initial.range, Some(&member.name.it));
             }
             // For `list Of X(...)` / `array Of X(...)` the parameters are the element's.
-            if let Some(Ty::OREF(ClsOrIns::Ins(cty))) = element_ty.as_ref().or(ty.as_ref())
+            let element = collection.as_ref().map(|(_, element)| element);
+            if let Some(Ty::OREF(ClsOrIns::Ins(cty))) = element.or(ty.as_ref())
                 && !cty.params.is_empty()
             {
                 let candidates =
-                    type_param_sources(env, class_name, Some(&cty.name), element_ty.is_some());
+                    type_param_sources(env, class_name, Some(&cty.name), collection.is_some());
                 // A missing type is reported on its own and says nothing about the parameter.
                 if !env.base.class_exists(&cty.name) {
                     return;

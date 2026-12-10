@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
-use crate::bindings::{MemberInfo, RoutineInfo, Signature};
+use crate::bindings::{ClassInfo, MemberInfo, RoutineInfo, Signature};
 use crate::check::types::Ty;
 use crate::declared::DeclaredClass;
 use crate::details::MemberNs;
@@ -68,13 +68,31 @@ pub(crate) fn class_type(cls: &str) -> Option<Ty> {
     }
 }
 
-/// Whether the mask calls `cls` abstract.
-pub(crate) fn is_abstract(cls: &str) -> bool {
-    (RAW.classes.get(cls)).is_some_and(|c| c.abstract_)
+/// What IRIS reports for the class `cls`, with the mask's corrections: abstract where the mask
+/// says so, the members it declares added or typed its way, each under the class declaring it,
+/// and the ones it drops gone.
+pub(crate) fn corrected(cls: &str, mut info: ClassInfo) -> ClassInfo {
+    info.abstract_ |= (RAW.classes.get(cls)).is_some_and(|c| c.abstract_);
+    let ns = |m: &MemberInfo| MemberNs::of_info(&m.kind);
+    let mut added: Vec<MemberInfo> = (MEMBERS.get(cls).into_iter())
+        .flat_map(|own| own.values().flatten())
+        .filter(|own| !(info.members.iter()).any(|m| m.name == own.name && ns(m) == ns(own)))
+        .cloned()
+        .collect();
+    added.sort_by(|a, b| a.name.cmp(&b.name));
+    info.members.extend(added);
+    info.members.retain_mut(|m| {
+        let origin = m.origin.get_or_insert_with(|| cls.to_string());
+        if let Some(declared) = declared(origin, &m.name, MemberNs::of_info(&m.kind)) {
+            m.kind = declared.kind.clone();
+        }
+        !dropped(origin, &m.name)
+    });
+    info
 }
 
 // Whether the mask says `cls` has no member `member`, whatever the dictionary lists.
-pub(crate) fn dropped(cls: &str, member: &str) -> bool {
+fn dropped(cls: &str, member: &str) -> bool {
     (RAW.classes.get(cls)).is_some_and(|c| c.drop.iter().any(|d| d == member))
 }
 

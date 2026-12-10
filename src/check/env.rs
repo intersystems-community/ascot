@@ -138,24 +138,20 @@ impl<A: Access> Namespace for Properties<A> {
     fn declared(member: &WithRange<MemberDetails>, _: &str) -> Option<(PropertyTy, bool)> {
         let MemberKindSpecificDetails::Property {
             ty,
-            element_ty,
+            collection,
             multidimensional,
             ..
         } = &member.kind
         else {
             return None;
         };
-        let ty = match (ty, element_ty) {
+        let ty = match collection {
             _ if *multidimensional => PropertyTy::Multidimensional(ty.clone().unwrap_or_default()),
-            (Some(Ty::OREF(cls)), Some(element)) => PropertyTy::Collection {
-                kind: if cls.name().ends_with("List") {
-                    CollectionClass::List
-                } else {
-                    CollectionClass::Array
-                },
+            Some((kind, element)) => PropertyTy::Collection {
+                kind: *kind,
                 element: element.clone(),
             },
-            _ => PropertyTy::Value(ty.clone().unwrap_or_default()),
+            None => PropertyTy::Value(ty.clone().unwrap_or_default()),
         };
         Some((ty, true))
     }
@@ -166,11 +162,8 @@ impl<A: Access> Namespace for Properties<A> {
                 PropertyTy::Multidimensional(ty_from_declared(info.t).unwrap_or_default())
             }
             MemberKind::Property(info) => match info.collection {
-                Some(collection) => PropertyTy::Collection {
-                    kind: match collection {
-                        bindings::CollectionKind::List => CollectionClass::List,
-                        bindings::CollectionKind::Array => CollectionClass::Array,
-                    },
+                Some(kind) => PropertyTy::Collection {
+                    kind,
                     element: ty_from_declared(info.t).unwrap_or_default(),
                 },
                 None => PropertyTy::Value(ty_from_declared(info.t).unwrap_or_default()),
@@ -362,24 +355,8 @@ fn default_id_key() -> bindings::IndexInfo {
     }
 }
 
-// An IRIS-reported member of `cls`, typed and masked by its declaring class.
-// `member` as `cls` reports it, with the class declaring it and the mask's corrections; `None`
-// for one the mask drops.
-fn masked(mut member: bindings::MemberInfo, cls: &str) -> Option<bindings::MemberInfo> {
-    let origin = member.origin.get_or_insert_with(|| cls.to_string());
-    if crate::mask::dropped(origin, &member.name) {
-        return None;
-    }
-    if let Some(masked) =
-        crate::mask::declared(origin, &member.name, MemberNs::of_info(&member.kind))
-    {
-        member.kind = masked.kind.clone();
-    }
-    Some(member)
-}
-
-fn iris_found<N: Namespace>(member: bindings::MemberInfo, cls: &str) -> Option<Found<N::Ty>> {
-    let member = masked(member, cls)?;
+// A member of an IRIS class, typed.
+fn iris_found<N: Namespace>(member: bindings::MemberInfo) -> Option<Found<N::Ty>> {
     let origin = member.origin.clone()?;
     let location = location(member.uri.as_deref());
     let final_ = member.final_;
@@ -652,7 +629,7 @@ impl<'a> WorkspaceEnv<'a> {
     pub(crate) fn overridden<N: Namespace>(&self, cls: &str, mem: &str) -> Option<Found<N::Ty>> {
         self.ancestry(cls)
             .skip(1)
-            .find_map(|(sup, resolved)| self.declared_in::<N>(&sup, &resolved, mem))
+            .find_map(|(_, resolved)| self.declared_in::<N>(&resolved, mem))
     }
 
     // The names in `N`'s namespace along `cls`'s chain -- all ObjectScript can refer to there.
@@ -666,9 +643,6 @@ impl<'a> WorkspaceEnv<'a> {
                 Some(Class::Iris(info)) => names.extend(
                     (info.members.iter())
                         .filter(|m| MemberNs::of_info(&m.kind) == N::NS)
-                        .filter(|m| {
-                            !crate::mask::dropped(m.origin.as_deref().unwrap_or(&cls), &m.name)
-                        })
                         .map(|m| m.name.clone()),
                 ),
                 Some(Class::Unknown(_)) | None => continue,
@@ -696,9 +670,7 @@ impl<'a> WorkspaceEnv<'a> {
                         ..member.into()
                     })
                     .collect(),
-                Some(Class::Iris(info)) => (info.members.iter())
-                    .filter_map(|member| masked(member.clone(), &cls))
-                    .collect(),
+                Some(Class::Iris(info)) => info.members.clone(),
                 Some(Class::Unknown(_)) | None => continue,
             };
             let new = |m: &bindings::MemberInfo| {
@@ -760,12 +732,12 @@ impl<'a> WorkspaceEnv<'a> {
                 let mut qualify = |ty: &mut Ty| self.qualify_ty(ty, &details.name.it);
                 // By name: of two properties generating one method name, the same one wins.
                 for (name, property) in BTreeMap::from_iter(&details.members.property) {
-                    if let MemberKindSpecificDetails::Property { ty, element_ty, .. } =
+                    if let MemberKindSpecificDetails::Property { ty, collection, .. } =
                         &property.kind
                     {
                         let mut ty = ty.clone().unwrap_or_default();
                         qualify(&mut ty);
-                        add(name, self.property_methods(ty, element_ty.is_some()));
+                        add(name, self.property_methods(ty, collection.is_some()));
                     }
                 }
                 for (name, index) in &details.members.index {
@@ -803,17 +775,14 @@ impl<'a> WorkspaceEnv<'a> {
                         add(name, query_methods(normal, variadic));
                     }
                 }
-                add(
-                    "",
-                    new(self.declared_in::<Methods>(cls, resolved, "%OnNew")),
-                );
+                add("", new(self.declared_in::<Methods>(resolved, "%OnNew")));
             }
             Some(Class::Iris(info)) => {
                 for member in &info.members {
                     let name = member.name.as_str();
                     match &member.kind {
                         MemberKind::Property(_) | MemberKind::Relationship(_) => {
-                            let found = iris_found::<Properties<Read>>(member.clone(), cls);
+                            let found = iris_found::<Properties<Read>>(member.clone());
                             let ty = match found.map(|found| found.member.ty) {
                                 Some(PropertyTy::Value(ty)) => ty,
                                 _ => Ty::Any,
@@ -828,7 +797,7 @@ impl<'a> WorkspaceEnv<'a> {
                             add(name, query_methods(proc.normal_args, proc.variadic_arg));
                         }
                         MemberKind::Method(_) | MemberKind::ClassMethod(_) if name == "%OnNew" => {
-                            add("", new(iris_found::<Methods>(member.clone(), cls)));
+                            add("", new(iris_found::<Methods>(member.clone())));
                         }
                         _ => {}
                     }
@@ -897,13 +866,13 @@ impl<'a> WorkspaceEnv<'a> {
     fn class_methods(&self, cls: &str) -> (HashMap<String, Generated>, bool) {
         let mut methods: HashMap<String, Generated> = HashMap::new();
         let mut complete = true;
-        for (cls, resolved) in self.ancestry(cls) {
+        for (_, resolved) in self.ancestry(cls) {
             match &resolved {
                 Some(Class::Workspace(_, details)) => {
                     for (name, member) in &details.members.method {
                         if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
                             && method.is_class_method
-                            && let Some(found) = self.declared_in::<Methods>(&cls, &resolved, name)
+                            && let Some(found) = self.declared_in::<Methods>(&resolved, name)
                             && let Some(proc) = found.member.ty.procedure()
                         {
                             methods.entry(name.clone()).or_insert((proc.clone(), false));
@@ -913,7 +882,7 @@ impl<'a> WorkspaceEnv<'a> {
                 Some(Class::Iris(info)) => {
                     for member in &info.members {
                         if matches!(member.kind, MemberKind::ClassMethod(_))
-                            && let Some(found) = iris_found::<Methods>(member.clone(), &cls)
+                            && let Some(found) = iris_found::<Methods>(member.clone())
                             && let Some(proc) = found.member.ty.procedure()
                         {
                             methods
@@ -1133,7 +1102,7 @@ impl<'a> WorkspaceEnv<'a> {
     fn parameter_value(&self, cls: &str, param: &str) -> Option<String> {
         let declared = self
             .ancestry(cls)
-            .find_map(|(cls, resolved)| match &resolved {
+            .find_map(|(_, resolved)| match &resolved {
                 Some(Class::Workspace(_, details)) => {
                     match &details.member(MemberNs::Parameter, param)?.kind {
                         crate::details::MemberKindSpecificDetails::Parameter {
@@ -1147,10 +1116,7 @@ impl<'a> WorkspaceEnv<'a> {
                         .find(|m| {
                             m.name == param && MemberNs::of_info(&m.kind) == MemberNs::Parameter
                         })
-                        .cloned()
-                        .or_else(|| {
-                            crate::mask::declared(&cls, param, MemberNs::Parameter).cloned()
-                        })?;
+                        .cloned()?;
                     match own.kind {
                         MemberKind::Parameter(p) => Some(p.v),
                         _ => None,
@@ -1266,8 +1232,7 @@ impl<'a> WorkspaceEnv<'a> {
                                 origin: cls.clone(),
                             })
                         };
-                        self.declared_in::<N>(&cls, &resolved, mem)
-                            .or_else(generated)?
+                        self.declared_in::<N>(&resolved, mem).or_else(generated)?
                     }
                 };
                 if found.is_instance_only && !obj.is_ins() {
@@ -1284,10 +1249,9 @@ impl<'a> WorkspaceEnv<'a> {
         found.unwrap_or(Ok(None))
     }
 
-    // `mem` as `cls` itself declares it, in the workspace or as IRIS reports it.
+    // `mem` as the class itself declares it, in the workspace or as IRIS reports it.
     fn declared_in<N: Namespace>(
         &self,
-        cls: &str,
         resolved: &Option<Class>,
         mem: &str,
     ) -> Option<Found<N::Ty>> {
@@ -1313,10 +1277,8 @@ impl<'a> WorkspaceEnv<'a> {
                     |m: &&bindings::MemberInfo| m.name == mem || m.aliases.iter().any(|a| a == mem);
                 let member = (info.members.iter())
                     .find(|m| named(m) && MemberNs::of_info(&m.kind) == N::NS)
-                    .cloned()
-                    // One IRIS doesn't report, the mask may declare.
-                    .or_else(|| crate::mask::declared(cls, mem, N::NS).cloned())?;
-                iris_found::<N>(member, cls)
+                    .cloned()?;
+                iris_found::<N>(member)
             }
             Some(Class::Unknown(_)) | None => None,
         }
@@ -1415,7 +1377,7 @@ impl<'a> WorkspaceEnv<'a> {
         }
         match iris.get_cls(cls) {
             Ok(info) => {
-                let info = info.map(Arc::new);
+                let info = info.map(|info| Arc::new(crate::mask::corrected(cls, info)));
                 self.iris_classes
                     .borrow_mut()
                     .insert(cls.to_string(), info.clone());
@@ -1502,7 +1464,7 @@ impl<'a> WorkspaceEnv<'a> {
     pub(crate) fn is_abstract(&self, cls: &str) -> bool {
         match self.resolve(cls) {
             Some(Class::Workspace(_, details)) => details.keywords.abstract_,
-            Some(Class::Iris(info)) => info.abstract_ || crate::mask::is_abstract(&info.name),
+            Some(Class::Iris(info)) => info.abstract_,
             Some(Class::Unknown(_)) | None => false,
         }
     }
