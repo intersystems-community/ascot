@@ -188,7 +188,10 @@ pub(crate) struct RtnDetails {
 // `DocCache` only ever exists once this much has succeeded -- a uri whose header fails to
 // parse is `Err`, right in `WorkspaceStruct::doc_cache`, with no `DocCache` at all (see `open`).
 struct DocCache {
+    kind: DocKind,
+    // Normalized (see `normalize_class_name`) for a class, as written for a routine or `.inc`.
     name: WithRange<String>,
+    generated: bool,
     text: String,
     details: Option<Result<DocDetails, Vec<Diagnostic>>>,
 }
@@ -204,17 +207,6 @@ enum DocDetails {
 }
 
 impl DocCache {
-    // The document's name -- normalized (case/package-insensitive) for a class, as-is for a
-    // routine/`.inc`. Takes `uri` because kind isn't stored on `DocCache` itself anymore --
-    // see `DocKind::from_uri`.
-    fn name(&self, uri: &str) -> String {
-        let mut name = self.name.it.clone();
-        if DocKind::from_uri(uri) == Some(DocKind::Cls) {
-            check::types::normalize_class_name(&mut name);
-        }
-        name
-    }
-
     // Whether `ensure_checked` still has something to compute: an include file has no check of
     // its own, and details that are an `Err` have no slot to keep one in.
     fn pending(&self) -> bool {
@@ -374,15 +366,21 @@ impl IrisContext for bindings::IrisContext {
 /// on nor formatted.
 pub fn generated(uri: &str, text: &str) -> bool {
     DocKind::from_uri(uri) == Some(DocKind::Rtn)
-        && cos::RoutineHeader::parse_prefix(text).is_ok_and(|(header, _)| {
-            (header.type_spec.as_ref()).is_some_and(|spec| spec.generated())
-        })
+        && cos::RoutineHeader::parse_prefix(text).is_ok_and(|(header, _)| generated_header(&header))
+}
+
+fn generated_header(header: &cos::RoutineHeader) -> bool {
+    (header.type_spec.as_ref()).is_some_and(|spec| spec.generated())
 }
 
 impl WorkspaceStruct {
     pub(crate) fn generated(&self, uri: &str) -> bool {
-        self.doc(uri)
-            .is_some_and(|cell| generated(uri, &cell.borrow().text))
+        self.doc(uri).is_some_and(|cell| cell.borrow().generated)
+    }
+
+    // The kind of the parsed document at `uri`.
+    fn kind(&self, uri: &str) -> Option<DocKind> {
+        Some(self.doc(uri)?.borrow().kind)
     }
 
     // Doubles as both open and edit; kind is inferred from `uri`'s extension. Returns the uris
@@ -404,30 +402,41 @@ impl WorkspaceStruct {
         if kind == DocKind::Cls {
             self.sql_index.take();
         }
-        let name = match kind {
+        let header = match kind {
             DocKind::Cls => ClassDefinitionHeader::parse_prefix(&text)
-                .map(|(header, _)| with_range_name(&header.name, &OLC::new(&text))),
+                .map(|(header, _)| (with_range_name(&header.name, &OLC::new(&text)), false)),
             // `.mac`/`.int`/`.inc` all share the same `ROUTINE Name [Type=...]` header grammar --
             // which of the two this is only matters once something asks for tier B (see
             // `ensure_details`), not here.
-            DocKind::Inc | DocKind::Rtn => cos::RoutineHeader::parse_prefix(&text)
-                .map(|(header, _)| with_range_name(&header.name, &OLC::new(&text))),
+            DocKind::Inc | DocKind::Rtn => {
+                cos::RoutineHeader::parse_prefix(&text).map(|(header, _)| {
+                    let generated = kind == DocKind::Rtn && generated_header(&header);
+                    (with_range_name(&header.name, &OLC::new(&text)), generated)
+                })
+            }
         };
-        let entry = name
+        let entry = header
             .map_err(|err| tygr_error_to_diagnostics(err, &text, kind.syntax_scope()))
-            .map(|name| DocCache {
-                name,
-                text,
-                details: None,
+            .map(|(mut name, generated)| {
+                if kind == DocKind::Cls {
+                    check::types::normalize_class_name(&mut name.it);
+                }
+                DocCache {
+                    kind,
+                    name,
+                    generated,
+                    text,
+                    details: None,
+                }
             });
-        let new_name = entry.as_ref().ok().map(|doc| doc.name(&uri));
+        let new_name = entry.as_ref().ok().map(|doc| doc.name.it.clone());
         // `insert` hands back whatever was there before, so `index_name` below can fix up a
         // stale forward-index entry on a rename without a separate lookup.
         let old_name = self
             .doc_cache
             .insert(uri.clone(), entry.map(RefCell::new))
             .and_then(Result::ok)
-            .map(|cell| cell.into_inner().name(&uri));
+            .map(|cell| cell.into_inner().name.it);
         let mut affected = match (new_name, old_name) {
             (Some(new_name), old_name) => self.index_name(kind, &uri, old_name, new_name),
             // No longer parses: whatever it declared before, it doesn't now.
@@ -444,20 +453,19 @@ impl WorkspaceStruct {
     }
 
     fn remove_uri(&mut self, uri: &str) -> Vec<String> {
-        if DocKind::from_uri(uri) == Some(DocKind::Inc) {
+        let kind = DocKind::from_uri(uri);
+        if kind == Some(DocKind::Inc) {
             self.forget_include_definitions();
         }
         let mut affected = self.invalidate(uri);
-        if DocKind::from_uri(uri) == Some(DocKind::Cls) {
+        if kind == Some(DocKind::Cls) {
             self.sql_index.take();
             affected.extend(self.invalidate_name(&(DocKind::Cls, SQL_NAMES.to_string())));
         }
         if let Some(Ok(cell)) = self.doc_cache.remove(uri) {
-            let name = cell.into_inner().name(uri);
-            let kind = DocKind::from_uri(uri)
-                .expect("a uri in doc_cache always has a recognized extension");
-            affected.extend(self.unindex(kind, uri, &name));
-            self.forget_deps(&(kind, name));
+            let DocCache { kind, name, .. } = cell.into_inner();
+            affected.extend(self.unindex(kind, uri, &name.it));
+            self.forget_deps(&(kind, name.it));
         }
         affected.sort();
         affected.dedup();
@@ -465,7 +473,8 @@ impl WorkspaceStruct {
     }
 
     fn name_of(&self, uri: &str) -> Option<Name> {
-        Some((DocKind::from_uri(uri)?, self.doc(uri)?.borrow().name(uri)))
+        let doc = self.doc(uri)?.borrow();
+        Some((doc.kind, doc.name.it.clone()))
     }
 
     // The parsed document at `uri`: `None` for one that isn't open or whose header didn't parse.
@@ -476,9 +485,8 @@ impl WorkspaceStruct {
     // Every parsed document: its uri, kind and cell.
     fn docs(&self) -> impl Iterator<Item = (&str, DocKind, &RefCell<DocCache>)> {
         self.doc_cache.iter().filter_map(|(uri, entry)| {
-            let kind = DocKind::from_uri(uri)
-                .expect("a uri in doc_cache always has a recognized extension");
-            Some((uri.as_str(), kind, entry.as_ref().ok()?))
+            let cell = entry.as_ref().ok()?;
+            Some((uri.as_str(), cell.borrow().kind, cell))
         })
     }
 
@@ -629,18 +637,13 @@ impl WorkspaceStruct {
     // declaration of the document's own carries (a nested label).
     fn declaration_range(&self, location: &Location) -> Option<bindings::Range> {
         let Location { uri, range } = location;
-        if !self.doc_cache.contains_key(uri) {
-            return None;
-        }
-        match DocKind::from_uri(uri)? {
+        match self.kind(uri)? {
             DocKind::Cls => {
                 let details = self.cls_details(uri).ok()?;
                 if details.name.range == *range {
                     return Some(full_range(&self.doc_text(uri)?));
                 }
-                (details.members.all())
-                    .find(|member| member.it.name.range == *range)
-                    .map(|member| member.range)
+                (details.members.declared_at(*range)).map(|member| member.range)
             }
             DocKind::Rtn => {
                 let rtn = self.expanded(uri).ok()?;
@@ -663,6 +666,12 @@ impl WorkspaceStruct {
             }
             DocKind::Inc => Some(full_range(&self.doc_text(uri)?)),
         }
+    }
+
+    // The reference in `uri` at `position`: its range and the declaration it points at.
+    fn reference_at(&self, uri: &str, position: Position) -> Option<(bindings::Range, Location)> {
+        (self.ensure_checked(uri).references.into_iter())
+            .find(|(range, _)| position_in_range(position, *range))
     }
 
     fn doc_text(&self, uri: &str) -> Option<String> {
@@ -786,8 +795,7 @@ impl WorkspaceStruct {
         let doc = &mut *entry;
         let text = doc.text.as_str();
         let mut includes = None;
-        let kind =
-            DocKind::from_uri(uri).expect("a uri in doc_cache always has a recognized extension");
+        let kind = doc.kind;
         let syntax_error = |err| vec![tygr_error_to_diagnostics(err, text, kind.syntax_scope())];
         let details = doc
             .details
@@ -819,9 +827,23 @@ impl WorkspaceStruct {
     // the matches, so only they pay for a full (tier B) parse.
     fn uris_with_prefix(&self, kind: DocKind, prefix: &str) -> Vec<String> {
         self.docs()
-            .filter(|&(uri, k, cell)| k == kind && cell.borrow().name(uri).starts_with(prefix))
+            .filter(|&(_, k, cell)| k == kind && cell.borrow().name.it.starts_with(prefix))
             .map(|(uri, ..)| uri.to_string())
             .collect()
+    }
+
+    // The class declared in `uri` and its members in source order, each with its keyword.
+    fn class_symbol(&self, uri: &str) -> Option<(bindings::SymbolInfo, Vec<MemberSymbol>)> {
+        let details = self.cls_details(uri).ok()?;
+        let root = bindings::SymbolInfo {
+            name: details.name.to_string(),
+            kind: bindings::SymbolKind::Class,
+            deprecated: details.keywords.deprecated,
+            range: full_range(&self.doc_text(uri)?),
+            selection_range: details.name.range,
+        };
+        let members = details.members.in_order().into_iter();
+        Some((root, members.map(member_symbol).collect()))
     }
 
     // The routine declared in `uri` and its labels, as a `textDocument/documentSymbol` outline.
@@ -1078,7 +1100,7 @@ impl WorkspaceStruct {
 
     // The fixes a host is shown of `uri`, whose text is `text`: `all` when it makes every one.
     fn fixes(&self, uri: &str, text: &str, all: bool) -> Vec<(Diagnostic, Vec<format::Edit>)> {
-        let limit = match DocKind::from_uri(uri) {
+        let limit = match self.kind(uri) {
             Some(DocKind::Cls) => format::CLASS_LINE,
             _ => format::ROUTINE_LINE,
         };
@@ -1468,11 +1490,7 @@ impl bindings::GuestWorkspace for Workspace {
     ) -> Option<bindings::LocationLink> {
         self.begin_request();
         let this = self.borrow();
-        let (range, location) = this
-            .ensure_checked(&uri)
-            .references
-            .into_iter()
-            .find(|(range, _)| position_in_range(position, *range))?;
+        let (range, location) = this.reference_at(&uri, position)?;
         Some(bindings::LocationLink {
             origin_selection_range: Some(range),
             target_range: this.declaration_range(&location).unwrap_or(location.range),
@@ -1500,16 +1518,13 @@ impl bindings::GuestWorkspace for Workspace {
                     .map(move |(range, location)| (doc_uri.clone(), range, location))
             })
             .collect();
-        let Some(target) = all
-            .iter()
-            .find(|(src_uri, range, _)| *src_uri == uri && position_in_range(position, *range))
-            .or_else(|| {
-                all.iter().find(|(_, _, location)| {
-                    location.uri == uri && position_in_range(position, location.range)
-                })
-            })
-            .map(|(_, _, location)| location.clone())
-        else {
+        let declared = || {
+            (all.iter().map(|(_, _, location)| location))
+                .find(|location| location.uri == uri && position_in_range(position, location.range))
+                .cloned()
+        };
+        let reference = this.reference_at(&uri, position);
+        let Some(target) = reference.map(|(_, location)| location).or_else(declared) else {
             return vec![];
         };
         let mut result: Vec<bindings::Location> = all
@@ -1579,23 +1594,11 @@ impl bindings::GuestWorkspace for Workspace {
     fn document_symbol(&self, uri: String) -> Option<bindings::DocumentSymbol> {
         self.begin_request();
         let this = self.borrow();
-        this.doc_cache.get(&uri)?;
-        match DocKind::from_uri(&uri)? {
+        match this.kind(&uri)? {
             DocKind::Cls => {
-                let details = this.cls_details(&uri).ok()?;
-                let text = this.doc_text(&uri)?;
-                Some(bindings::DocumentSymbol {
-                    root: bindings::SymbolInfo {
-                        name: details.name.to_string(),
-                        kind: bindings::SymbolKind::Class,
-                        deprecated: details.keywords.deprecated,
-                        range: full_range(&text),
-                        selection_range: details.name.range,
-                    },
-                    members: (details.members.in_order().into_iter())
-                        .map(|member| member_symbol(member).0)
-                        .collect(),
-                })
+                let (root, members) = this.class_symbol(&uri)?;
+                let members = members.into_iter().map(|(member, _)| member).collect();
+                Some(bindings::DocumentSymbol { root, members })
             }
             DocKind::Rtn => this.routine_symbol(&uri),
             DocKind::Inc => None,
@@ -1627,51 +1630,27 @@ impl bindings::GuestWorkspace for Workspace {
                 || (name.as_bytes().windows(query.len())).any(|w| w.eq_ignore_ascii_case(query))
         };
         let this = self.borrow();
-        let cls_symbols = this
-            .uris_with_prefix(DocKind::Cls, "")
-            .into_iter()
-            .filter_map(|uri| Some((uri.clone(), this.cls_details(&uri).ok()?)))
-            .flat_map(|(uri, details)| {
-                let class_name = details.name.to_string();
-                let cls_symbol = matches(&class_name).then(|| bindings::WorkspaceSymbol {
-                    name: class_name.clone(),
-                    kind: bindings::SymbolKind::Class,
-                    deprecated: details.keywords.deprecated,
-                    location: bindings::Location::new(uri.clone(), details.name.range),
-                    container_name: None,
+        let flatten = |uri: &str, root: bindings::SymbolInfo, members: Vec<MemberSymbol>| {
+            let container = root.name.clone();
+            let root = matches(&container).then(|| symbol_in(uri, root, None));
+            let members = (members.into_iter())
+                .filter(|(member, _)| matches(&member.name))
+                .map(|(member, keyword)| {
+                    symbol_in(uri, member, Some(format!("{keyword} • {container}")))
                 });
-                cls_symbol
-                    .into_iter()
-                    .chain(
-                        (details.members.in_order().into_iter())
-                            .filter(|member| matches(&member.it.name.it))
-                            .map(move |member| {
-                                let (symbol, keyword) = member_symbol(member);
-                                symbol_in(&uri, symbol, Some(format!("{keyword} • {class_name}")))
-                            }),
-                    )
-                    .collect::<Vec<_>>()
-            });
+            root.into_iter().chain(members).collect::<Vec<_>>()
+        };
+        let cls_symbols = (this.uris_with_prefix(DocKind::Cls, "").into_iter())
+            .filter_map(|uri| Some((this.class_symbol(&uri)?, uri)))
+            .flat_map(|((root, members), uri)| flatten(&uri, root, members));
 
         let routines = this.docs().filter(|(_, kind, _)| *kind == DocKind::Rtn);
         this.refresh(routines.map(|(uri, ..)| uri), true);
-        let rtn_symbols = this
-            .uris_with_prefix(DocKind::Rtn, "")
-            .into_iter()
-            .flat_map(|uri| {
-                let Some(symbol) = this.routine_symbol(&uri) else {
-                    return vec![];
-                };
-                let routine = symbol.root.name.clone();
-                (matches(&routine)
-                    .then(|| symbol_in(&uri, symbol.root, None))
-                    .into_iter())
-                .chain(
-                    (symbol.members.into_iter())
-                        .filter(|label| matches(&label.name))
-                        .map(|label| symbol_in(&uri, label, Some(format!("Label • {routine}")))),
-                )
-                .collect::<Vec<_>>()
+        let rtn_symbols = (this.uris_with_prefix(DocKind::Rtn, "").into_iter())
+            .filter_map(|uri| Some((this.routine_symbol(&uri)?, uri)))
+            .flat_map(|(symbol, uri)| {
+                let labels = symbol.members.into_iter().map(|label| (label, "Label"));
+                flatten(&uri, symbol.root, labels.collect())
             });
 
         cls_symbols.chain(rtn_symbols).collect()
@@ -1684,8 +1663,7 @@ impl Workspace {
     // only way to tell "hovering Foo's own body" apart from "hovering a call to Bar inside it".
     fn hover_member(&self, uri: String, position: bindings::Position) -> Option<MemberInfo> {
         let this = self.borrow();
-        this.doc_cache.get(&uri)?;
-        if DocKind::from_uri(&uri) != Some(DocKind::Cls) {
+        if this.kind(&uri)? != DocKind::Cls {
             return None;
         }
         let details = this.cls_details(&uri).ok()?;
@@ -1696,22 +1674,14 @@ impl Workspace {
         if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.it.kind {
             let body_start = method.body.range.start;
             if position >= body_start {
-                let location = this
-                    .ensure_checked(&uri)
-                    .references
-                    .into_iter()
-                    .find(|(range, _)| position_in_range(position, *range))
-                    .map(|(_, location)| location)?;
-                if DocKind::from_uri(&location.uri) != Some(DocKind::Cls)
-                    || !this.doc_cache.contains_key(&location.uri)
-                {
+                let (_, location) = this.reference_at(&uri, position)?;
+                if this.kind(&location.uri)? != DocKind::Cls {
                     return None;
                 }
                 let target = this.cls_details(&location.uri).ok()?;
                 return target
                     .members
-                    .all()
-                    .find(|m| m.it.name.range == location.range)
+                    .declared_at(location.range)
                     .map(|m| MemberInfo {
                         uri: Some(location.uri.clone()),
                         ..MemberInfo::from(m)
@@ -1742,8 +1712,7 @@ impl Workspace {
     // be expanded independently of whoever `#include`s it (see `DocDetails::Inc`).
     fn macro_expansion(&self, uri: String, position: bindings::Position) -> Option<String> {
         let this = self.borrow();
-        this.doc_cache.get(&uri)?;
-        if DocKind::from_uri(&uri) != Some(DocKind::Rtn) {
+        if this.kind(&uri)? != DocKind::Rtn {
             return None;
         }
         this.rtn_details(&uri)
@@ -1761,7 +1730,9 @@ fn include_names(names: &HashSet<String>) -> HashSet<Name> {
 }
 
 // A member as a `documentSymbol` entry, with the keyword it is declared with.
-fn member_symbol(member: &WithRange<MemberDetails>) -> (bindings::SymbolInfo, &'static str) {
+type MemberSymbol = (bindings::SymbolInfo, &'static str);
+
+fn member_symbol(member: &WithRange<MemberDetails>) -> MemberSymbol {
     let kind = bindings::MemberKind::from(&member.it.kind);
     let symbol = bindings::SymbolInfo {
         name: member.it.name.to_string(),
@@ -4940,5 +4911,26 @@ SELECT 1
             None
         );
         assert_eq!(at("R.mac", 1, 12), Some(expected));
+    }
+
+    // Four unread assignments share the macro call's range and message, so one report survives:
+    // the same one in every workspace, though each hashes with its own seed.
+    #[test]
+    fn duplicate_reports_keep_the_same_one() {
+        let text = "Class Test.Pick {\nClassMethod M(x) {\n\
+            #define Pick if x=1 { ##continue\n set a=1 ##continue\n\
+            } elseif x=2 { ##continue\n set a=2 ##continue\n\
+            } elseif x=3 { ##continue\n set a=3 ##continue\n\
+            } else { ##continue\n set a=4 ##continue\n }\n $$$Pick\n quit\n}\n}\n";
+        let check = || {
+            let workspace = Workspace::new();
+            workspace.open("Pick.cls".to_string(), text.to_string());
+            workspace.diagnostics("Pick.cls".to_string())
+        };
+        let first = check();
+        assert_eq!(first.len(), 1, "{first:?}");
+        for _ in 0..16 {
+            assert_eq!(check(), first);
+        }
     }
 }

@@ -1,6 +1,6 @@
 //! The checker's type vocabulary: `Ty` (a class, a literal kind, a collection, ...), `MaybeTy`
 //! (possibly undefined) and `PowerTy` (a set of possibilities, the result of merging branches),
-//! plus method signatures (`TyProcedure`, `NormalArg`, `VariadicArg`) and the property/parameter
+//! plus method signatures (`TyProcedure`, `FormalArg`) and the property/parameter
 //! keyword tables.
 //!
 //! Built from `details.rs` facts by `env.rs`, consumed by every rule in `mod.rs`/`builtins.rs`,
@@ -13,9 +13,9 @@ use std::sync::Arc;
 
 use tygr::{Parse, Print};
 
-use crate::bindings::{self, RefMode};
+use crate::bindings::{self, CollectionKind, RefMode};
 use crate::check::{WorkspaceEnv, errors::*};
-use crate::cos::{CallType, CollectionKind, Formal, PropertyType, Type, TypeParamList};
+use crate::cos::{CallType, Formal, PropertyType, Type, TypeParamList};
 use crate::details::WithRange;
 
 #[derive(Clone, Debug, PartialEq, Eq, Copy)]
@@ -320,11 +320,10 @@ impl From<MaybeTy> for PowerTy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PowerTy {
     Plain(MaybeTy),
-    Const(Const),
-    Union(Const, Const, Vec<Const>),
+    // One of these constants: sorted, distinct, not empty, and not `""` alone, which is a type.
+    OneOf(Vec<Const>),
     // A `%List` with no null element, as `$LISTBUILD(1, 2)` builds; a declared one never is.
     NullFreeList,
-    Never,
     Term {
         target: u32,
         term: Term,
@@ -347,23 +346,33 @@ impl PowerTy {
         MaybeTy::Plain(ty).into()
     }
 
-    pub(crate) fn union(mut rst: Vec<Const>) -> Self {
+    pub(crate) fn constant(c: Const) -> Self {
+        Self::union(c, vec![])
+    }
+
+    pub(crate) fn union(fst: Const, mut rst: Vec<Const>) -> Self {
+        rst.push(fst);
         rst.sort();
         rst.dedup();
-        let mut rst = rst.into_iter();
-        match (rst.next(), rst.next()) {
-            (Some(fst), Some(snd)) => Self::Union(fst, snd, rst.collect()),
-            (Some(fst), None) if fst == EMPTY => Ty::EmptyStr.into(),
-            (Some(fst), None) => Self::Const(fst),
-            (None, _) => Self::Never,
+        if rst == [EMPTY.clone()] {
+            Ty::EmptyStr.into()
+        } else {
+            Self::OneOf(rst)
         }
     }
 
-    // The one value this is: a `Const`, or `""`, which is a type.
-    pub(crate) fn as_const(&self) -> Option<&Const> {
+    // The constants this is one of: a `OneOf`, or `""`, which is a type.
+    pub(crate) fn consts(&self) -> Option<&[Const]> {
         match self {
-            PowerTy::Const(c) => Some(c),
-            PowerTy::Plain(MaybeTy::Plain(Ty::EmptyStr)) => Some(&EMPTY),
+            PowerTy::OneOf(cs) => Some(cs),
+            PowerTy::Plain(MaybeTy::Plain(Ty::EmptyStr)) => Some(std::slice::from_ref(&EMPTY)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_const(&self) -> Option<&Const> {
+        match self.consts()? {
+            [c] => Some(c),
             _ => None,
         }
     }
@@ -398,17 +407,19 @@ impl PowerTy {
     pub fn to_maybe_ty(&self, env: &WorkspaceEnv) -> MaybeTy {
         match self {
             PowerTy::Plain(ty) => ty.clone(),
-            PowerTy::Term { .. } | PowerTy::Union(..) => MaybeTy::Plain(Ty::from("%DataType")),
+            PowerTy::Term { .. } => MaybeTy::Plain(Ty::from("%DataType")),
             PowerTy::Case { cases, default, .. } => default
                 .iter()
                 .chain(cases.iter().map(|(_, ty)| ty))
                 .cloned()
                 .reduce(|lft, rgt| env.merge_maybe_ty(lft, rgt))
                 .unwrap_or(MaybeTy::Plain(Ty::Any)),
-            PowerTy::Const(Const::Integer(_)) => MaybeTy::Plain(Ty::from("%Integer")),
-            PowerTy::Const(Const::String(..)) => MaybeTy::Plain(Ty::from("%String")),
+            PowerTy::OneOf(cs) => MaybeTy::Plain(Ty::from(match cs.as_slice() {
+                [Const::Integer(_)] => "%Integer",
+                [Const::String(..)] => "%String",
+                _ => "%DataType",
+            })),
             PowerTy::NullFreeList => MaybeTy::Plain(Ty::from("%List")),
-            PowerTy::Never => MaybeTy::Plain(Ty::Any),
         }
     }
 
@@ -440,12 +451,13 @@ impl std::fmt::Display for PowerTy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PowerTy::Plain(ty) => ty.fmt(f),
-            PowerTy::Const(c) => write!(f, "%DataType = {}", c),
-            PowerTy::Union(fst, snd, rst) => write!(
-                f,
-                "%DataType ∈ {{{fst}, {snd}{}}}",
-                rst.iter().map(|c| format!(", {c}")).collect::<String>()
-            ),
+            PowerTy::OneOf(cs) => {
+                let cs: Vec<_> = cs.iter().map(Const::to_string).collect();
+                match cs.as_slice() {
+                    [c] => write!(f, "%DataType = {}", c),
+                    cs => write!(f, "%DataType ∈ {{{}}}", cs.join(", ")),
+                }
+            }
             PowerTy::Term { target, term } => {
                 write!(f, "%DataType = {} where %? = %{}", term, target)
             }
@@ -467,7 +479,6 @@ impl std::fmt::Display for PowerTy {
                 write!(f, ")")
             }
             PowerTy::NullFreeList => write!(f, "%List"),
-            PowerTy::Never => write!(f, "<NEVER>"),
         }
     }
 }
@@ -503,31 +514,25 @@ pub enum Ty {
     Param(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CollectionClass {
-    List,
-    Array,
-}
-
-impl CollectionClass {
+impl CollectionKind {
     /// The class a collection runs as: IRIS gives a `list Of` or `array Of` property a
     /// `%Collection.ListOfDT`, `ListOfObj`, `ArrayOfDT` or `ArrayOfObj` by its element's kind.
     /// With the element unresolved, the abstract class, which declares what every one has.
     pub fn class(self, datatype: Option<bool>) -> Ty {
         Ty::from(match (self, datatype) {
-            (CollectionClass::List, Some(true)) => "%Collection.ListOfDT",
-            (CollectionClass::List, Some(false)) => "%Collection.ListOfObj",
-            (CollectionClass::List, None) => "%Collection.AbstractList",
-            (CollectionClass::Array, Some(true)) => "%Collection.ArrayOfDT",
-            (CollectionClass::Array, Some(false)) => "%Collection.ArrayOfObj",
-            (CollectionClass::Array, None) => "%Collection.AbstractArray",
+            (CollectionKind::List, Some(true)) => "%Collection.ListOfDT",
+            (CollectionKind::List, Some(false)) => "%Collection.ListOfObj",
+            (CollectionKind::List, None) => "%Collection.AbstractList",
+            (CollectionKind::Array, Some(true)) => "%Collection.ArrayOfDT",
+            (CollectionKind::Array, Some(false)) => "%Collection.ArrayOfObj",
+            (CollectionKind::Array, None) => "%Collection.AbstractArray",
         })
     }
 
     pub fn key_ty(self) -> Ty {
         Ty::from(match self {
-            CollectionClass::List => "%Integer",
-            CollectionClass::Array => "%String",
+            CollectionKind::List => "%Integer",
+            CollectionKind::Array => "%String",
         })
     }
 }
@@ -669,11 +674,27 @@ pub struct Member<T> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PropertyTy {
     Value(Ty),
-    Collection { kind: CollectionClass, element: Ty },
+    Collection { kind: CollectionKind, element: Ty },
     // `Property X [ MultiDimensional ]`: `..X(subs)` addresses a node typed like the property.
     Multidimensional(Ty),
     // A name a property hook serves, with any subscripts, typed by the hook.
     Dispatched(Ty),
+}
+
+impl PropertyTy {
+    // The type of a node `..name(subs)`. A hook takes any subscripts; an unknown property, taken
+    // as present and untyped, may well be multidimensional.
+    pub(crate) fn node_ty(self, name: String, subscripted: bool) -> Result<Ty, TypeErrorKind> {
+        match self {
+            PropertyTy::Multidimensional(_) if !subscripted => {
+                Err(TypeErrorKind::NodeWithoutSubscripts { name })
+            }
+            PropertyTy::Multidimensional(ty)
+            | PropertyTy::Dispatched(ty)
+            | PropertyTy::Value(ty @ Ty::Any) => Ok(ty),
+            _ => Err(TypeErrorKind::NotMultidimensional { name }),
+        }
+    }
 }
 
 impl Default for PropertyTy {
@@ -772,8 +793,7 @@ impl From<&Type> for Ty {
 impl From<&PropertyType> for Ty {
     fn from(value: &PropertyType) -> Self {
         match &value.collection {
-            Some(CollectionKind::ListOf(..)) => CollectionClass::List.class(None),
-            Some(CollectionKind::ArrayOf(..)) => CollectionClass::Array.class(None),
+            Some(kind) => CollectionKind::from(kind).class(None),
             None => Self::from(&value.ty),
         }
     }
@@ -796,7 +816,7 @@ fn ref_mode(ctype: &CallType) -> Option<RefMode> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NormalArg {
+pub struct FormalArg {
     pub mode: Option<RefMode>,
     pub name: String,
     pub ty: Option<Ty>,
@@ -806,7 +826,7 @@ pub struct NormalArg {
     pub variadic: bool,
 }
 
-impl NormalArg {
+impl FormalArg {
     pub fn new(
         mode: Option<RefMode>,
         name: String,
@@ -831,62 +851,24 @@ impl NormalArg {
     pub fn required(&self) -> bool {
         self.mode != Some(RefMode::Output) && self.default.is_none()
     }
-}
 
-impl From<&Formal> for NormalArg {
-    fn from(formal: &Formal) -> Self {
-        Self::new(
-            formal.call_type.as_deref().and_then(ref_mode),
-            formal.name.print(),
-            formal.as_type.as_deref().map(Ty::from),
-            formal.default.as_deref().map(Print::print),
-        )
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct VariadicArg {
-    pub mode: Option<RefMode>,
-    pub name: String,
-    pub ty: Option<Ty>,
-    pub declared_at: Option<bindings::Range>,
-}
-
-impl VariadicArg {
-    pub fn new(mode: Option<RefMode>, name: String, ty: Option<Ty>) -> Self {
-        Self {
-            mode,
-            name,
-            ty,
-            declared_at: None,
-        }
-    }
-
-    pub fn with_declared_at(mut self, declared_at: bindings::Range) -> Self {
-        self.declared_at = Some(declared_at);
-        self
-    }
-}
-
-impl From<&Formal> for VariadicArg {
-    fn from(formal: &Formal) -> Self {
-        let NormalArg { mode, name, ty, .. } = NormalArg::from(formal);
-        Self::new(mode, name, ty)
-    }
-}
-
-impl From<&VariadicArg> for NormalArg {
-    fn from(arg: &VariadicArg) -> Self {
-        // Variadic arguments default to the empty sequence.
+    // Variadic arguments default to the empty sequence.
+    pub fn variadic(mode: Option<RefMode>, name: String, ty: Option<Ty>) -> Self {
         Self {
             variadic: true,
-            declared_at: arg.declared_at,
-            ..Self::new(
-                arg.mode,
-                arg.name.clone(),
-                arg.ty.clone(),
-                Some("\"\"".to_string()),
-            )
+            ..Self::new(mode, name, ty, Some("\"\"".to_string()))
+        }
+    }
+}
+
+impl From<&Formal> for FormalArg {
+    fn from(formal: &Formal) -> Self {
+        let mode = formal.call_type.as_deref().and_then(ref_mode);
+        let (name, ty) = (formal.name.print(), formal.as_type.as_deref().map(Ty::from));
+        if formal.variadic.is_some() {
+            Self::variadic(mode, name, ty)
+        } else {
+            Self::new(mode, name, ty, formal.default.as_deref().map(Print::print))
         }
     }
 }
@@ -895,8 +877,8 @@ pub type ProcedureBlock = Option<Vec<WithRange<String>>>;
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct TyProcedure {
-    pub normal_args: Vec<NormalArg>,
-    pub variadic_arg: Option<VariadicArg>,
+    pub normal_args: Vec<FormalArg>,
+    pub variadic_arg: Option<FormalArg>,
     pub out: Option<Ty>,
     pub procedure_block: Option<Vec<String>>,
     // False for a routine label with no `(...)` at all: `Do` and `Goto` reach it, `$$` can't (IRIS
@@ -921,8 +903,12 @@ impl TyProcedure {
 impl std::fmt::Display for TyProcedure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "(")?;
-        let variadic = self.variadic_arg.as_ref().map(NormalArg::from);
-        for (i, arg) in self.normal_args.iter().chain(&variadic).enumerate() {
+        for (i, arg) in self
+            .normal_args
+            .iter()
+            .chain(&self.variadic_arg)
+            .enumerate()
+        {
             if i > 0 {
                 write!(f, ", ")?;
             }
@@ -950,9 +936,11 @@ pub enum TyProcedureOrAny {
 }
 
 impl TyProcedure {
-    pub fn get_arg(&self, i: usize) -> Option<NormalArg> {
-        (self.normal_args.get(i).cloned())
-            .or_else(|| self.variadic_arg.as_ref().map(NormalArg::from))
+    pub fn get_arg(&self, i: usize) -> Option<FormalArg> {
+        self.normal_args
+            .get(i)
+            .or(self.variadic_arg.as_ref())
+            .cloned()
     }
 }
 
@@ -1069,9 +1057,10 @@ impl From<bindings::Signature> for TyProcedure {
         Self {
             normal_args: normal
                 .into_iter()
-                .map(|arg| NormalArg::new(arg.mode, arg.name, ty_from_declared(arg.t), arg.default))
+                .map(|arg| FormalArg::new(arg.mode, arg.name, ty_from_declared(arg.t), arg.default))
                 .collect(),
-            variadic_arg: variadic.map(|v| VariadicArg::new(v.mode, v.name, ty_from_declared(v.t))),
+            variadic_arg: variadic
+                .map(|v| FormalArg::variadic(v.mode, v.name, ty_from_declared(v.t))),
             out: ty_from_declared(t),
             procedure_block,
             formal_list: true,

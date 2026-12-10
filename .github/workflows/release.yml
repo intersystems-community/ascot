@@ -30,10 +30,6 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
-          - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
           - target: x86_64-pc-windows-msvc
             os: windows-latest
     runs-on: ${{ matrix.os }}
@@ -62,7 +58,6 @@ jobs:
           name="$BIN-cli-${{ matrix.target }}"
           cd "target/${{ matrix.target }}/release"
           case ${{ matrix.target }} in
-            *-apple-darwin) cp $BIN "$GITHUB_WORKSPACE" ;;  # `universal` merges the two
             *-windows-*) 7z a "$GITHUB_WORKSPACE/$name.zip" $BIN.exe ;;
             *) tar czf "$GITHUB_WORKSPACE/$name.tar.gz" $BIN ;;
           esac
@@ -73,20 +68,23 @@ jobs:
           path: |
             *.tar.gz
             *.zip
-            ${{ env.BIN }}
           if-no-files-found: error
 
+  # One job, so a release waits for a macOS runner once.
   universal:
-    needs: build
     runs-on: macos-latest
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          pattern: '*-apple-darwin'
-      - name: Merge and package
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build, merge and package
         run: |
-          lipo -create -output $BIN *-apple-darwin/$BIN
-          chmod +x $BIN  # artifacts don't keep permissions
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --bin $BIN --target $target
+          done
+          lipo -create -output $BIN target/*-apple-darwin/release/$BIN
           tar czf "$BIN-cli-universal-apple-darwin.tar.gz" "$BIN"
       - uses: actions/upload-artifact@v7
         with:
