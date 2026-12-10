@@ -123,7 +123,8 @@ impl IrisContext for Declarations {
                 continue;
             };
             if info.members.iter().any(|m| {
-                (crate::check::sql::projection(&m.kind).and_then(|sql| sql.name.as_deref()))
+                (crate::check::sql::projection(&m.kind).filter(|sql| sql.procedure))
+                    .and_then(|sql| sql.name.as_deref())
                     .is_some_and(|sql_name| sql_name.eq_ignore_ascii_case(name))
             }) {
                 return Ok(Some(cls.clone()));
