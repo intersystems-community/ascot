@@ -292,8 +292,8 @@ impl<T> Member<T> {
 }
 
 pub(super) fn generated_procedure(
-    normal_args: Vec<NormalArg>,
-    variadic_arg: Option<NormalArg>,
+    normal_args: Vec<FormalArg>,
+    variadic_arg: Option<FormalArg>,
     out: Ty,
 ) -> Arc<TyProcedure> {
     Arc::new(TyProcedure {
@@ -308,8 +308,8 @@ pub(super) fn generated_procedure(
 }
 
 // `args...`: a generated method taking anything.
-fn any_args() -> Option<NormalArg> {
-    Some(NormalArg::variadic(None, "args".into(), None))
+fn any_args() -> Option<FormalArg> {
+    Some(FormalArg::variadic(None, "args".into(), None))
 }
 
 // A generated method's argument.
@@ -318,8 +318,8 @@ pub(super) fn arg(
     name: &str,
     ty: impl Into<Ty>,
     default: Option<&str>,
-) -> NormalArg {
-    NormalArg::new(
+) -> FormalArg {
+    FormalArg::new(
         mode,
         name.into(),
         Some(ty.into()),
@@ -396,7 +396,7 @@ pub(super) enum Class {
 // `QFunc(args)` is its result set; `QExecute` takes a handle out and the query's arguments;
 // `QFetch`, `QFetchRows`, `QClose`, `QGetInfo` and `QGetODBCInfo` are fixed; `QPrepare` and
 // `QSendODBC` are left loose.
-fn query_methods(normal: Vec<NormalArg>, variadic: Option<NormalArg>) -> Vec<(String, Generated)> {
+fn query_methods(normal: Vec<FormalArg>, variadic: Option<FormalArg>) -> Vec<(String, Generated)> {
     let (by_ref, output) = (Some(RefMode::ByRef), Some(RefMode::Output));
     let handle = |mode| arg(mode, "qHandle", "%Binary", None);
     let status = || Ty::from("%Status");
@@ -910,7 +910,7 @@ impl<'a> WorkspaceEnv<'a> {
             return vec![];
         }
         let this = ClsOrIns::Ins(ClassTy::from(cls.to_string()));
-        let mut args: Vec<NormalArg> = keys
+        let mut args: Vec<FormalArg> = keys
             .iter()
             .map(|key| {
                 // Quietly: `check_cls` resolves the key itself, hint and all.

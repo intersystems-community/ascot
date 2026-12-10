@@ -350,7 +350,7 @@ impl MethodDetails {
             ty
         };
         let args = inputs_of(&self.normal_args, &self.variadic_arg);
-        let local_args: Vec<WithRange<NormalArg>> = (args.into_iter())
+        let local_args: Vec<WithRange<FormalArg>> = (args.into_iter())
             .map(|mut arg| {
                 arg.it.ty = qualified(arg.it.ty.take());
                 WithRange::new(arg.it, shifter.unrange(arg.range))
@@ -1015,7 +1015,7 @@ fn check_override(
     origin: &str,
     sup: &TyProcedure,
     method: &MethodDetails,
-    args: &[WithRange<NormalArg>],
+    args: &[WithRange<FormalArg>],
     out: Option<Ty>,
 ) {
     let warn = |difference, range| {
@@ -3727,7 +3727,7 @@ fn check_set_member<'a>(
 fn check_param_arg<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-    par: NormalArg,
+    par: FormalArg,
     arg: &Ranged<Option<cos::MthArg>>,
     declared_at: Option<bindings::Location>,
 ) -> Result<(), QuasiTypeError> {
@@ -3903,7 +3903,7 @@ fn check_call<'a, 'b>(
             {
                 args.clear();
             }
-            let declared_at = |par: &NormalArg| {
+            let declared_at = |par: &FormalArg| {
                 Some(bindings::Location::new(base.uri.clone()?, par.declared_at?))
             };
             let mut count = 0;
@@ -4626,7 +4626,7 @@ impl CheckCommand for RoutineMain {
 }
 
 impl details::RoutineElementDetails {
-    fn args(&self) -> Vec<WithRange<NormalArg>> {
+    fn args(&self) -> Vec<WithRange<FormalArg>> {
         inputs_of(&self.normal_args, &self.variadic_arg)
     }
 }
@@ -4680,9 +4680,9 @@ fn check_loose_lines(
 }
 
 fn inputs_of(
-    normal_args: &[WithRange<NormalArg>],
-    variadic_arg: &Option<WithRange<NormalArg>>,
-) -> Vec<WithRange<NormalArg>> {
+    normal_args: &[WithRange<FormalArg>],
+    variadic_arg: &Option<WithRange<FormalArg>>,
+) -> Vec<WithRange<FormalArg>> {
     normal_args.iter().chain(variadic_arg).cloned().collect()
 }
 
@@ -5060,7 +5060,7 @@ fn member_keyword_issue(
 
 fn check_argument_order(
     style: Option<&crate::style::Styles>,
-    args: &[WithRange<NormalArg>],
+    args: &[WithRange<FormalArg>],
     diagnostics: &mut Vec<bindings::Diagnostic>,
 ) {
     if style.and_then(|s| s.rules.allow_required_after_optional) != Some(false) {
@@ -5182,7 +5182,7 @@ fn check_property_or_parameter_declaration(
 fn check_signature_type_params(
     env: &DocumentEnv,
     class_name: &str,
-    args: &[WithRange<NormalArg>],
+    args: &[WithRange<FormalArg>],
     out: Option<(&Ty, bindings::Range)>,
     diagnostics: &mut Vec<bindings::Diagnostic>,
 ) {
