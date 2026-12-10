@@ -147,14 +147,10 @@ fn default_procedure_name(class: &str, member: &str) -> String {
 }
 
 // The properties and relationships a class declares that SQL may see, each as IRIS tells one: none
-// for a class nobody can see. A workspace member typed `%RelationshipObject` has no column.
+// for a class nobody can see.
 fn properties(class: &Option<Class>) -> Vec<(String, MemberKind)> {
     match class {
         Some(Class::Workspace(_, details)) => (details.members.property.iter())
-            .filter(|(_, m)| {
-                !matches!(&m.it.kind, MemberKindSpecificDetails::Property { ty: Some(Ty::OREF(c)), .. }
-                    if c.name() == "%Library.RelationshipObject")
-            })
             .map(|(name, m)| (name.clone(), MemberKind::from(&m.it.kind)))
             .collect(),
         Some(Class::Iris(info)) => (info.members.iter())
