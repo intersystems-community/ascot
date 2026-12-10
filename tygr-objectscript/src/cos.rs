@@ -543,6 +543,7 @@ impl TryFrom<Ranged<ExprOps<()>>> for GetTarget {
     fn try_from(value: Ranged<ExprOps<()>>) -> Result<Self, Self::Error> {
         let err = "name a variable, a property or an indirection";
         match value.into_inner() {
+            ExprOps::Then { base, .. } if base.reads_parameter() => Err(NO_PARAMETER),
             ExprOps::Then { base, op } => Ok(GetTarget::Sub { base: *base, op }),
             ExprOps::Base(base) => match *base {
                 ParenedExpr::Normal(prefix) => match prefix.into_inner().into_inner() {
@@ -656,6 +657,7 @@ impl TryFrom<SetTargetSource> for SetTarget {
             SetTargetSource::Expr(value) => value,
         };
         match value.into_inner() {
+            ExprOps::Then { base, .. } if base.reads_parameter() => Err(NO_PARAMETER),
             ExprOps::Then { base, op } => Ok(SetTarget::Sub { obj: *base, op }),
             ExprOps::Base(base) => match *base {
                 ParenedExpr::Normal(prefix) => match prefix.into_inner().into_inner() {
@@ -1436,6 +1438,7 @@ impl TryFrom<ExprOps<()>> for MethodOrFuncCallExpr {
     fn try_from(value: ExprOps<()>) -> Result<Self, Self::Error> {
         let err = "be a method or function call, not a value";
         match value {
+            ExprOps::Then { base, .. } if base.reads_parameter() => Err(PARENTHESIZE_PARAMETER),
             ExprOps::Then {
                 base,
                 op: SufOp { mem, args },
@@ -6785,7 +6788,7 @@ pub struct ExprOpsStruct<BeforeFirst> {
 }
 
 #[derive(Parse)]
-#[tygr(inline, try_from_infallible = ExprOpsStruct<BeforeFirst>)]
+#[tygr(inline, try_from = ExprOpsStruct<BeforeFirst>)]
 pub enum ExprOps<BeforeFirst> {
     Base(Box<ParenedExpr<BeforeFirst>>),
     Then {
@@ -6806,12 +6809,54 @@ impl<BeforeFirst: Print> Print for ExprOps<BeforeFirst> {
     }
 }
 
-impl<BeforeFirst: Parse> From<ExprOpsStruct<BeforeFirst>> for ExprOps<BeforeFirst> {
-    fn from(value: ExprOpsStruct<BeforeFirst>) -> Self {
+// Measured on IRIS 2026.2: what `Set`, `Do` or `$GET` names reads no parameter on its way, and a
+// value reads a member of a parameter only when that is the first of a chain `..` or `##class(C)`
+// starts.
+const NO_PARAMETER: &str = "not read a parameter";
+const PARENTHESIZE_PARAMETER: &str = "read its parameter in parentheses";
+
+impl<BeforeFirst> ExprOps<BeforeFirst> {
+    fn reads_parameter(&self) -> bool {
+        match self {
+            ExprOps::Base(base) => matches!(
+                base.deref(),
+                ParenedExpr::Normal(atom) if matches!(
+                    atom.deref().deref(),
+                    AtomicExpr::Member { member, .. } if member.is_parameter()
+                )
+            ),
+            ExprOps::Then { base, op } => op.mem.is_parameter() || base.reads_parameter(),
+        }
+    }
+}
+
+impl<BeforeFirst: Parse> TryFrom<ExprOpsStruct<BeforeFirst>> for ExprOps<BeforeFirst> {
+    type Error = &'static str;
+
+    fn try_from(value: ExprOpsStruct<BeforeFirst>) -> Result<Self, Self::Error> {
         let start = value.base.start;
         let mut end = value.base.end;
         let mut base = Self::Base(Box::new(value.base.into_inner()));
+        let from_class = matches!(
+            &base,
+            Self::Base(head) if matches!(
+                head.deref(),
+                ParenedExpr::Normal(atom) if matches!(
+                    atom.deref().deref(),
+                    AtomicExpr::Member { .. } | AtomicExpr::Class { oref: None, .. }
+                )
+            )
+        );
         for op in value.ops {
+            if let Self::Then {
+                base: object,
+                op: last,
+            } = &base
+                && last.mem.is_parameter()
+                && (!from_class || object.reads_parameter())
+            {
+                return Err(PARENTHESIZE_PARAMETER);
+            }
             let op_end = op.args.as_ref().map_or(op.mem.end, |args| args.end);
             base = Self::Then {
                 base: Box::new(Ranged::new(start, base, end)),
@@ -6819,7 +6864,7 @@ impl<BeforeFirst: Parse> From<ExprOpsStruct<BeforeFirst>> for ExprOps<BeforeFirs
             };
             end = op_end;
         }
-        base
+        Ok(base)
     }
 }
 
