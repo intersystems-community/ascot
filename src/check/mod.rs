@@ -1803,7 +1803,7 @@ impl CheckCommandInner for cos::Command {
                         match location {
                             Some(cos::JobLocation::Brackets(_, exprs, _)) => {
                                 for part in exprs.items.iter().flatten().flat_map(|e| &e.items) {
-                                    part.to_power_ty(env, flow)?.to_ty(env)?;
+                                    part.to_ty(env, flow)?;
                                 }
                             }
                             Some(cos::JobLocation::Bars(_, e, _)) => {
