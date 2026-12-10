@@ -177,10 +177,7 @@ impl Walk for NamedTableCore {
                     args.walk(w)
                 }
             }
-            NamedTableCore::Lateral(_, _, query, alias) => {
-                query.walk(w);
-                w.table(subquery(query), alias.as_ref())
-            }
+            NamedTableCore::Lateral(_, _, query, alias) => w.derived(query, alias.as_ref()),
             NamedTableCore::JSONTable(_, alias) => w.table(Source::Other, alias.as_ref()),
             NamedTableCore::Table(name, alias) => {
                 w.table(Source::Table(name_of(&name.0)), alias.as_ref())
@@ -192,11 +189,7 @@ impl Walk for NamedTableCore {
 impl Walk for ParenthesizedTableCore {
     fn walk(&self, w: &mut Walker) {
         match self {
-            // The query first: a derived table is not in its own scope.
-            ParenthesizedTableCore::Query(query, alias) => {
-                query.walk(w);
-                w.table(subquery(query), alias.as_ref())
-            }
+            ParenthesizedTableCore::Query(query, alias) => w.derived(query, alias.as_ref()),
             ParenthesizedTableCore::JoinedTable(joined) => joined.walk(w),
         }
     }
