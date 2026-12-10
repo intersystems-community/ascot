@@ -396,7 +396,8 @@ impl<'a> WorkspaceEnv<'a> {
     }
 
     // A multidimensional or `array Of` property and the `many`/`children` side of a relationship
-    // have no column; a serial property's fields come along as `Property_Field`.
+    // have no column; a serial property's fields come along as `Property_Field`, a relationship's
+    // never (IRIS 2026.2: SQLCODE -29).
     fn property_columns(&self, cls: &str, depth: usize) -> (Columns, Option<String>) {
         let mut columns = Columns {
             names: vec![],
@@ -432,7 +433,7 @@ impl<'a> WorkspaceEnv<'a> {
                         ) =>
                     {
                         columns.complete &= declared;
-                        (r.sql_field_name, r.t.filter(|_| in_workspace))
+                        (r.sql_field_name, None)
                     }
                     _ => continue,
                 };
