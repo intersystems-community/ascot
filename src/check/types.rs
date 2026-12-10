@@ -1,6 +1,6 @@
 //! The checker's type vocabulary: `Ty` (a class, a literal kind, a collection, ...), `MaybeTy`
 //! (possibly undefined) and `PowerTy` (a set of possibilities, the result of merging branches),
-//! plus method signatures (`TyProcedure`, `NormalArg`) and the property/parameter
+//! plus method signatures (`TyProcedure`, `FormalArg`) and the property/parameter
 //! keyword tables.
 //!
 //! Built from `details.rs` facts by `env.rs`, consumed by every rule in `mod.rs`/`builtins.rs`,
@@ -816,7 +816,7 @@ fn ref_mode(ctype: &CallType) -> Option<RefMode> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NormalArg {
+pub struct FormalArg {
     pub mode: Option<RefMode>,
     pub name: String,
     pub ty: Option<Ty>,
@@ -826,7 +826,7 @@ pub struct NormalArg {
     pub variadic: bool,
 }
 
-impl NormalArg {
+impl FormalArg {
     pub fn new(
         mode: Option<RefMode>,
         name: String,
@@ -861,7 +861,7 @@ impl NormalArg {
     }
 }
 
-impl From<&Formal> for NormalArg {
+impl From<&Formal> for FormalArg {
     fn from(formal: &Formal) -> Self {
         let mode = formal.call_type.as_deref().and_then(ref_mode);
         let (name, ty) = (formal.name.print(), formal.as_type.as_deref().map(Ty::from));
@@ -877,8 +877,8 @@ pub type ProcedureBlock = Option<Vec<WithRange<String>>>;
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct TyProcedure {
-    pub normal_args: Vec<NormalArg>,
-    pub variadic_arg: Option<NormalArg>,
+    pub normal_args: Vec<FormalArg>,
+    pub variadic_arg: Option<FormalArg>,
     pub out: Option<Ty>,
     pub procedure_block: Option<Vec<String>>,
     // False for a routine label with no `(...)` at all: `Do` and `Goto` reach it, `$$` can't (IRIS
@@ -936,7 +936,7 @@ pub enum TyProcedureOrAny {
 }
 
 impl TyProcedure {
-    pub fn get_arg(&self, i: usize) -> Option<NormalArg> {
+    pub fn get_arg(&self, i: usize) -> Option<FormalArg> {
         self.normal_args
             .get(i)
             .or(self.variadic_arg.as_ref())
@@ -1057,10 +1057,10 @@ impl From<bindings::Signature> for TyProcedure {
         Self {
             normal_args: normal
                 .into_iter()
-                .map(|arg| NormalArg::new(arg.mode, arg.name, ty_from_declared(arg.t), arg.default))
+                .map(|arg| FormalArg::new(arg.mode, arg.name, ty_from_declared(arg.t), arg.default))
                 .collect(),
             variadic_arg: variadic
-                .map(|v| NormalArg::variadic(v.mode, v.name, ty_from_declared(v.t))),
+                .map(|v| FormalArg::variadic(v.mode, v.name, ty_from_declared(v.t))),
             out: ty_from_declared(t),
             procedure_block,
             formal_list: true,

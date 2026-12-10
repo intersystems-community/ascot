@@ -145,6 +145,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A5540](A5540.md) | Cannot decide `{directive} {condition}`{expansion} at compile time, so its branch is assumed taken |
 | [A6037](A6037.md) | ${name} is not documented for IRIS, so the call is not checked |
 | [A6204](A6204.md) | '{name}' is a ByRef formal argument and gets a copy of the argument: an assignment the callee makes to it stays there, which may be intended |
+| [A7914](A7914.md) | The target is chosen at run time, so what is known of every variable is forgotten from here |
 | [A8172](A8172.md) | ascot cannot confirm {what}: the IRIS environment in use carries no SQL names |
 | [A9360](A9360.md) | Cannot confirm '{mem}' exists on {on}{cls}: its hierarchy includes {unseen} |
 | [A9472](A9472.md) | This loop holds a label inside its braces; ascot does not check such a loop |

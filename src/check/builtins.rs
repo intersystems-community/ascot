@@ -1758,7 +1758,7 @@ fn check_code_arg<'a, R>(
         {
             return Err(invalid(text, reason).into());
         }
-        ty.to_ty(env)
+        flow.value(&ty, || code.print())
     })
 }
 

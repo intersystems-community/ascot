@@ -56,16 +56,12 @@ trait CheckExprInner {
         flow: &mut Flow<'a>,
     ) -> Result<PowerTy, QuasiTypeError>;
 
-    fn to_maybe_ty<'a>(
-        &self,
-        env: &CodeEnv<'a>,
-        flow: &mut Flow<'a>,
-    ) -> Result<MaybeTy, QuasiTypeError> {
-        Ok(self.to_power_ty(env, flow)?.to_maybe_ty(env))
-    }
-
-    fn to_ty<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<Ty, QuasiTypeError> {
-        self.to_power_ty(env, flow)?.to_ty(env)
+    fn to_ty<'a>(&self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<Ty, QuasiTypeError>
+    where
+        Self: Print,
+    {
+        let ty = self.to_power_ty(env, flow)?;
+        flow.value(&ty, || self.print())
     }
 }
 
@@ -119,24 +115,11 @@ impl<T: CheckExprInner + Grammar> CheckExpr for Ranged<&T> {
     }
 
     fn to_maybe_ty<'a>(self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<MaybeTy, TypeError> {
-        check_ranged(&self, env, flow, T::to_maybe_ty)
+        Ok(self.to_power_ty(env, flow)?.to_maybe_ty(env))
     }
 
-    // A value undefined or possibly undefined is reported softly and read as `Any` or as its
-    // type, so the rest of the body is still checked.
     fn to_ty<'a>(self, env: &CodeEnv<'a>, flow: &mut Flow<'a>) -> Result<Ty, TypeError> {
-        match check_ranged(&self, env, flow, T::to_ty) {
-            Err(err) => {
-                let ty = match &err.kind {
-                    TypeErrorKind::Undefined { .. } => Ty::Any,
-                    TypeErrorKind::MaybeUndefined { ty, .. } => ty.clone(),
-                    _ => return Err(err),
-                };
-                env.soft_diagnostic(err);
-                Ok(ty)
-            }
-            ty => ty,
-        }
+        check_ranged(&self, env, flow, T::to_ty)
     }
 }
 
@@ -337,7 +320,7 @@ impl MethodDetails {
             ty
         };
         let args = inputs_of(&self.normal_args, &self.variadic_arg);
-        let local_args: Vec<WithRange<NormalArg>> = (args.into_iter())
+        let local_args: Vec<WithRange<FormalArg>> = (args.into_iter())
             .map(|mut arg| {
                 arg.it.ty = qualified(arg.it.ty.take());
                 WithRange::new(arg.it, shifter.unrange(arg.range))
@@ -922,10 +905,10 @@ impl CheckCommandInner for cos::EntryRefAndArgs {
                 cos::MethodOrFuncCallExpr::Super(sup) => {
                     check_super_call(env, flow, &sup.prefixed)?
                 }
-                cos::MethodOrFuncCallExpr::Function(call) => match call.to_maybe_ty(env, flow)? {
-                    MaybeTy::Maybe(ty) | MaybeTy::Plain(ty) => Some(ty),
-                    MaybeTy::Undefined => None,
-                },
+                cos::MethodOrFuncCallExpr::Function(call) => {
+                    let ty = call.to_power_ty(env, flow)?;
+                    ty.to_maybe_ty(env).maybe_defined().cloned()
+                }
             },
             EntryRefAndArgs::Legacy { proc, args } => {
                 // A block's own label is a name alone to the compiler: `Do Inner+1` within the
@@ -980,7 +963,7 @@ fn check_override(
     origin: &str,
     sup: &TyProcedure,
     method: &MethodDetails,
-    args: &[WithRange<NormalArg>],
+    args: &[WithRange<FormalArg>],
     out: Option<Ty>,
 ) {
     let warn = |difference, range| {
@@ -1467,18 +1450,33 @@ impl CheckCommandInner for cos::Command {
                         match target.deref() {
                             cos::AllowMacro::Plain(arg) => match &arg {
                                 cos::KillArgument::Single(target) => {
-                                    if let Some(local) = kill_target_local(target, env, flow)? {
+                                    if let cos::SetTarget::Indirection(indir) = target.deref() {
+                                        check_indirect_target(indir, true, env, flow)?;
+                                    } else if let Some(local) =
+                                        kill_target_local(target, env, flow)?
+                                    {
                                         flow.handle_kill(local)?;
                                     }
                                 }
                                 cos::KillArgument::Except(keep) => {
                                     let mut names = Vec::new();
+                                    // The one kept by indirection may be any other: each is
+                                    // killed or kept.
+                                    let mut kept = None;
                                     for target in keep.items(env) {
-                                        if let Some(local) = kill_target_local(target, env, flow)? {
+                                        if let cos::SetTarget::Indirection(indir) = target.deref() {
+                                            check_indirect_target(indir, false, env, flow)?;
+                                            kept = Some(flow.split());
+                                        } else if let Some(local) =
+                                            kill_target_local(target, env, flow)?
+                                        {
                                             names.push(local.name);
                                         }
                                     }
                                     flow.handle_kill_except(&names)?;
+                                    if let Some(kept) = kept {
+                                        flow.merge(kept)?;
+                                    }
                                 }
                             },
                             cos::AllowMacro::Macro(..) => {
@@ -1522,24 +1520,29 @@ impl CheckCommandInner for cos::Command {
                                 cos::NewArgument::Single(cos::AllowMacro::Plain(
                                     cos::AllowIndirection::Indirection(indir),
                                 )) => {
-                                    indir.to_ty(env, flow)?;
+                                    check_indirect_target(indir, true, env, flow)?;
                                 }
                                 cos::NewArgument::Single(name) => {
                                     flow.handle_new(name.print(), env.range(target))?;
                                 }
                                 cos::NewArgument::Except(keep) => {
                                     let mut names = Vec::new();
+                                    let mut kept = None;
                                     for name in keep.items(env) {
                                         match name {
                                             cos::AllowMacro::Plain(
                                                 cos::AllowIndirection::Indirection(indir),
                                             ) => {
-                                                indir.to_ty(env, flow)?;
+                                                check_indirect_target(indir, false, env, flow)?;
+                                                kept = Some(flow.split());
                                             }
                                             _ => names.push(name.print()),
                                         }
                                     }
                                     flow.handle_new_except(&names, env.range(target))?;
+                                    if let Some(kept) = kept {
+                                        flow.merge(kept)?;
+                                    }
                                 }
                             }
                         }
@@ -1768,7 +1771,7 @@ impl CheckCommandInner for cos::Command {
                         match location {
                             Some(cos::JobLocation::Brackets(_, exprs, _)) => {
                                 for part in exprs.items.iter().flatten().flat_map(|e| &e.items) {
-                                    part.to_ty(env, flow)?;
+                                    part.to_power_ty(env, flow)?.to_ty(env)?;
                                 }
                             }
                             Some(cos::JobLocation::Bars(_, e, _)) => {
@@ -1940,16 +1943,12 @@ impl CheckCommandInner for cos::Command {
     }
 }
 
-// The local a `Kill` target names; an indirection is read, naming no one local.
+// The local a `Kill` target that is no indirection names.
 fn kill_target_local<'a>(
     target: &cos::SetTarget,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<Option<Local>, QuasiTypeError> {
-    if let cos::SetTarget::Indirection(indir) = target {
-        indir.expr.to_ty(env, flow)?;
-        return Ok(None);
-    }
     if matches!(target, cos::SetTarget::Special(_)) {
         check_target(target, env, flow)?;
     }
@@ -2337,12 +2336,8 @@ fn check_pc<'a, X: Grammar, Y: Grammar>(
     and_then: impl FnOnce(&mut Flow<'a>) -> Result<(), QuasiTypeError>,
 ) -> Result<(), QuasiTypeError> {
     if let Some(pc) = pc {
-        let pc_ty = pc.as_ref().map(Deref::deref).to_power_ty(env, flow)?;
-        let pc_ty = Ranged::new(pc.start, pc_ty, pc.end);
-        let text = || pc.as_ref().map(Deref::deref).print();
-        ranged_quasi_ty_to_ty(env, flow, &pc_ty, Some(&text)).map_err(QuasiTypeError::WithRange)?;
-        let range = env.range(&pc_ty);
-        let old_flow = flow.with_range(range, |flow| flow.split_on(pc_ty.into_inner(), true));
+        let old_flow =
+            split_on_conjunction(pc.as_ref().map(|pc| pc.deref().deref()), env, flow, true)?;
         let skipped = old_flow.is_live() && !flow.is_live();
         if !skipped {
             and_then(flow)?;
@@ -2566,10 +2561,8 @@ impl CheckCommandInner for cos::MergeArgument {
                 }
                 Ok(())
             }
-            // The target is whatever the text names: every binding may have changed.
             cos::MergeArgument::Indirect(indirection) => {
-                let _ = indirection.to_ty(env, flow)?;
-                Ok(flow.invalidate_all()?)
+                check_indirect_target(indirection, false, env, flow)
             }
         }
     }
@@ -2581,20 +2574,14 @@ impl CheckCommandInner for cos::SetArgument {
         env: &CodeEnv<'a>,
         flow: &mut Flow<'a>,
     ) -> Result<(), QuasiTypeError> {
-        let ty = self.value.to_ranged_power_ty(env, flow)?.into_inner();
+        let ty = self.value.to_ranged_power_ty(env, flow)?;
         // A maybe-undefined value is reported here, where IRIS raises <UNDEFINED>, and the
         // target holds the type it has when defined: a later read of the target is not the place.
-        let maybe = ty.to_maybe_ty(env);
-        let defined = maybe.maybe_defined().cloned();
-        let ty = match maybe.to_ty() {
-            Ok(_) => ty,
-            Err(err) => {
-                env.soft_diagnostic(
-                    err.with_expr_text(|| self.value.print())
-                        .into_error(|| env.range(&self.value)),
-                );
-                PowerTy::plain(defined.unwrap_or_default())
-            }
+        let value = ranged_quasi_ty_to_ty(env, flow, &ty, Some(&|| self.value.print()))?;
+        let ty = if ty.to_maybe_ty(env).maybe_undefined() {
+            PowerTy::plain(value)
+        } else {
+            ty.into_inner()
         };
         if self.value.deref().type_unclear() {
             let (label, padding_left) = match env.workspace.inlay_hints.type_annotation {
@@ -2650,8 +2637,7 @@ impl CheckCommandInner for cos::ZKillTarget {
                 Ok(())
             }
             cos::AllowIndirection::Indirection(indirection) => {
-                let _ = indirection.expr.to_ty(env, flow)?;
-                flow.invalidate_all()
+                check_indirect_target(indirection, true, env, flow)
             }
         }
     }
@@ -2739,6 +2725,23 @@ fn check_set_target<'a>(
     Ok(())
 }
 
+// Checks an indirection that names a target, which may be any variable: `kills` says whether the
+// command leaves the variable undefined.
+fn check_indirect_target<'a>(
+    indirection: &Ranged<impl std::borrow::Borrow<cos::Indirection>>,
+    kills: bool,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<(), QuasiTypeError> {
+    let name: &cos::Indirection = indirection.deref().borrow();
+    name.expr.to_ty(env, flow)?;
+    for subscript in (name.subscript_indirection.iter()).flat_map(|s| s.items.iter()) {
+        subscript.to_ty(env, flow)?;
+    }
+    env.soft_diagnostic(TypeErrorKind::IndirectTarget.at(env.range(indirection)));
+    flow.forget_values(kills)
+}
+
 // What a `Set` target names: a tracked local, or a property with its declared type.
 type Assigned = Either<Local, (String, Ty)>;
 
@@ -2771,8 +2774,7 @@ fn check_target<'a>(
         }
         SetTarget::Fun(fun) => builtins::check_settarget_fun(fun, env, flow)?,
         SetTarget::Indirection(indirection) => {
-            let _ = indirection.expr.to_ty(env, flow)?;
-            flow.invalidate_all()?;
+            check_indirect_target(indirection, false, env, flow)?;
         }
         SetTarget::CacheDirectCallback(..) => return Err(TypeErrorKind::CacheDirectCallback.into()),
         SetTarget::Special(var) if matches!(var.deref(), SpecialVariable::Unknown(_)) => {
@@ -3673,7 +3675,7 @@ fn check_set_member<'a>(
 fn check_param_arg<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-    par: NormalArg,
+    par: FormalArg,
     arg: &Ranged<Option<cos::MthArg>>,
     declared_at: Option<bindings::Location>,
 ) -> Result<(), QuasiTypeError> {
@@ -3849,7 +3851,7 @@ fn check_call<'a, 'b>(
             {
                 args.clear();
             }
-            let declared_at = |par: &NormalArg| {
+            let declared_at = |par: &FormalArg| {
                 Some(bindings::Location::new(base.uri.clone()?, par.declared_at?))
             };
             let mut count = 0;
@@ -4572,7 +4574,7 @@ impl CheckCommand for RoutineMain {
 }
 
 impl details::RoutineElementDetails {
-    fn args(&self) -> Vec<WithRange<NormalArg>> {
+    fn args(&self) -> Vec<WithRange<FormalArg>> {
         inputs_of(&self.normal_args, &self.variadic_arg)
     }
 }
@@ -4626,9 +4628,9 @@ fn check_loose_lines(
 }
 
 fn inputs_of(
-    normal_args: &[WithRange<NormalArg>],
-    variadic_arg: &Option<WithRange<NormalArg>>,
-) -> Vec<WithRange<NormalArg>> {
+    normal_args: &[WithRange<FormalArg>],
+    variadic_arg: &Option<WithRange<FormalArg>>,
+) -> Vec<WithRange<FormalArg>> {
     normal_args.iter().chain(variadic_arg).cloned().collect()
 }
 
@@ -5006,7 +5008,7 @@ fn member_keyword_issue(
 
 fn check_argument_order(
     style: Option<&crate::style::Styles>,
-    args: &[WithRange<NormalArg>],
+    args: &[WithRange<FormalArg>],
     diagnostics: &mut Vec<bindings::Diagnostic>,
 ) {
     if style.and_then(|s| s.rules.allow_required_after_optional) != Some(false) {
@@ -5128,7 +5130,7 @@ fn check_property_or_parameter_declaration(
 fn check_signature_type_params(
     env: &DocumentEnv,
     class_name: &str,
-    args: &[WithRange<NormalArg>],
+    args: &[WithRange<FormalArg>],
     out: Option<(&Ty, bindings::Range)>,
     diagnostics: &mut Vec<bindings::Diagnostic>,
 ) {
@@ -5244,7 +5246,7 @@ impl<T: CheckExprInner> CheckExprInner for AllowIndirection<T> {
     }
 }
 
-impl<T: CheckCommandInner> CheckCommandInner for AllowIndirection<T> {
+impl CheckCommandInner for AllowIndirection<SetArgument> {
     fn inner_check<'a>(
         &self,
         env: &CodeEnv<'a>,
@@ -5253,8 +5255,7 @@ impl<T: CheckCommandInner> CheckCommandInner for AllowIndirection<T> {
         match self {
             AllowIndirection::Plain(x) => x.inner_check(env, flow),
             AllowIndirection::Indirection(indirection) => {
-                let _ = indirection.to_power_ty(env, flow)?;
-                Ok(())
+                check_indirect_target(indirection, false, env, flow)
             }
         }
     }
