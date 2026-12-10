@@ -361,6 +361,28 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Cannot inherit from final class '{cls}'"]
     FinalClassInherited { cls: String },
+    /// `Extends` names, after the first superclass, a class that has a class type: a persistent
+    /// or serial class, a datatype or a stream, for example. A class takes its class type from its
+    /// own `ClassType` keyword, or else from its first superclass alone, whatever `Inheritance`
+    /// says. A later superclass gives its members and nothing of what its class type provides.
+    /// IRIS compiles the class. `Demo.Invoice` below is not persistent: it has no table, and
+    /// `%Save` raises `<METHOD DOES NOT EXIST>`. Beside a persistent first superclass, a later
+    /// persistent one adds its properties, but its indices and unique constraints are dropped, and
+    /// its extent does not hold the class's objects. Name first the class whose class type the
+    /// class should have, and after it only classes without one, such as `%XML.Adaptor`.
+    ///
+    /// ```objectscript raises=<METHOD DOES NOT EXIST> do ##class(Demo.Invoice).%New().%Save()
+    /// Class Demo.Invoice Extends (%XML.Adaptor, %Persistent) //! A2684
+    /// {
+    ///
+    /// Property Total As %Numeric;
+    ///
+    /// }
+    /// ```
+    #[code = "A2684"]
+    #[severity = Error]
+    #[message = "Only the first superclass passes on its class type; the {class_type} class '{cls}' gives its members only"]
+    LaterSuperclassClassType { cls: String, class_type: String },
     /// The class redeclares a method, property or class parameter that a superclass declares
     /// `[ Final ]`. IRIS refuses to compile the class (`ERROR #5272`). Remove the redeclaration, or
     /// drop `Final` from the superclass's member.
