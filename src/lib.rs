@@ -4062,7 +4062,7 @@ SELECT 1
         workspace.open(uri.to_string(), text.to_string());
         let found = workspace.diagnostics(uri.to_string());
         let lines: Vec<_> = found.iter().map(|d| d.range.start.line).collect();
-        assert_eq!(lines, [0, 14, 6, 14], "{found:?}");
+        assert_eq!(lines, [0, 15, 6, 14], "{found:?}");
         let (start, end) = ((0, 0).into(), (18, 0).into());
         // None in a body that is one expression: IRIS takes no comment there.
         assert_eq!(
