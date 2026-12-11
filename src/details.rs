@@ -920,7 +920,14 @@ fn unused_sql_names(member: &Ranged<cos::Member>, olc: &OLC) -> Vec<bindings::Ra
                 .collect()
         }
     }
+    // Measured on IRIS 2026.2: a tsql or ispl method is a stored procedure under its `SqlName`,
+    // whatever `SqlProc` says.
+    let sql_body = |k: &cos::MethodKeyword| {
+        use cos::MethodLanguage::{ISPL, TSQL};
+        matches!(k, cos::MethodKeyword::Language(v) if matches!(v.value, TSQL(_) | ISPL(_)))
+    };
     match member.deref() {
+        cos::Member::Method(m) if typed(m.keywords.as_ref()).any(sql_body) => vec![],
         cos::Member::Method(m) => of(
             m.keywords.as_ref(),
             |k| matches!(k, cos::MethodKeyword::SqlName(_)),
