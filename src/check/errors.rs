@@ -471,6 +471,28 @@ type_error_kinds! {
         cls: String,
         difference: OverrideDifference,
     },
+    /// The parameter redeclares one a superclass declares and does not repeat its type. The
+    /// superclass's methods read the parameter as the superclass declares it and get this class's
+    /// value. IRIS compiles the class. Write the same `As` type as the superclass, and none where
+    /// it writes none.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.OverrideParameterType Extends %Persistent
+    /// {
+    ///
+    /// Parameter READONLY As BOOLEAN = 1; //! A2764
+    ///
+    /// }
+    /// ```
+    #[code = "A2764"]
+    #[severity = Warning]
+    #[message = "Parameter '{name}' has {has}, but {cls} declares it with {declares}"]
+    OverrideParameterType {
+        name: String,
+        cls: String,
+        has: ParameterType,
+        declares: ParameterType,
+    },
     /// `##super()` calls the superclass's version of the method it appears in, but no superclass
     /// declares a method of that name. A `%DispatchMethod` or a property of that name in a
     /// superclass does not take its place. IRIS reports `MPP5386` when it compiles the class, and
@@ -3482,6 +3504,7 @@ option_fragment! {
     Declared => "declared as '{}'", "undeclared";
     Detail => ": {}", "";
     Expansion => " (`{}`)", "";
+    ParameterType => "type {}", "no type";
 }
 
 /// What replaces a legacy `$ZUTIL` function, if anything.
@@ -3522,6 +3545,10 @@ impl std::fmt::Display for Mode {
         })
     }
 }
+
+/// A parameter's `As` type as written.
+#[derive(Debug)]
+pub struct ParameterType(pub Option<String>);
 
 /// "a superclass of ", for a member found missing on a superclass.
 #[derive(Debug)]

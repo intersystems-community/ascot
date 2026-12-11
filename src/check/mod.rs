@@ -42,8 +42,8 @@ use crate::diagnostic_filter::Place;
 
 pub(crate) use env::{DocumentEnv, Labels, Outputs, WorkspaceEnv, labels_of};
 pub use errors::{
-    ArgCount, Available, Declared, Detail, DynamicGet, InRoutine, OverrideDifference, Suggestions,
-    SuperclassOf, SyntaxScope, TypeErrorKind, TypeParamHint,
+    ArgCount, Available, Declared, Detail, DynamicGet, InRoutine, OverrideDifference,
+    ParameterType, Suggestions, SuperclassOf, SyntaxScope, TypeErrorKind, TypeParamHint,
 };
 pub(crate) use errors::{
     Break, CommaSpace, Expansion, IntoTypeError, IrisLookup, QuasiTypeError, Replacement, TypeError,
@@ -5143,6 +5143,7 @@ fn check_property_or_parameter_declaration(
             diagnostics,
         ),
         MemberKindSpecificDetails::Parameter { as_type, .. } => {
+            let name = &member.name.it;
             if let Some(meta_type) = as_type
                 && !contains_ci(PARAMETER_TYPE_KEYWORDS, meta_type)
             {
@@ -5152,6 +5153,21 @@ fn check_property_or_parameter_declaration(
                         available: Available(PARAMETER_TYPE_KEYWORDS),
                     }
                     .at(member.range)
+                    .into(),
+                );
+            } else if let Some(found) = env.base.overridden::<Parameters>(class_name, name)
+                && let declares = found.member.ty.t
+                && as_type.as_deref().map(str::to_uppercase)
+                    != declares.as_deref().map(str::to_uppercase)
+            {
+                diagnostics.push(
+                    TypeErrorKind::OverrideParameterType {
+                        name: name.clone(),
+                        cls: found.origin,
+                        has: ParameterType(as_type.clone()),
+                        declares: ParameterType(declares),
+                    }
+                    .at(member.name.range)
                     .into(),
                 );
             }
