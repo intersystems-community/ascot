@@ -123,7 +123,9 @@ fn text(ident: &Ident) -> String {
     }
 }
 
-fn subquery<P, S>(query: &Wrap<P, Box<QueryExpressionBodyCore>, S>) -> Source {
+type SubqueryCore = Parenthesized<Box<QueryExpressionBodyCore>>;
+
+fn subquery(query: &SubqueryCore) -> Source {
     match query.wrapped.0.items.first() {
         Some(QueryTermCore::Query(inner)) => subquery(inner),
         Some(QueryTermCore::QuerySpecification(first)) => Source::Subquery(first.range()),
@@ -198,11 +200,15 @@ struct Walker<'r> {
     access: Access,
 }
 
-impl Walker<'_> {
+impl<'r> Walker<'r> {
     fn unchecked<T: Walk + ?Sized>(&mut self, t: &T) {
         let was = std::mem::replace(&mut self.unchecked, true);
         t.walk(self);
         self.unchecked = was;
+    }
+
+    fn checked(&self) -> Option<&'r dyn Resolver> {
+        self.check.filter(|_| !self.unchecked)
     }
 
     // TRUNCATE TABLE's options and LOAD's hints, each taken once (measured on 2026.2).
@@ -247,6 +253,12 @@ impl Walker<'_> {
         let frame = self.frames.pop().expect("a frame was pushed");
         t.walk(self);
         self.frames.push(frame);
+    }
+
+    // The query first: a derived table is not in its own scope.
+    fn derived(&mut self, query: &SubqueryCore, alias: Option<&AliasCore>) {
+        query.walk(self);
+        self.table(subquery(query), alias)
     }
 
     fn table(&mut self, source: Source, alias: Option<&AliasCore>) {
@@ -334,9 +346,7 @@ impl Walker<'_> {
     }
 
     fn column(&mut self, column: &ColumnReferenceCore) {
-        let Some(check) = self.check.filter(|_| !self.unchecked) else {
-            return;
-        };
+        let Some(check) = self.checked() else { return };
         let column = match column {
             ColumnReferenceCore::Str(label, ..) => ColumnRef {
                 qualifier: vec![text(label)],
@@ -422,7 +432,7 @@ impl Walker<'_> {
     }
 
     fn call(&mut self, name: &Ranged<DottedIdent>, args: usize, used: SqlProcedureUse) {
-        if let Some(check) = self.check.filter(|_| !self.unchecked) {
+        if let Some(check) = self.checked() {
             resolve::call(check, &name_of(name), args, used);
         }
     }
@@ -436,9 +446,7 @@ impl Walker<'_> {
         if call.name.dollar.is_none() && !name.ranged.rest.is_empty() {
             return self.call(name, count, SqlProcedureUse::Function);
         }
-        let Some(check) = self.check.filter(|_| !self.unchecked) else {
-            return;
-        };
+        let Some(check) = self.checked() else { return };
         let dollar = if call.name.dollar.is_some() { "$" } else { "" };
         let written = format!("{dollar}{}", text(&name.ranged.head));
         let upper = written.to_uppercase();
