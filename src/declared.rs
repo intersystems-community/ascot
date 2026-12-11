@@ -218,7 +218,7 @@ fn short(class: &str) -> String {
 }
 
 // `{:?}` of a WIT enum is its variant's name, which is how the class syntax spells the value.
-fn spelled<T: std::fmt::Debug>(value: &T) -> String {
+pub(crate) fn spelled<T: std::fmt::Debug>(value: &T) -> String {
     let debug = format!("{value:?}");
     debug.rsplit("::").next().unwrap_or(&debug).to_lowercase()
 }

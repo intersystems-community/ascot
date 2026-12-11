@@ -4779,9 +4779,14 @@ pub(crate) fn check_cls(
     diagnostics.extend(undocumented(&cls.undocumented));
     // A superclass is checked where it is named, like a `##class()` or a declared type; past one
     // nobody can see, a member lookup ends in a hint rather than an error (see `find`).
-    for sup in &cls.extends {
+    for (later, sup) in cls.extends.iter().enumerate() {
         let name = env.base.qualify_class_name(&sup.it, Some(&cls.name.it));
         env.base.check_declared_class(&name, sup.range);
+        if let (1.., Some(Some(class_type))) = (later, env.base.class_type(&name)) {
+            let (cls, class_type) = (name.clone(), crate::declared::spelled(&class_type));
+            let kind = TypeErrorKind::LaterSuperclassClassType { cls, class_type };
+            diagnostics.push(kind.at(sup.range).into());
+        }
         if env.base.is_final(&name) {
             diagnostics.push(
                 TypeErrorKind::FinalClassInherited { cls: name }

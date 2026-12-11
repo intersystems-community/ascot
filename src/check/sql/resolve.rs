@@ -226,64 +226,9 @@ impl<'a> WorkspaceEnv<'a> {
     fn projects_table(&self, cls: &str) -> Option<bool> {
         match self.resolve(cls) {
             Some(Class::Workspace(_, details)) if details.keywords.no_extent => Some(false),
-            _ => self.has_class_type(cls, bindings::ClassType::Persistent),
+            _ => (self.class_type(cls))
+                .map(|class_type| class_type == Some(bindings::ClassType::Persistent)),
         }
-    }
-
-    // `None` when a class nobody can see decides. The class type is the first superclass's
-    // unless the class has its own, whatever `Inheritance` says (IRIS 2026.2).
-    fn has_class_type(&self, cls: &str, class_type: bindings::ClassType) -> Option<bool> {
-        use bindings::ClassType::*;
-        let (mut name, mut seen) = (cls.to_string(), vec![]);
-        while !seen.contains(&name) {
-            match self.resolve(&name) {
-                Some(Class::Workspace(_, details)) => {
-                    if let Some(own) = details.keywords.class_type {
-                        return Some(own == Some(class_type));
-                    }
-                    let Some(first) = details.extends.first() else {
-                        return Some(false);
-                    };
-                    seen.push(name.clone());
-                    name = self.qualify_class_name(&first.it, Some(&name));
-                }
-                // Its class type is the compiled one, inherited already.
-                Some(Class::Iris(info)) => return Some(info.class_type == Some(class_type)),
-                Some(Class::Unknown(_)) | None => {
-                    let known = match name.as_str() {
-                        "%Library.Persistent" => Some(Persistent),
-                        "%Library.SerialObject" => Some(Serial),
-                        "%Library.DataType" => Some(Datatype),
-                        "%Library.RegisteredObject" => None,
-                        _ => return (name == cls).then_some(false),
-                    };
-                    return Some(known == Some(class_type));
-                }
-            }
-        }
-        // A cycle of superclasses.
-        Some(false)
-    }
-
-    // Whether the class's ancestry reaches `%SerialObject`, by name or `ClassType`, or an ancestor
-    // nobody can see, who may: its properties flatten into the table of a class using it.
-    fn is_serial(&self, cls: &str) -> bool {
-        for (name, class) in self.ancestry(cls) {
-            let class_type = match class {
-                Some(Class::Workspace(_, details)) => details.keywords.class_type.flatten(),
-                Some(Class::Iris(info)) => info.class_type,
-                Some(Class::Unknown(_)) | None => {
-                    return name == "%Library.SerialObject"
-                        || (name != cls && name != "%Library.Persistent");
-                }
-            };
-            match class_type {
-                Some(bindings::ClassType::Serial) => return true,
-                Some(_) => return false,
-                None => {}
-            }
-        }
-        false
     }
 
     pub(crate) fn sql_table(&self, schema: &str, table: &str) -> Lookup<Option<Columns>> {
@@ -462,7 +407,8 @@ impl<'a> WorkspaceEnv<'a> {
             return;
         };
         let class = self.qualify_class_name(&c.name, Some(context));
-        if !self.is_serial(&class) {
+        // A class nobody can see may be serial too.
+        if !(self.class_type(&class)).is_none_or(|ty| ty == Some(bindings::ClassType::Serial)) {
             return;
         }
         let (inner, _) = self.property_columns(&class, depth + 1);
@@ -550,8 +496,8 @@ impl<'a> WorkspaceEnv<'a> {
     // projects the member as `Subclass_Member` again.
     fn sql_members(&self, cls: &str) -> Vec<SqlMember> {
         // IRIS 2026.2 projects no stored procedure of a datatype class.
-        let datatype = self.has_class_type(cls, bindings::ClassType::Datatype);
-        if datatype == Some(true) {
+        let class_type = self.class_type(cls);
+        if class_type == Some(Some(bindings::ClassType::Datatype)) {
             return vec![];
         }
         let declared = self.sql_names_declared();
@@ -644,7 +590,7 @@ impl<'a> WorkspaceEnv<'a> {
                         if projected == Some(false) {
                             continue;
                         }
-                        let sure = sure && !maybe && projected.is_some() && datatype.is_some();
+                        let sure = sure && !maybe && projected.is_some() && class_type.is_some();
                         members.push(SqlMember {
                             cls: cls.to_string(),
                             origin: origin.clone(),
