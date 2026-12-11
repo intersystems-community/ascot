@@ -82,6 +82,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | --- | --- |
 | [A1203](A1203.md) | Unreachable: every path before this statement has quit, returned or thrown |
 | [A1368](A1368.md) | Not in a class context; this relies on `$this` being set when it runs |
+| [A1431](A1431.md) | A property of type '{cls}' is no collection: IRIS creates and saves none; declare it 'As list Of' or 'As array Of' a type |
 | [A1817](A1817.md) | Variable '{name}' is already NEW'd; this NEW discards its current value |
 | [A1841](A1841.md) | Method '{name}' overrides {cls}'s {difference} |
 | [A3236](A3236.md) | $CASE without a default raises `<ILLEGAL VALUE>` when no case matches |

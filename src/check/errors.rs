@@ -1032,6 +1032,28 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "{what} is not documented, though IRIS compiles it"]
     UndocumentedSyntax { what: String },
+    /// A property's type is a class of the `%Collection` package, such as `%Collection.ListOfDT`.
+    /// IRIS uses these classes for the collection it makes of a property declared
+    /// `As list Of Type` or `As array Of Type`, and its documentation says not to name them as a
+    /// property's type. IRIS compiles the class, but the property is no collection: it is empty
+    /// in a new object, so `Colors.Insert` raises `<INVALID OREF>`, and `%Save` stores nothing
+    /// of a collection assigned to it. Declare the property `As list Of Type` or
+    /// `As array Of Type`.
+    ///
+    /// ```objectscript
+    /// Class Demo.Palette Extends %Persistent
+    /// {
+    ///
+    /// Property Colors As %Collection.ListOfDT; //! A1431
+    ///
+    /// Property Names As list Of %String;
+    ///
+    /// }
+    /// ```
+    #[code = "A1431"]
+    #[severity = Warning]
+    #[message = "A property of type '{cls}' is no collection: IRIS creates and saves none; declare it 'As list Of' or 'As array Of' a type"]
+    CollectionClassAsPropertyType { cls: String },
     /// A property's type carries a parameter the type class does not declare. The `( ... )` after
     /// the type sets property parameters, such as `MAXLEN` of `%String`. The name is misspelled, or
     /// it is a property keyword, which belongs in the `[ ... ]` list. IRIS refuses to compile the

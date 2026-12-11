@@ -4914,6 +4914,18 @@ pub(crate) fn check_cls(
         for written in &member.type_names {
             let name = env.base.qualify_class_name(&written.it, Some(&cls.name.it));
             env.base.check_declared_class(&name, written.range);
+            if matches!(
+                &member.kind,
+                MemberKindSpecificDetails::Property {
+                    collection: None,
+                    cardinality: None,
+                    ..
+                }
+            ) && name.starts_with("%Collection.")
+            {
+                let kind = TypeErrorKind::CollectionClassAsPropertyType { cls: name };
+                diagnostics.push(kind.at(written.range).into());
+            }
         }
         let name = &member.name.it;
         let (kind, origin) = match MemberNs::of(&member.kind) {
