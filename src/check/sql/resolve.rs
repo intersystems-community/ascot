@@ -19,7 +19,7 @@ use crate::check::types::{ClsOrIns, Ty};
 use crate::details::{ClassDetails, MemberKindSpecificDetails, MemberNs, Positions};
 use crate::{DocKind, sql_schema};
 
-use super::{ColumnRef, Frame, Hosts, Name, Resolver, Source, Subquery, TableRef};
+use super::{ColumnRef, Frame, FromItem, Hosts, Name, Resolver, Source, Subquery, TableRef};
 use tygr_objectscript::cos::CodeMode;
 use tygr_objectscript::sql::SQL;
 use tygr_objectscript::sql::desugar::Desugar;
@@ -857,13 +857,6 @@ pub(super) fn labeled(table: &TableRef, label: &[String]) -> bool {
     }
 }
 
-fn has_column(columns: &Columns, name: &str) -> bool {
-    columns
-        .names
-        .iter()
-        .any(|column| column.eq_ignore_ascii_case(name))
-}
-
 // `%ID` and the other `%` pseudo-columns, and the class name column every table has.
 fn pseudo_column(name: &str) -> bool {
     name.starts_with('%') || name.eq_ignore_ascii_case("x__classname")
@@ -1048,22 +1041,13 @@ pub(super) fn call(check: &dyn Resolver, name: &Name, args: usize, used: SqlProc
     check.report(kind, &name.range);
 }
 
-// The subqueries a column may be of: the one its label names, else the innermost query's.
-pub(super) fn subqueries(frames: &[Frame], column: &ColumnRef) -> Vec<Subquery> {
-    let named = |table: &TableRef| column.qualifier.is_empty() || labeled(table, &column.qualifier);
-    let tables = |frame: &&Frame| frame.tables.iter().any(|(table, _)| named(table));
-    let frame = frames.iter().rev().find(tables);
-    (frame.into_iter().flat_map(|frame| &frame.tables))
-        .filter_map(|(table, _)| match &table.source {
-            Source::Subquery(at) if named(table) => Some((at.clone(), table.alias.clone())),
-            _ => None,
-        })
-        .collect()
-}
-
-// A label naming no table in scope, or a field no table of a frame has, the innermost frame
-// first, where every table's columns are known.
-pub(super) fn column_issue(frames: &[Frame], column: &ColumnRef) -> Option<TypeErrorKind> {
+// The issue with a column and the subqueries its message names: a label naming no table in
+// scope, or a field that no table it may be of has, the innermost frame's tables first, where
+// every table's columns are known.
+pub(super) fn column_issue(
+    frames: &[Frame],
+    column: &ColumnRef,
+) -> Option<(TypeErrorKind, Vec<Subquery>)> {
     // A statement's frame holds its first branch's names for the trailing `ORDER BY`, which is
     // checked in it; a branch under it does not see them.
     let frames: Vec<&Frame> = (frames.iter().rev().enumerate())
@@ -1073,59 +1057,63 @@ pub(super) fn column_issue(frames: &[Frame], column: &ColumnRef) -> Option<TypeE
     if frames.iter().all(|frame| frame.tables.is_empty()) {
         return None;
     }
-    if !column.qualifier.is_empty() {
-        let found = (frames.iter()).find_map(|frame| {
-            (frame.tables.iter()).find(|(table, _)| labeled(table, &column.qualifier))
-        });
-        let Some((_, columns)) = found else {
-            return Some(TypeErrorKind::SqlLabelNotFound {
-                label: column.qualifier.join("."),
-            });
+    let label = column.qualifier.join(".");
+    // The tables it may be of, the nearest first: the labelled one, else each frame's, which
+    // its select aliases stand beside.
+    let scopes: Vec<(&[FromItem], &[String])> = if column.qualifier.is_empty() {
+        (frames.iter())
+            .map(|frame| (&frame.tables[..], &frame.aliases[..]))
+            .collect()
+    } else {
+        let labeled = |(table, _): &&FromItem| labeled(table, &column.qualifier);
+        match frames.iter().flat_map(|frame| &frame.tables).find(labeled) {
+            Some(table) => vec![(std::slice::from_ref(table), &[])],
+            None => return Some((TypeErrorKind::SqlLabelNotFound { label }, vec![])),
+        }
+    };
+    let name = column.name.as_ref().filter(|name| !pseudo_column(name))?;
+    let text = |tables: &[FromItem]| match column.qualifier.is_empty() {
+        true => tables_text(tables),
+        false => label.clone(),
+    };
+    let issue = |kind, tables: &[FromItem]| {
+        let subquery = |(table, _): &FromItem| match &table.source {
+            Source::Subquery(at) => Some((at.clone(), table.alias.clone())),
+            _ => None,
         };
-        let (Some(name), Some(columns)) = (&column.name, columns) else {
-            return None;
-        };
-        return field_issue(columns, name, &column.qualifier.join("."));
-    }
-    let name = column.name.as_ref()?;
-    if pseudo_column(name) {
-        return None;
-    }
-    for frame in &frames {
-        if frame
-            .aliases
-            .iter()
-            .any(|alias| alias.eq_ignore_ascii_case(name))
+        Some((kind, tables.iter().filter_map(subquery).collect()))
+    };
+    for &(tables, aliases) in &scopes {
+        let columns = || tables.iter().map(|(_, columns)| columns.as_ref());
+        let has = |columns: &Columns| (columns.names.iter()).any(|c| c.eq_ignore_ascii_case(name));
+        if aliases.iter().any(|alias| alias.eq_ignore_ascii_case(name))
+            || columns().any(|columns| columns.is_none_or(has))
         {
             return None;
         }
-        let mut incomplete = false;
-        for (_, columns) in &frame.tables {
-            let Some(columns) = columns else {
-                return None;
-            };
-            if has_column(columns, name) {
-                return None;
-            }
-            incomplete |= !columns.complete;
-        }
-        if incomplete {
-            let what = format!("the field '{name}' in {}", tables_text(frame));
-            return Some(TypeErrorKind::SqlUnconfirmed { what });
+        if columns().flatten().any(|columns| !columns.complete) {
+            let what = format!("the field '{name}' in {}", text(tables));
+            return issue(TypeErrorKind::SqlUnconfirmed { what }, tables);
         }
     }
-    let columns = (frames.iter().flat_map(|frame| &frame.tables))
+    let columns = (scopes.iter().flat_map(|(tables, _)| *tables))
         .filter_map(|(_, columns)| columns.as_ref())
         .flat_map(|columns| columns.names.iter().map(String::as_str));
-    Some(TypeErrorKind::SqlFieldNotFound {
-        field: name.clone(),
-        tables: tables_text(frames[0]),
+    let field = TypeErrorKind::SqlFieldNotFound {
+        field: match column.qualifier.is_empty() {
+            true => name.clone(),
+            false => format!("{label}.{name}"),
+        },
+        tables: text(scopes[0].0),
         suggestions: Suggestions(top_similar(name, columns, 5)),
-    })
+    };
+    // A query without a `FROM` is named with no table and points at the nearest query's.
+    let nearest = (scopes.iter()).find_map(|&(tables, _)| Some(tables).filter(|t| !t.is_empty()));
+    issue(field, nearest.unwrap_or_default())
 }
 
-fn tables_text(frame: &Frame) -> String {
-    let names: Vec<String> = (frame.tables.iter())
+fn tables_text(tables: &[FromItem]) -> String {
+    let names: Vec<String> = (tables.iter())
         .map(|(table, _)| match &table.source {
             Source::Table(name) => name.parts.join("."),
             // A subquery goes by its alias.
@@ -1133,21 +1121,4 @@ fn tables_text(frame: &Frame) -> String {
         })
         .collect();
     names.join(", ")
-}
-
-fn field_issue(columns: &Columns, name: &str, table: &str) -> Option<TypeErrorKind> {
-    if has_column(columns, name) || pseudo_column(name) {
-        None
-    } else if columns.complete {
-        let columns = columns.names.iter().map(String::as_str);
-        Some(TypeErrorKind::SqlFieldNotFound {
-            field: format!("{table}.{name}"),
-            tables: table.to_string(),
-            suggestions: Suggestions(top_similar(name, columns, 5)),
-        })
-    } else {
-        Some(TypeErrorKind::SqlUnconfirmed {
-            what: format!("the field '{name}' in {table}"),
-        })
-    }
 }

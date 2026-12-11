@@ -38,13 +38,16 @@ pub(crate) struct Hosts {
 // they are known, the CTEs of a `WITH`, and the select aliases.
 #[derive(Default)]
 pub(crate) struct Frame {
-    pub tables: Vec<(TableRef, Option<Columns>)>,
+    pub tables: Vec<FromItem>,
     pub ctes: Vec<(String, Source)>,
     pub aliases: Vec<String>,
     // A `SELECT` statement around its branches: it takes the first branch's names, which its
     // trailing `ORDER BY` sees and the other branches don't.
     pub branches: bool,
 }
+
+// A `FROM` item with its table's columns, when they are known.
+pub(crate) type FromItem = (TableRef, Option<Columns>);
 
 #[derive(Clone)]
 pub(crate) struct TableRef {
@@ -361,8 +364,7 @@ impl Walker<'_> {
                 &column.range,
             );
         }
-        if let Some(kind) = resolve::column_issue(&self.frames, &column) {
-            let subqueries = resolve::subqueries(&self.frames, &column);
+        if let Some((kind, subqueries)) = resolve::column_issue(&self.frames, &column) {
             check.report_at(kind, &column.range, &subqueries);
         }
     }
