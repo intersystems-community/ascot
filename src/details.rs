@@ -242,6 +242,14 @@ pub(crate) struct ClassKeywords {
     pub(crate) sql_row_id_name: Option<String>,
 }
 
+// A SQL keyword of a method or class query that has no effect: `SqlName` where no stored procedure
+// is projected, `Not SqlProc` on a method of a language that is always projected.
+#[derive(Clone, Copy)]
+pub enum UnusedSqlKeyword {
+    SqlName,
+    NotSqlProc(bindings::Language),
+}
+
 // A keyword list entry that is no keyword of its declaration as written.
 pub struct KeywordIssue {
     pub entry: String,
@@ -266,8 +274,8 @@ pub struct MemberDetails {
     pub keyword_issues: Vec<WithRange<KeywordIssue>>,
     // Forms the documentation doesn't give, which IRIS compiles; `check_cls` reports them.
     pub undocumented: Vec<WithRange<String>>,
-    // Its `SqlName` entries when it has no `SqlProc`; `check_cls` reports them.
-    pub unused_sql_names: Vec<bindings::Range>,
+    // Its SQL keywords that have no effect; `check_cls` reports them.
+    pub unused_sql_keywords: Vec<WithRange<UnusedSqlKeyword>>,
     pub type_names: Vec<WithRange<String>>,
     pub kind: MemberKindSpecificDetails,
 }
@@ -836,11 +844,37 @@ impl TryFrom<&str> for ClassDetails {
             headers.push(olc.span(member.start, member.start + member.header_len()));
             let range = olc.range(&member);
             let undocumented_member = undocumented_in(&member, &olc);
-            let unused_sql_names = unused_sql_names(&member, &olc);
+            let [sql_names, not_sql_procs] = sql_entries(&member, &olc);
             let type_names = type_names(&member, &olc);
             let final_ = is_final(&member);
             let (name, deprecated, keyword_issues) = header(&member, keywords.deprecated, &olc);
-            let kind = process_member(&olc, src, member, class_procedure_block);
+            let mut kind = process_member(&olc, src, member, class_procedure_block);
+            // Measured on IRIS 2026.2: a tsql or ispl method is a stored procedure, whatever
+            // `SqlProc` says.
+            let (sql_body, projected) = match &mut kind {
+                MemberKindSpecificDetails::MethodOrClassMethod(m) => {
+                    use bindings::Language::{Ispl, Tsql};
+                    let language = m.language.or(keywords.language);
+                    let sql_body = language.filter(|language| matches!(language, Tsql | Ispl));
+                    if sql_body.is_some() {
+                        m.sql.get_or_insert_default().procedure = true;
+                    }
+                    (sql_body, m.sql.as_ref().is_some_and(|sql| sql.procedure))
+                }
+                MemberKindSpecificDetails::Query { sql, .. } => {
+                    (None, sql.as_ref().is_some_and(|sql| sql.procedure))
+                }
+                _ => (None, false),
+            };
+            let unused = |ranges: Vec<bindings::Range>, keyword| {
+                let unused = ranges.into_iter();
+                unused.map(|range| WithRange::new(keyword, range)).collect()
+            };
+            let unused_sql_keywords = match sql_body {
+                Some(language) => unused(not_sql_procs, UnusedSqlKeyword::NotSqlProc(language)),
+                None if projected => vec![],
+                None => unused(sql_names, UnusedSqlKeyword::SqlName),
+            };
             members.insert(WithRange {
                 it: MemberDetails {
                     name,
@@ -849,7 +883,7 @@ impl TryFrom<&str> for ClassDetails {
                     final_,
                     keyword_issues,
                     undocumented: undocumented_member,
-                    unused_sql_names,
+                    unused_sql_keywords,
                     type_names,
                     kind,
                 },
@@ -902,51 +936,31 @@ fn undocumented_in(member: &Ranged<cos::Member>, olc: &OLC) -> Vec<WithRange<Str
     }
 }
 
-// The `SqlName` entries of a method or query that `SqlProc` doesn't project as a stored procedure.
-fn unused_sql_names(member: &Ranged<cos::Member>, olc: &OLC) -> Vec<bindings::Range> {
+// The `SqlName` entries of a method or query, and its `Not SqlProc` entries.
+fn sql_entries(member: &Ranged<cos::Member>, olc: &OLC) -> [Vec<bindings::Range>; 2] {
     fn of<K: Grammar>(
         keywords: Option<&KeywordList<FailableKeyword<K>>>,
-        is_sql_name: fn(&K) -> bool,
-        sql_proc: fn(&K) -> Option<bool>,
+        wanted: fn(&K) -> bool,
         olc: &OLC,
     ) -> Vec<bindings::Range> {
-        if typed(keywords).filter_map(sql_proc).last() == Some(true) {
-            vec![]
-        } else {
-            let entries = keywords.into_iter().flat_map(KeywordList::items);
-            entries
-                .filter(|entry| (****entry).as_ref().left().is_some_and(is_sql_name))
-                .map(|entry| olc.span(entry.start, entry.start + entry.print().trim_end().len()))
-                .collect()
-        }
+        let entries = keywords.into_iter().flat_map(KeywordList::items);
+        entries
+            .filter(|entry| (****entry).as_ref().left().is_some_and(wanted))
+            .map(|entry| olc.span(entry.start, entry.start + entry.print().trim_end().len()))
+            .collect()
     }
-    // Measured on IRIS 2026.2: a tsql or ispl method is a stored procedure under its `SqlName`,
-    // whatever `SqlProc` says.
-    let sql_body = |k: &cos::MethodKeyword| {
-        use cos::MethodLanguage::{ISPL, TSQL};
-        matches!(k, cos::MethodKeyword::Language(v) if matches!(v.value, TSQL(_) | ISPL(_)))
-    };
     match member.deref() {
-        cos::Member::Method(m) if typed(m.keywords.as_ref()).any(sql_body) => vec![],
-        cos::Member::Method(m) => of(
-            m.keywords.as_ref(),
-            |k| matches!(k, cos::MethodKeyword::SqlName(_)),
-            |k| match k {
-                cos::MethodKeyword::SqlProc(flag) => Some(flag.is_set()),
-                _ => None,
-            },
-            olc,
-        ),
-        cos::Member::Query(q) => of(
-            q.keywords.as_ref(),
-            |k| matches!(k, cos::QueryKeyword::SqlName(_)),
-            |k| match k {
-                cos::QueryKeyword::SqlProc(flag) => Some(flag.is_set()),
-                _ => None,
-            },
-            olc,
-        ),
-        _ => vec![],
+        cos::Member::Method(m) => [
+            |k: &_| matches!(k, cos::MethodKeyword::SqlName(_)),
+            |k: &_| matches!(k, cos::MethodKeyword::SqlProc(flag) if !flag.is_set()),
+        ]
+        .map(|wanted| of(m.keywords.as_ref(), wanted, olc)),
+        cos::Member::Query(q) => [
+            |k: &_| matches!(k, cos::QueryKeyword::SqlName(_)),
+            |k: &_| matches!(k, cos::QueryKeyword::SqlProc(flag) if !flag.is_set()),
+        ]
+        .map(|wanted| of(q.keywords.as_ref(), wanted, olc)),
+        _ => [vec![], vec![]],
     }
 }
 

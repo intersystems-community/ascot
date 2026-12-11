@@ -986,9 +986,10 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "'{entry}' is not a class keyword as written, though IRIS compiles it"]
     UnrecognizedClassKeyword { entry: String },
-    /// A method or class query has `SqlName` but not `SqlProc`. `SqlName` names the stored
-    /// procedure that `SqlProc` projects, so without `SqlProc` it has no effect: IRIS compiles the
-    /// class, but `CALL Demo.SayHello('Ann')` fails with SQLCODE -428, as no such procedure exists.
+    /// A SQL keyword of a method or class query changes nothing. IRIS compiles the class.
+    ///
+    /// `SqlName` names the stored procedure that `SqlProc` projects, so without `SqlProc` it has
+    /// no effect: `CALL Demo.SayHello('Ann')` fails with SQLCODE -428, as no such procedure exists.
     /// Add `SqlProc` to make the method or query callable from SQL, or delete `SqlName`.
     ///
     /// ```objectscript
@@ -1002,10 +1003,26 @@ type_error_kinds! {
     ///
     /// }
     /// ```
+    ///
+    /// A class method written in `tsql` or `ispl` is a stored procedure with or without `SqlProc`,
+    /// so `Not SqlProc` does not hide it: `CALL Demo.Answer()` runs the method. Delete
+    /// `Not SqlProc`.
+    ///
+    /// ```objectscript
+    /// Class Demo.Numbers
+    /// {
+    ///
+    /// ClassMethod Answer() As %Integer [ Language = tsql, Not SqlProc ] //! A3962
+    /// {
+    ///     RETURN 42
+    /// }
+    ///
+    /// }
+    /// ```
     #[code = "A3962"]
     #[severity = Warning]
-    #[message = "SqlName has no effect without SqlProc: IRIS projects no stored procedure to name"]
-    SqlNameWithoutSqlProc,
+    #[message = "{keyword} has no effect {reason}"]
+    SqlKeywordWithoutEffect { keyword: &'static str, reason: String },
     /// A name beginning with `_`, in the form `_txtStatus`, `_txtStatus.Text` or
     /// `_frmMain!txtStatus.Text`, is a Caché Direct callback to a control of a Visual Basic client.
     /// IRIS compiles the line but has no such client, so the line raises `<_CALLBACK SYNTAX>` when
