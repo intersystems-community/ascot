@@ -5142,7 +5142,7 @@ fn check_property_or_parameter_declaration(
             ty.as_ref().map(|ty| (ty, member.range)),
             diagnostics,
         ),
-        MemberKindSpecificDetails::Parameter { as_type, .. } => {
+        MemberKindSpecificDetails::Parameter { default, as_type } => {
             let name = &member.name.it;
             if let Some(meta_type) = as_type
                 && !contains_ci(PARAMETER_TYPE_KEYWORDS, meta_type)
@@ -5170,6 +5170,34 @@ fn check_property_or_parameter_declaration(
                     .at(member.name.range)
                     .into(),
                 );
+            }
+            let meta_type = as_type.as_deref().map(str::to_uppercase);
+            let value = default.as_ref().filter(|value| !value.it.starts_with('{'));
+            if let (Some(meta_type), Some(value)) = (meta_type.as_deref(), value) {
+                let number = (value.it.bytes())
+                    .all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b))
+                    && value.it.parse::<f64>().is_ok();
+                // What the InterSystems language server takes for each type.
+                let wanted = match meta_type {
+                    "STRING" | "CLASSNAME" | "COSEXPRESSION" => {
+                        (!value.it.starts_with('"')).then_some("a quoted string")
+                    }
+                    "INTEGER" => (!number).then_some("a number"),
+                    "BOOLEAN" => (!matches!(&*value.it, "0" | "1")).then_some("0 or 1"),
+                    _ => None,
+                };
+                if let Some(wanted) = wanted {
+                    diagnostics.push(
+                        TypeErrorKind::ParameterValueType {
+                            name: name.clone(),
+                            meta_type: meta_type.to_string(),
+                            value: value.it.clone(),
+                            wanted,
+                        }
+                        .at(value.range)
+                        .into(),
+                    );
+                }
             }
         }
         _ => {}

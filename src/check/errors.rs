@@ -493,6 +493,31 @@ type_error_kinds! {
         has: ParameterType,
         declares: ParameterType,
     },
+    /// The parameter's value is not what its `As` type holds: `STRING`, `CLASSNAME` and
+    /// `COSEXPRESSION` take a string in quotes, `INTEGER` a number and `BOOLEAN` `0` or `1`. A
+    /// value in braces, which IRIS computes when it compiles the class, is not checked. IRIS
+    /// compiles the class and keeps the value as written, so code that reads the parameter gets a
+    /// value of another type than the declaration promises. Change the value or the type.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.ParameterValueType Extends %RegisteredObject
+    /// {
+    ///
+    /// Parameter LIMIT As INTEGER = "ten"; //! A5127
+    ///
+    /// Parameter TITLE As STRING = 5; //! A5127
+    ///
+    /// }
+    /// ```
+    #[code = "A5127"]
+    #[severity = Warning]
+    #[message = "Parameter '{name}' is {meta_type}, but its value {value} is not {wanted}"]
+    ParameterValueType {
+        name: String,
+        meta_type: String,
+        value: String,
+        wanted: &'static str,
+    },
     /// `##super()` calls the superclass's version of the method it appears in, but no superclass
     /// declares a method of that name. A `%DispatchMethod` or a property of that name in a
     /// superclass does not take its place. IRIS reports `MPP5386` when it compiles the class, and

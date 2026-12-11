@@ -94,6 +94,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A4418](A4418.md) | {call} is a legacy $ZUTIL call{replacement} |
 | [A4476](A4476.md) | Output formal argument '{name}' is never assigned |
 | [A4718](A4718.md) | Cannot find member '{mem}' in {cls}, an abstract class whose subclass here may have it{suggestions} |
+| [A5127](A5127.md) | Parameter '{name}' is {meta_type}, but its value {value} is not {wanted} |
 | [A5156](A5156.md) | ${function} is documented to take at most {documented} argument(s), but was given {given}; IRIS tolerates the extra |
 | [A5579](A5579.md) | Passing {actual} argument to '{name}', which is {wanted} formal argument |
 | [A5718](A5718.md) | Variable '{name}' is assigned but never read |
