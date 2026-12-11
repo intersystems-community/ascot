@@ -235,7 +235,7 @@ impl From<&details::MemberKindSpecificDetails> for wit_bind::MemberKind {
                 ..
             } => {
                 let multidimensional = *multidimensional;
-                let sql_field_name = sql_field_name.clone();
+                let sql_field_name = sql_field_name.as_ref().map(|name| name.it.clone());
                 // A `many`/`children` relationship was read as the collection of the related
                 // objects (see `details`); reported as the relationship it is.
                 if cardinality.is_some() {
@@ -379,7 +379,7 @@ impl From<&details::ClassDetails> for wit_bind::ClassInfo {
             language: k.language,
             procedure_block: k.procedure_block,
             property_class: k.property_class.clone(),
-            sql_table_name: k.sql_table_name.clone(),
+            sql_table_name: k.sql_table_name.as_ref().map(|name| name.it.clone()),
             sql_row_id_name: k.sql_row_id_name.clone(),
         }
     }

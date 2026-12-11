@@ -4795,6 +4795,16 @@ pub(crate) fn check_cls(
             );
         }
     }
+    let persistent = Some(Some(bindings::ClassType::Persistent));
+    let persistent = env.base.class_type(&cls.name.it) == persistent;
+    if persistent && !cls.keywords.no_extent {
+        let short = cls.name.it.rsplit('.').next().unwrap_or_default();
+        let mut range = cls.name.range;
+        range.start.character = range.end.character - short.len() as u32;
+        let short = WithRange::new(short.to_string(), range);
+        let table = &cls.keywords.sql_table_name;
+        diagnostics.extend(sql_reserved_name("Class", "SqlTableName", &short, table));
+    }
     // Available to every class without an explicit `Include` (see `CLASS_IMPLICIT_INCLUDES`) --
     // resolved silently (no diagnostic on failure, unlike an explicit `Include`).
     let mut macro_definitions = env.base.implicit_class_definitions();
@@ -4942,6 +4952,16 @@ pub(crate) fn check_cls(
             MemberKindSpecificDetails::Query { normal_args, .. } => {
                 check_argument_order(style, normal_args, &mut diagnostics)
             }
+            MemberKindSpecificDetails::Property {
+                multidimensional: false,
+                transient: false,
+                sql_field_name,
+                cardinality: None | Some(bindings::Cardinality::One | bindings::Cardinality::Parent),
+                ..
+            } if persistent => {
+                let (name, field) = (&member.name, sql_field_name);
+                diagnostics.extend(sql_reserved_name("Property", "SqlFieldName", name, field));
+            }
             _ => {}
         }
         // A missing `Include` (already reported once above) commonly leaves some macro
@@ -5029,6 +5049,25 @@ fn check_argument_order(
             );
         }
     }
+}
+
+// The warning for the name SQL gets, `given` by `keyword` or else `own`, when SQL reserves it.
+fn sql_reserved_name(
+    what: &str,
+    keyword: &str,
+    own: &WithRange<String>,
+    given: &Option<WithRange<String>>,
+) -> Option<bindings::Diagnostic> {
+    let (what, name, advice) = match given {
+        Some(given) => (keyword, given, String::new()),
+        None => (what, own, format!("; set {keyword} to avoid that")),
+    };
+    let reserved = tygr_objectscript::sql::is_sql_reserved_keyword(&name.it.to_uppercase());
+    reserved.then(|| {
+        let (what, range, name) = (what.to_string(), name.range, name.it.clone());
+        let kind = TypeErrorKind::SqlReservedName { what, name, advice };
+        kind.at(range).into()
+    })
 }
 
 fn check_property_or_parameter_declaration(
