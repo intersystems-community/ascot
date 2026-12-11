@@ -409,13 +409,7 @@ impl<'a> WorkspaceEnv<'a> {
         };
         let class = self.qualify_class_name(&c.name, Some(context));
         // A class nobody can see may be serial too.
-        let serial =
-            (self.class_type(&class)).is_none_or(|ty| ty == Some(bindings::ClassType::Serial));
-        // A class stored by `%Library.CompleteCustomStorage` (`%RelationshipObject`,
-        // `%ListOfDataTypes`, their subclasses) is one column (IRIS 2026.2: SQLCODE -29).
-        let custom =
-            (self.ancestry(&class)).any(|(name, _)| name == "%Library.CompleteCustomStorage");
-        if !serial || custom {
+        if !(self.class_type(&class)).is_none_or(|ty| ty == Some(bindings::ClassType::Serial)) {
             return;
         }
         let (inner, _) = self.property_columns(&class, depth + 1);
