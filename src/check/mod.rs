@@ -4911,6 +4911,9 @@ pub(crate) fn check_cls(
         for issue in &member.keyword_issues {
             diagnostics.push(member_keyword_issue(member, issue).into());
         }
+        for range in &member.unused_sql_names {
+            diagnostics.push(TypeErrorKind::SqlNameWithoutSqlProc.at(*range).into());
+        }
         for written in &member.type_names {
             let name = env.base.qualify_class_name(&written.it, Some(&cls.name.it));
             env.base.check_declared_class(&name, written.range);

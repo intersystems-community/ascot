@@ -89,6 +89,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A3372](A3372.md) | '{name}' is not a parameter of {class}, the type of {of}{hint} |
 | [A3717](A3717.md) | Class '{name}' is also declared in {other_uri} |
 | [A3904](A3904.md) | The macro '{name}' is defined in the body of method '{method}', which only the methods compiled after it see |
+| [A3962](A3962.md) | SqlName has no effect without SqlProc: IRIS projects no stored procedure to name |
 | [A4344](A4344.md) | An error here re-enters the handler {var} still names |
 | [A4418](A4418.md) | {call} is a legacy $ZUTIL call{replacement} |
 | [A4476](A4476.md) | Output formal argument '{name}' is never assigned |

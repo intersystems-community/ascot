@@ -266,6 +266,8 @@ pub struct MemberDetails {
     pub keyword_issues: Vec<WithRange<KeywordIssue>>,
     // Forms the documentation doesn't give, which IRIS compiles; `check_cls` reports them.
     pub undocumented: Vec<WithRange<String>>,
+    // Its `SqlName` entries when it has no `SqlProc`; `check_cls` reports them.
+    pub unused_sql_names: Vec<bindings::Range>,
     pub type_names: Vec<WithRange<String>>,
     pub kind: MemberKindSpecificDetails,
 }
@@ -834,6 +836,7 @@ impl TryFrom<&str> for ClassDetails {
             headers.push(olc.span(member.start, member.start + member.header_len()));
             let range = olc.range(&member);
             let undocumented_member = undocumented_in(&member, &olc);
+            let unused_sql_names = unused_sql_names(&member, &olc);
             let type_names = type_names(&member, &olc);
             let final_ = is_final(&member);
             let (name, deprecated, keyword_issues) = header(&member, keywords.deprecated, &olc);
@@ -846,6 +849,7 @@ impl TryFrom<&str> for ClassDetails {
                     final_,
                     keyword_issues,
                     undocumented: undocumented_member,
+                    unused_sql_names,
                     type_names,
                     kind,
                 },
@@ -894,6 +898,47 @@ fn undocumented_in(member: &Ranged<cos::Member>, olc: &OLC) -> Vec<WithRange<Str
             ),
             olc.range(member),
         )],
+        _ => vec![],
+    }
+}
+
+// The `SqlName` entries of a method or query that `SqlProc` doesn't project as a stored procedure.
+fn unused_sql_names(member: &Ranged<cos::Member>, olc: &OLC) -> Vec<bindings::Range> {
+    fn of<K: Grammar>(
+        keywords: Option<&KeywordList<FailableKeyword<K>>>,
+        is_sql_name: fn(&K) -> bool,
+        sql_proc: fn(&K) -> Option<bool>,
+        olc: &OLC,
+    ) -> Vec<bindings::Range> {
+        if typed(keywords).filter_map(sql_proc).last() == Some(true) {
+            vec![]
+        } else {
+            let entries = keywords.into_iter().flat_map(KeywordList::items);
+            entries
+                .filter(|entry| (****entry).as_ref().left().is_some_and(is_sql_name))
+                .map(|entry| olc.span(entry.start, entry.start + entry.print().trim_end().len()))
+                .collect()
+        }
+    }
+    match member.deref() {
+        cos::Member::Method(m) => of(
+            m.keywords.as_ref(),
+            |k| matches!(k, cos::MethodKeyword::SqlName(_)),
+            |k| match k {
+                cos::MethodKeyword::SqlProc(flag) => Some(flag.is_set()),
+                _ => None,
+            },
+            olc,
+        ),
+        cos::Member::Query(q) => of(
+            q.keywords.as_ref(),
+            |k| matches!(k, cos::QueryKeyword::SqlName(_)),
+            |k| match k {
+                cos::QueryKeyword::SqlProc(flag) => Some(flag.is_set()),
+                _ => None,
+            },
+            olc,
+        ),
         _ => vec![],
     }
 }
