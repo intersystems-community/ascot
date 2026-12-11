@@ -40,6 +40,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A5268](A5268.md) | {function} takes no by-reference argument |
 | [A5272](A5272.md) | Cannot change final {kind} '{name}' of {cls} |
 | [A5431](A5431.md) | A Caché Direct callback raises `<_CALLBACK SYNTAX>`: IRIS has no client to call |
+| [A5491](A5491.md) | A relationship's class must be persistent, and '{cls}' is a {class_type} class, which IRIS refuses (ERROR #5491) |
 | [A5523](A5523.md) | Too many arguments: the callee takes {takes} |
 | [A5789](A5789.md) | CONTINUE is not within a loop |
 | [A5967](A5967.md) | {source} is incompatible with {target} |

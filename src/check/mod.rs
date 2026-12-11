@@ -4914,6 +4914,18 @@ pub(crate) fn check_cls(
         for written in &member.type_names {
             let name = env.base.qualify_class_name(&written.it, Some(&cls.name.it));
             env.base.check_declared_class(&name, written.range);
+            use bindings::ClassType::{Datatype, Serial, Stream};
+            if let MemberKindSpecificDetails::Property {
+                cardinality: Some(_),
+                ..
+            } = &member.kind
+                && let Some(Some(class_type @ (Serial | Datatype | Stream))) =
+                    env.base.class_type(&name)
+            {
+                let (cls, class_type) = (name.clone(), crate::declared::spelled(&class_type));
+                let kind = TypeErrorKind::RelationshipClassNotPersistent { cls, class_type };
+                diagnostics.push(kind.at(written.range).into());
+            }
         }
         let name = &member.name.it;
         let (kind, origin) = match MemberNs::of(&member.kind) {

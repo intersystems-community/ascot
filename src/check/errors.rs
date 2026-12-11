@@ -382,6 +382,32 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Only the first superclass passes on its class type; the {class_type} class '{cls}' gives its members only"]
     LaterSuperclassClassType { cls: String, class_type: String },
+    /// A relationship names a serial, datatype or stream class. A relationship connects two
+    /// persistent objects, so IRIS refuses to compile the class (`ERROR #5491`). Name a persistent
+    /// class, or declare a property instead: `Property Home As Demo.Address` embeds the serial
+    /// object.
+    ///
+    /// ```objectscript
+    /// Class Demo.Address Extends %SerialObject
+    /// {
+    ///
+    /// Property City As %String;
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Person Extends %Persistent
+    /// {
+    ///
+    /// Relationship Home As Demo.Address [ Cardinality = one, Inverse = Residents ]; //! A5491
+    ///
+    /// }
+    /// ```
+    #[code = "A5491"]
+    #[severity = Error]
+    #[message = "A relationship's class must be persistent, and '{cls}' is a {class_type} class, which IRIS refuses (ERROR #5491)"]
+    RelationshipClassNotPersistent { cls: String, class_type: String },
     /// The class redeclares a method, property or class parameter that a superclass declares
     /// `[ Final ]`. IRIS refuses to compile the class (`ERROR #5272`). Remove the redeclaration, or
     /// drop `Final` from the superclass's member.
