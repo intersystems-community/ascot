@@ -525,7 +525,10 @@ impl CheckExprInner for cos::FunctionCall {
                 check_out_var(env, flow, opt_arg(val), "%String")?;
                 Ok(Ty::from("%Integer").into())
             }
-            FunctionCall::MV(c) => check_mv_call(env, flow, c),
+            FunctionCall::MV(c) => {
+                let _ = c.record.to_ty(env, flow)?;
+                check_mv_call(env, flow, &c.rest)
+            }
             FunctionCall::Method {
                 args:
                     MethodArgs {
@@ -753,21 +756,18 @@ fn check_set_fun<'a, C>(
 fn check_set_expr_fun<'a, C>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-    base: &Ranged<Expr>,
+    name: &Ranged<GetTarget>,
     c: &C,
     check: impl FnOnce(&CodeEnv<'a>, &mut Flow<'a>, &C) -> Result<PowerTy, QuasiTypeError>,
 ) -> Result<(), QuasiTypeError> {
-    // `SET $PIECE(..P, ...) = v` writes a node of the object, which a MultiDimensional property
-    // is; any other property is `<OBJECT DISPATCH>` when it runs.
-    if let Some(AtomicExpr::Member { member, args: None }) = base.as_atomic()
-        && let cos::MemberRef::Normal { id } = member.deref().deref()
-    {
-        super::require_multidimensional(env, flow, id)?;
-    }
-    if base.as_variable().is_none() {
-        let _ = base.to_ty(env, flow)?;
-    }
-    check_set_fun(env, flow, base.as_variable(), env.range(base), c, check)
+    let variable = match name.deref() {
+        GetTarget::Var(variable) => Some(variable),
+        _ => {
+            let _ = name.to_ty(env, flow)?;
+            None
+        }
+    };
+    check_set_fun(env, flow, variable, env.range(name), c, check)
 }
 
 // A variable named alone is read leniently, an undefined one as absent; any other expression
@@ -818,42 +818,50 @@ pub(super) fn check_settarget_fun<'a>(
     super::report_style(env, fun.name(), &[]);
     use cos::SetTargetFun::*;
     match fun {
-        Piece(c) => check_set_expr_fun(env, flow, &c.string, c, check_piece_call)?,
-        Extract(c) => check_set_expr_fun(env, flow, &c.string, c, |env, flow, c| {
+        Piece(c) => check_set_expr_fun(env, flow, &c.name, &c.rest, check_piece_call)?,
+        Extract(c) => check_set_expr_fun(env, flow, &c.name, c, |env, flow, c| {
             check_extract_positions(env, flow, &c.from, &c.to)
         })?,
-        List(c) => check_set_expr_fun(env, flow, &c.list, c, |env, flow, c| {
+        List(c) => check_set_expr_fun(env, flow, &c.name, c, |env, flow, c| {
             check_read_args(env, flow, [arg(&c.position), arg(&c.end)], "%String")
         })?,
         ListGet(c) => check_set_var_list(env, flow, &c.first, &c.rest, false)?,
-        Bit(c) => check_set_fun(
-            env,
-            flow,
-            c.bits.as_variable(),
-            env.range(c.bits.deref()),
-            c,
-            check_bit_call,
-        )?,
+        Bit(c) => {
+            let variable = match c.name.deref().deref() {
+                cos::AllowIndirection::Plain(variable) => Some(variable),
+                cos::AllowIndirection::Indirection(_) => None,
+            };
+            check_set_fun(
+                env,
+                flow,
+                variable,
+                env.range(c.name.deref()),
+                c,
+                |env, flow, c| {
+                    c.name.as_local(env, flow)?;
+                    check_read_args(env, flow, [Some(c.rest.deref().deref())], "%Integer")
+                },
+            )?
+        }
         Vector(c) => {
             if c.third.is_none() {
                 return Err(TypeErrorKind::SetVectorWithoutType.into());
             }
-            check_set_fun(
-                env,
-                flow,
-                c.vector.as_variable(),
-                env.range(c.vector.deref()),
-                c,
-                check_vector_call,
-            )?;
+            check_set_expr_fun(env, flow, &c.name, c, |env, flow, c| {
+                let positions = [Some(c.position.deref().deref()), arg(&c.third)];
+                check_read_args(env, flow, positions, "%String")
+            })?;
         }
-        WExtract(c) => check_set_expr_fun(env, flow, &c.string, c, |env, flow, c| {
+        WExtract(c) => check_set_expr_fun(env, flow, &c.name, c, |env, flow, c| {
             check_extract_positions(env, flow, &c.from, &c.to)
         })?,
         Property(c) => check_property_call(env, flow, c).map(drop)?,
         Sequence(c) => check_sequence_call(env, flow, c).map(drop)?,
         ListBuild(c) => check_set_var_list(env, flow, &c.first, &c.rest, true)?,
-        MV(c) => check_mv_call(env, flow, c).map(drop)?,
+        MV(c) => {
+            let _ = c.name.to_ty(env, flow)?;
+            check_mv_call(env, flow, &c.rest).map(drop)?
+        }
         Undocumented(c) => check_unknown_call(env, flow, c).map(drop)?,
         Simple(c) => {
             env.soft_diagnostic(
@@ -973,7 +981,7 @@ fn check_bit_call<'a>(
 fn check_piece_call<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-    c: &PieceCall,
+    c: &cos::PieceRest,
 ) -> Result<PowerTy, QuasiTypeError> {
     check_read_args(env, flow, [Some(c.delimiter.deref().deref())], "%String")?;
     check_read_args(env, flow, [arg(&c.from), opt_arg(&c.to)], "%String")
@@ -982,15 +990,15 @@ fn check_piece_call<'a>(
 fn check_mv_call<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-    c: &cos::MVCall,
+    positions: &[cos::More<cos::ArgOf<cos::MVPosition>>],
 ) -> Result<PowerTy, QuasiTypeError> {
-    let positions = c.rest.iter().map(|arg| arg.deref().deref());
+    let positions = positions.iter().map(|arg| arg.deref().deref());
     let in_positions = positions.flat_map(|p| {
         p.first
             .iter()
             .chain(p.more.iter().filter_map(|m| m.deref().deref().as_ref()))
     });
-    for e in once(c.record.deref()).chain(in_positions) {
+    for e in in_positions {
         let _ = e.to_ty(env, flow)?;
     }
     flow.add_soft_diagnostic(
