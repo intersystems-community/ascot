@@ -518,6 +518,23 @@ type_error_kinds! {
         value: String,
         wanted: &'static str,
     },
+    /// A parameter declared `As COSEXPRESSION` holds an ObjectScript expression in quotes, which
+    /// IRIS runs each time the parameter is read. This one has no value, an empty one, or one in
+    /// braces. IRIS refuses to compile the class with `#1054: Invalid expression`. Give the
+    /// expression as a quoted string.
+    ///
+    /// ```objectscript
+    /// Class Demo.ExpressionParameterWithoutValue Extends %RegisteredObject
+    /// {
+    ///
+    /// Parameter STARTED As COSEXPRESSION; //! A6408
+    ///
+    /// }
+    /// ```
+    #[code = "A6408"]
+    #[severity = Error]
+    #[message = "An `As COSEXPRESSION` parameter needs an expression in quotes as its value"]
+    ExpressionParameterWithoutValue,
     /// `##super()` calls the superclass's version of the method it appears in, but no superclass
     /// declares a method of that name. A `%DispatchMethod` or a property of that name in a
     /// superclass does not take its place. IRIS reports `MPP5386` when it compiles the class, and

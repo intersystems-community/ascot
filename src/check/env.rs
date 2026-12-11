@@ -1809,6 +1809,7 @@ impl<'a> WorkspaceEnv<'a> {
             generated: RefCell::new(HashMap::new()),
             iris_classes: RefCell::new(HashMap::new()),
             quiet: Cell::new(false),
+            in_expression: Cell::new(false),
             qualifying: RefCell::new(HashSet::new()),
             sql: RefCell::new(Default::default()),
         }
@@ -1860,6 +1861,14 @@ impl<'a> WorkspaceEnv<'a> {
         let was_quiet = self.quiet.replace(true);
         let result = pass();
         self.quiet.set(was_quiet);
+        result
+    }
+
+    // Runs `read`, which types an `As COSEXPRESSION` parameter's value, for its type alone; `None`
+    // inside another such read, where a value that reads itself would never end.
+    pub(crate) fn expression_read<T>(&self, read: impl FnOnce() -> T) -> Option<T> {
+        let result = (!self.in_expression.replace(true)).then(|| self.quietly(read));
+        self.in_expression.set(result.is_none());
         result
     }
 
@@ -2017,6 +2026,8 @@ pub struct WorkspaceEnv<'a> {
     iris_classes: RefCell<HashMap<String, Option<Arc<bindings::ClassInfo>>>>,
     // Set during a quiet pass (see `quietly`).
     quiet: Cell<bool>,
+    // Set during an `expression_read`.
+    in_expression: Cell<bool>,
     // The classes whose `Extends` are being resolved, whose ancestors `qualify_class_name` can't
     // consult yet.
     qualifying: RefCell<HashSet<String>>,

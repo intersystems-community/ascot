@@ -508,16 +508,10 @@ fn check_method_body<'a>(
             Option::None | Option::Some(bindings::Language::Objectscript),
             Option::Some(cos::CodeMode::Expression(..)),
         ) => {
-            let body_expr = <cos::ExprBody>::parse(&body)
-                .map_err(|err| syntax_error(env, err, &body))?
-                .into_inner();
             // An empty body compiles; a caller that takes its value raises <COMMAND>, as
             // after a `Quit` without one.
-            let Some(body_expr) = body_expr else {
-                return flow.handle_return(body.as_ref().map(|_| None));
-            };
-            let body_type = exit_value(&body_expr, env, flow).with_range(|| body.range)?;
-            flow.handle_return(body.as_ref().map(|_| Some(body_type)))
+            let body_type = expression_body(&body, env, flow)?;
+            flow.handle_return(body.as_ref().map(|_| body_type))
         }
         // todo: check other kinds of ObjectScript methods
         _ => {
@@ -527,9 +521,98 @@ fn check_method_body<'a>(
     }
 }
 
-// The type a read of `parameter` has: its `As` type's, and without one its value's when that is
-// one literal.
-fn parameter_ty(parameter: &bindings::ParameterInfo) -> Ty {
+// The value of a body that is one expression; `None` for an empty one.
+fn expression_body<'a>(
+    body: &WithRange<&str>,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<Option<PowerTy>, TypeError> {
+    let body_expr = <cos::ExprBody>::parse(body)
+        .map_err(|err| syntax_error(env, err, body))?
+        .into_inner();
+    (body_expr.map(|expr| exit_value(&expr, env, flow).with_range(|| body.range))).transpose()
+}
+
+// The type of `body`, the text of an `As COSEXPRESSION` parameter's value. Measured on IRIS
+// 2026.2: it is the body of a class method of the class it is read on, in expression mode, run on
+// every read. What the check records goes to `uri`, an offset in `body` to where `place` puts it.
+fn expression_parameter(
+    env: &WorkspaceEnv,
+    cls: &ClassDocument,
+    body: &str,
+    uri: &str,
+    place: impl Fn(usize) -> bindings::Position,
+) -> Ty {
+    let source = OLC::new(body);
+    let place = |position| place(source.offset(position));
+    let (macros, body_macros) = (&cls.macro_definitions, cls.body_macros.borrow());
+    let expansion = env
+        .workspace
+        .expand_method_body(uri, "", "", body, macros, &body_macros);
+    let (expanded, source_map, definitions, _) = match expansion {
+        Ok(result) => result,
+        Err(diagnostic) => {
+            env.add_soft_diagnostic(diagnostic);
+            return Ty::Any;
+        }
+    };
+    env.touch_includes(source_map.include_names.clone());
+    for diagnostic in &source_map.unresolved {
+        let mut diagnostic = diagnostic.clone();
+        diagnostic.range = diagnostic.range.map(place);
+        env.add_soft_diagnostic(diagnostic);
+    }
+    let olc = OLC::new(&expanded);
+    let whole = olc.span(0, expanded.len());
+    let local = DocumentEnv::new(env, &olc, METHOD_LOCAL).with_source_map(&source_map);
+    let code_env = local.for_member(0, cls, false, "", &definitions, true);
+    let mark = env.mark();
+    let mut ty = Ty::Any;
+    let out = WithRange::new(None, whole);
+    let checked = Flow::with_procedure(
+        &code_env,
+        whole,
+        vec![],
+        Some(vec![]),
+        out,
+        |flow| {
+            let body = expression_body(&WithRange::new(&expanded, whole), &code_env, flow)?;
+            if let Some(body) = &body {
+                ty = body.to_ty(env).unwrap_or_default();
+            }
+            flow.handle_return(WithRange::new(body, whole))
+        },
+        true,
+    );
+    if let Err(err) = checked {
+        env.add_soft_diagnostic(err.into());
+    }
+    let relocate = |range| Some(source_map.map_lsp_range(range)?.0.map(place));
+    let relocated = env.outputs_since(mark).relocate(
+        &source_map,
+        place,
+        (METHOD_LOCAL, uri),
+        |mut diagnostic| {
+            diagnostic.range = relocate(diagnostic.range)?;
+            diagnostic.related_information.retain_mut(|info| {
+                if info.location.uri == METHOD_LOCAL {
+                    info.location.uri = uri.to_string();
+                    relocate(info.location.range).map(|range| info.location.range = range)
+                } else {
+                    Some(())
+                }
+                .is_some()
+            });
+            Some(diagnostic)
+        },
+    );
+    env.add_outputs(relocated);
+    ty
+}
+
+// The type a read of `parameter` has on `obj`: its `As` type's, an `As COSEXPRESSION` value's own,
+// and without a type its value's when that is one literal.
+fn parameter_ty(env: &CodeEnv<'_>, obj: &Ty, parameter: &bindings::ParameterInfo) -> Ty {
     match (
         parameter.t.as_deref().map(str::to_uppercase).as_deref(),
         parameter.v.as_deref(),
@@ -543,6 +626,15 @@ fn parameter_ty(parameter: &bindings::ParameterInfo) -> Ty {
         ) => Ty::from("%Library.String"),
         (Some("INTEGER"), _) => Ty::from("%Library.Integer"),
         (Some("BOOLEAN"), _) => Ty::from("%Library.Boolean"),
+        (Some("COSEXPRESSION"), Some(value))
+            if let Ty::OREF(cls) = obj
+                && let Some(Const::String(body)) = Const::from_literal(value) =>
+        {
+            let cls = ClassTy::from(cls.name().to_string());
+            let cls = ClassDocument::new(cls, None, env.implicit_class_definitions(), [].into());
+            let read = || expression_parameter(env, &cls, &body, env.uri(), |_| Default::default());
+            env.expression_read(read).unwrap_or_default()
+        }
         (Some(_), _) => Ty::Any,
         (None, value) => match value.and_then(Const::from_literal) {
             // IRIS's dictionary reports `""` like no value.
@@ -3417,7 +3509,7 @@ fn read_member(
         } else {
             let parameter = env.resolve_mem::<Parameters>(obj, name, range);
             let parameter = referenced(env, range, parameter)?;
-            Ok(PropertyTy::Value(parameter_ty(&parameter)))
+            Ok(PropertyTy::Value(parameter_ty(env, obj, &parameter)))
         }
     } else {
         let property = env.resolve_mem::<Properties<Read>>(obj, name, range);
@@ -4976,6 +5068,18 @@ pub(crate) fn check_cls(
             }
             _ => {}
         }
+        if let MemberKindSpecificDetails::Parameter {
+            default: Some(value),
+            as_type: Some(meta_type),
+        } = &member.kind
+            && meta_type.eq_ignore_ascii_case("COSEXPRESSION")
+            && let Some(Const::String(body)) = Const::from_literal(&value.it)
+        {
+            let start = env.olc().offset(value.range.start) + 1;
+            // A quote of the text is doubled in the string.
+            let place = |at| (env.olc()).position(start + at + body[..at].matches('"').count());
+            expression_parameter(env.base, &doc, &body, env.uri(), place);
+        }
         // A missing `Include` (already reported once above) commonly leaves some macro
         // unexpanded in a way that breaks a method body's parse -- don't also raise the
         // resulting generic syntax error, same reasoning as `expand_rtn`'s own fallback.
@@ -5173,31 +5277,43 @@ fn check_property_or_parameter_declaration(
             }
             let meta_type = as_type.as_deref().map(str::to_uppercase);
             let value = default.as_ref().filter(|value| !value.it.starts_with('{'));
-            if let (Some(meta_type), Some(value)) = (meta_type.as_deref(), value) {
-                let number = (value.it.bytes())
-                    .all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b))
-                    && value.it.parse::<f64>().is_ok();
-                // What the InterSystems language server takes for each type.
-                let wanted = match meta_type {
-                    "STRING" | "CLASSNAME" | "COSEXPRESSION" => {
-                        (!value.it.starts_with('"')).then_some("a quoted string")
-                    }
-                    "INTEGER" => (!number).then_some("a number"),
-                    "BOOLEAN" => (!matches!(&*value.it, "0" | "1")).then_some("0 or 1"),
-                    _ => None,
-                };
-                if let Some(wanted) = wanted {
+            match (meta_type.as_deref(), value) {
+                (Some("COSEXPRESSION"), value)
+                    if value.is_none_or(|v| v.it.trim_matches(['"', ' ']).is_empty()) =>
+                {
                     diagnostics.push(
-                        TypeErrorKind::ParameterValueType {
-                            name: name.clone(),
-                            meta_type: meta_type.to_string(),
-                            value: value.it.clone(),
-                            wanted,
-                        }
-                        .at(value.range)
-                        .into(),
-                    );
+                        TypeErrorKind::ExpressionParameterWithoutValue
+                            .at(default.as_ref().map_or(member.name.range, |v| v.range))
+                            .into(),
+                    )
                 }
+                (Some(meta_type), Some(value)) => {
+                    let number = (value.it.bytes())
+                        .all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b))
+                        && value.it.parse::<f64>().is_ok();
+                    // What the InterSystems language server takes for each type.
+                    let wanted = match meta_type {
+                        "STRING" | "CLASSNAME" | "COSEXPRESSION" => {
+                            (!value.it.starts_with('"')).then_some("a quoted string")
+                        }
+                        "INTEGER" => (!number).then_some("a number"),
+                        "BOOLEAN" => (!matches!(&*value.it, "0" | "1")).then_some("0 or 1"),
+                        _ => None,
+                    };
+                    if let Some(wanted) = wanted {
+                        diagnostics.push(
+                            TypeErrorKind::ParameterValueType {
+                                name: name.clone(),
+                                meta_type: meta_type.to_string(),
+                                value: value.it.clone(),
+                                wanted,
+                            }
+                            .at(value.range)
+                            .into(),
+                        );
+                    }
+                }
+                _ => {}
             }
         }
         _ => {}
