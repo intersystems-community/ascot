@@ -570,8 +570,52 @@ impl CheckExprInner for cos::FunctionCall {
                 },
                 ..
             } => {
-                class.check(env, flow)?;
-                check_read_args(env, flow, [Some(parameter.deref().deref())], "%String")
+                // Measured on IRIS 2026.2: the class is an object's, one a string names, and
+                // without the argument or with `$this` the one the code runs in.
+                let class = class.deref();
+                let obj = match class.deref() {
+                    Some(named) if !named.print().trim().eq_ignore_ascii_case("$this") => {
+                        check_ranged(
+                            &class.as_ref().map(|_| named),
+                            env,
+                            flow,
+                            |named, env, flow| {
+                                let class = named.to_power_ty(env, flow)?;
+                                match class.as_const() {
+                                    Some(Const::String(name)) => {
+                                        Ok(Ty::OREF(ClsOrIns::Cls(ClassTy::from(name.clone()))))
+                                    }
+                                    _ => flow.value(&class, || named.print()),
+                                }
+                            },
+                        )?
+                    }
+                    _ => env.this_ty(flow),
+                };
+                let range = env.range(parameter.deref().deref());
+                let name = parameter.deref().deref().as_ref();
+                let name = check_ranged(&name, env, flow, |name, env, flow| {
+                    let ty = name.to_power_ty(env, flow)?;
+                    flow.value(&ty, || name.print())?;
+                    Ok(ty)
+                })?;
+                // A name no class declares reads as "".
+                let found = match (&obj, name.as_const()) {
+                    (Ty::OREF(cls), Some(Const::String(name)))
+                        if env.is_datatype(cls.name()) == Some(false) =>
+                    {
+                        (env.lookup_mem::<Parameters>(&obj, name, range)?)
+                            .map(|found| (name, found))
+                    }
+                    _ => None,
+                };
+                match found {
+                    Some((name, found)) => {
+                        let parameter = referenced(env, range, Ok(found))?;
+                        Ok(parameter_ty(env, &obj, name, &parameter).into())
+                    }
+                    None => Ok(Ty::from("%String").into()),
+                }
             }
             FunctionCall::Piece(c) => {
                 refuse_empty("$PIECE", 4, c.to.iter().map(|arg| arg.is_none()))?;
