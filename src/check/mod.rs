@@ -4914,6 +4914,29 @@ pub(crate) fn check_cls(
         for written in &member.type_names {
             let name = env.base.qualify_class_name(&written.it, Some(&cls.name.it));
             env.base.check_declared_class(&name, written.range);
+            use bindings::ClassType::{Dynamic, Index, Persistent, View};
+            if let MemberKindSpecificDetails::Property {
+                cardinality: Some(_),
+                ..
+            } = &member.kind
+                && let Some(class_type) = env.base.class_type(&name)
+                && class_type != Some(Persistent)
+            {
+                let cls = name.clone();
+                // Measured on IRIS 2026.2.
+                let kind = match class_type {
+                    None => TypeErrorKind::RelationshipClassNoClassType { cls },
+                    Some(class_type) => TypeErrorKind::RelationshipClassNotPersistent {
+                        cls,
+                        error: match class_type {
+                            Dynamic | Index | View => 5002,
+                            _ => 5491,
+                        },
+                        class_type: crate::declared::spelled(&class_type),
+                    },
+                };
+                diagnostics.push(kind.at(written.range).into());
+            }
         }
         let name = &member.name.it;
         let (kind, origin) = match MemberNs::of(&member.kind) {
