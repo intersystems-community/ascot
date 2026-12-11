@@ -17,9 +17,7 @@ use either::Either::{Left, Right};
 use tygr::{Grammar, IntoInner, OLC, Parse, Prefix, Print, Ranged, StringOf};
 
 use crate::bindings::{self, RefMode};
-use crate::check::types::{
-    Const, FormalArg, ProcedureBlock, Ty, TyProcedure, parameter_ty, with_params,
-};
+use crate::check::types::{Const, FormalArg, ProcedureBlock, Ty, TyProcedure, with_params};
 use crate::cos::{self, AllowMacro, FailableKeyword, HasMemberKeyword, KeywordList};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -313,11 +311,9 @@ pub enum MemberKindSpecificDetails {
         // A relationship's; `None` for a property.
         cardinality: Option<bindings::Cardinality>,
     },
+    // As written: the value's text and the `As` keyword.
     Parameter {
-        ty: Option<Ty>,
-        default: Option<String>,
-        // Raw meta-type text (e.g. `"STRING"`), kept separately from `ty` since an unrecognized
-        // meta-type maps `ty` to `Ty::Any`, indistinguishable from no declared type at all.
+        default: Option<WithRange<String>>,
         as_type: Option<String>,
     },
     ClientMethod,
@@ -965,11 +961,10 @@ fn process_member(
             )
         }
         cos::Member::Parameter(parameter) => {
-            let as_type = parameter.as_type.as_deref().map(Print::print);
+            let default = parameter.default.as_deref();
             MemberKindSpecificDetails::Parameter {
-                ty: as_type.as_deref().map(parameter_ty),
-                default: parameter.default.as_ref().map(|v| v.deref().print()),
-                as_type,
+                default: default.map(|v| WithRange::new(v.print(), olc.range(v))),
+                as_type: parameter.as_type.as_deref().map(Print::print),
             }
         }
         cos::Member::Projection(_) => MemberKindSpecificDetails::Projection,

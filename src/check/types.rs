@@ -767,17 +767,6 @@ pub const PARAMETER_TYPE_KEYWORDS: &[&str] = &[
     "CONFIGVALUE",
 ];
 
-pub fn parameter_ty(meta_type: &str) -> Ty {
-    match meta_type.to_uppercase().as_str() {
-        "STRING" | "CLASSNAME" | "COSCODE" | "COSIDENTIFIER" | "SQL" | "SQLIDENTIFIER" | "TEXT" => {
-            Ty::from("%Library.String")
-        }
-        "INTEGER" => Ty::from("%Library.Integer"),
-        "BOOLEAN" => Ty::from("%Library.Boolean"),
-        _ => Ty::Any,
-    }
-}
-
 impl From<&str> for Ty {
     fn from(value: &str) -> Self {
         Self::from(value.to_string())
@@ -994,6 +983,10 @@ impl ClassNames for Ty {
     fn class_names(&mut self, f: &mut dyn FnMut(&mut Ty)) {
         f(self)
     }
+}
+
+impl ClassNames for bindings::ParameterInfo {
+    fn class_names(&mut self, _: &mut dyn FnMut(&mut Ty)) {}
 }
 
 impl<T: ClassNames> ClassNames for Option<T> {

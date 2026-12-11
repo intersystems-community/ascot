@@ -527,6 +527,32 @@ fn check_method_body<'a>(
     }
 }
 
+// The type a read of `parameter` has: its `As` type's, and without one its value's when that is
+// one literal.
+fn parameter_ty(parameter: &bindings::ParameterInfo) -> Ty {
+    match (
+        parameter.t.as_deref().map(str::to_uppercase).as_deref(),
+        parameter.v.as_deref(),
+    ) {
+        (
+            Some(
+                "STRING" | "CLASSNAME" | "COSCODE" | "COSIDENTIFIER" | "SQL" | "SQLIDENTIFIER"
+                | "TEXT",
+            ),
+            _,
+        ) => Ty::from("%Library.String"),
+        (Some("INTEGER"), _) => Ty::from("%Library.Integer"),
+        (Some("BOOLEAN"), _) => Ty::from("%Library.Boolean"),
+        (Some(_), _) => Ty::Any,
+        (None, value) => match value.and_then(Const::from_literal) {
+            // IRIS's dictionary reports `""` like no value.
+            Some(Const::String(s)) if !s.is_empty() => Ty::from("%Library.String"),
+            Some(Const::Integer(_)) => Ty::from("%Library.Integer"),
+            _ => Ty::Any,
+        },
+    }
+}
+
 fn declare_dims<'a>(
     bare: &cos::BareDim,
     env: &CodeEnv<'a>,
@@ -3385,8 +3411,14 @@ fn read_member(
     range: bindings::Range,
 ) -> Result<PropertyTy, QuasiTypeError> {
     if is_parameter {
-        let parameter = env.resolve_mem::<Parameters>(obj, name, range);
-        referenced(env, range, parameter).map(PropertyTy::Value)
+        // Measured on 2026.2: after a string, `.#P` is the parameter of the class the string names.
+        if matches!(obj, Ty::OREF(cls) if env.is_datatype(cls.name()) == Some(true)) {
+            Ok(PropertyTy::Value(Ty::Any))
+        } else {
+            let parameter = env.resolve_mem::<Parameters>(obj, name, range);
+            let parameter = referenced(env, range, parameter)?;
+            Ok(PropertyTy::Value(parameter_ty(&parameter)))
+        }
     } else {
         let property = env.resolve_mem::<Properties<Read>>(obj, name, range);
         referenced(env, range, property)
