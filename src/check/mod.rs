@@ -2598,9 +2598,6 @@ impl CheckCommandInner for cos::MergeArgument {
                 if let SetTarget::Member { member, args: None } = target {
                     require_multidimensional(env, flow, member.deref())?;
                 }
-                if let Some(AtomicExpr::Member { member, args: None }) = source.as_atomic() {
-                    require_multidimensional(env, flow, member.deref())?;
-                }
                 let ty = source.to_ranged_power_ty(env, flow)?;
                 // The target carries no range of its own; anchor on the source instead.
                 let range = env.range(&ty);
@@ -3677,7 +3674,7 @@ fn referenced<T>(
     Ok(member.ty)
 }
 
-// `..#NAME = v` or `..#NAME(..)`: a parameter is a constant, recorded as a reference all the same.
+// `..#NAME(..)`: a parameter is a constant, recorded as a reference all the same.
 fn parameter_is_constant<T>(
     env: &CodeEnv<'_>,
     ty: &Ty,
@@ -3699,9 +3696,6 @@ fn check_set_member<'a>(
 ) -> Result<Option<Ty>, QuasiTypeError> {
     let range = env.range(mem);
     let name = mem.id();
-    if mem.is_parameter() {
-        return parameter_is_constant(env, &obj, name, range);
-    }
     let property = match subs {
         Some(subs) => {
             builtins::check_args_any(env, flow, subs.items(env))?;

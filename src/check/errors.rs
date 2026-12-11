@@ -2047,11 +2047,10 @@ type_error_kinds! {
     #[severity = Information]
     #[message = "${name} is not documented for IRIS, so the call is not checked"]
     UndocumentedFunction { name: String },
-    /// The code calls a class parameter with arguments, as in `..#NAME(args)`, or assigns one, as
-    /// in `Set ..#NAME = v`. A class parameter is a constant set at compile time, so it takes no
-    /// arguments and cannot be assigned. IRIS refuses to compile the class (`ERROR #1025` for the
-    /// call, `ERROR #1011` for the assignment). Read the class parameter bare, as `..#NAME`, and
-    /// put a value that varies in a property or a method.
+    /// The code calls a class parameter with arguments, as in `..#NAME(args)`. A class parameter is
+    /// a constant set at compile time, so it takes no arguments. IRIS refuses to compile the class
+    /// (`ERROR #1025`). Read the class parameter bare, as `..#NAME`, and put a value that varies in
+    /// a property or a method.
     ///
     /// ```objectscript
     /// Class Demo.ParameterIsConstant
@@ -2059,16 +2058,16 @@ type_error_kinds! {
     ///
     /// Parameter LIMIT = 10;
     ///
-    /// ClassMethod Call(limit As %Integer)
+    /// ClassMethod Call(limit As %Integer) As %Integer
     /// {
-    ///     Set ..#LIMIT = limit //! A6319
+    ///     Return ..#LIMIT(limit) //! A6319
     /// }
     ///
     /// }
     /// ```
     #[code = "A6319"]
     #[severity = Error]
-    #[message = "Parameter '{name}' is a constant: it takes no arguments and can't be assigned"]
+    #[message = "Parameter '{name}' is a constant: it takes no arguments"]
     ParameterIsConstant { name: String },
     /// The call passes no argument for a formal argument that has no default value and is not
     /// `Output`. IRIS compiles the call, but the formal argument is undefined in the callee.

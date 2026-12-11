@@ -543,6 +543,7 @@ impl TryFrom<Ranged<ExprOps<()>>> for GetTarget {
     fn try_from(value: Ranged<ExprOps<()>>) -> Result<Self, Self::Error> {
         let err = "name a variable, a property or an indirection";
         match value.into_inner() {
+            ops if ops.is_parameter() => Err(err),
             ExprOps::Then { base, op } => Ok(GetTarget::Sub { base: *base, op }),
             ExprOps::Base(base) => match *base {
                 ParenedExpr::Normal(prefix) => match prefix.into_inner().into_inner() {
@@ -656,6 +657,7 @@ impl TryFrom<SetTargetSource> for SetTarget {
             SetTargetSource::Expr(value) => value,
         };
         match value.into_inner() {
+            ops if ops.is_parameter() => Err(err),
             ExprOps::Then { base, op } => Ok(SetTarget::Sub { obj: *base, op }),
             ExprOps::Base(base) => match *base {
                 ParenedExpr::Normal(prefix) => match prefix.into_inner().into_inner() {
@@ -682,19 +684,21 @@ impl TryFrom<FunctionCall> for SetTargetFun {
 
     fn try_from(call: FunctionCall) -> Result<Self, ()> {
         match call {
-            FunctionCall::Piece(c) => Ok(SetTargetFun::Piece(c)),
-            FunctionCall::Extract(c) => Ok(SetTargetFun::Extract(c)),
+            FunctionCall::Piece(c) if !c.string.is_parameter() => Ok(SetTargetFun::Piece(c)),
+            FunctionCall::Extract(c) if !c.string.is_parameter() => Ok(SetTargetFun::Extract(c)),
             // Only the plain form is settable; ListRange is read-only.
-            FunctionCall::ListPlain(c) => Ok(SetTargetFun::List(c)),
+            FunctionCall::ListPlain(c) if !c.list.is_parameter() => Ok(SetTargetFun::List(c)),
             FunctionCall::Bit(c) if matches!(c.bits.deref().deref(), VarOrExpr::Var(_)) => {
                 Ok(SetTargetFun::Bit(c))
             }
-            FunctionCall::Vector(c) => Ok(SetTargetFun::Vector(c)),
-            FunctionCall::WExtract(c) => Ok(SetTargetFun::WExtract(c)),
+            FunctionCall::Vector(c) if !matches!(c.vector.deref().deref(), VarOrExpr::Expr(e) if e.is_parameter()) => {
+                Ok(SetTargetFun::Vector(c))
+            }
+            FunctionCall::WExtract(c) if !c.string.is_parameter() => Ok(SetTargetFun::WExtract(c)),
             FunctionCall::Property(c) => Ok(SetTargetFun::Property(c)),
             FunctionCall::Sequence(c) => Ok(SetTargetFun::Sequence(c)),
             FunctionCall::ListBuild(c) => Ok(SetTargetFun::ListBuild(c.try_into()?)),
-            FunctionCall::MV(c) => Ok(SetTargetFun::MV(c)),
+            FunctionCall::MV(c) if !c.record.is_parameter() => Ok(SetTargetFun::MV(c)),
             FunctionCall::Unknown(c) if c.is_settable() => Ok(SetTargetFun::Undocumented(c)),
             FunctionCall::Simple(c) if c.is_settable() => Ok(SetTargetFun::Simple(c)),
             _ => Err(()),
@@ -1334,7 +1338,7 @@ pub enum MergeArgument {
     Pair {
         target: SetTarget,
         eq: LGapXLGap<StringEq!("=")>,
-        source: Ranged<Expr>,
+        source: Ranged<GetTarget>,
     },
     // `Merge @x`: argument indirection, `x` holding the whole `target=source` (documented).
     Indirect(Ranged<Box<Indirection>>),
@@ -6806,11 +6810,30 @@ impl<BeforeFirst: Print> Print for ExprOps<BeforeFirst> {
     }
 }
 
+impl<BeforeFirst> ExprOps<BeforeFirst> {
+    // Whether this is a class parameter and nothing more: `..#P`, `##class(C).#P` or `o.#P`.
+    fn is_parameter(&self) -> bool {
+        match self {
+            ExprOps::Base(base) => matches!(
+                base.deref(),
+                ParenedExpr::Normal(atom) if matches!(
+                    atom.deref().deref(),
+                    AtomicExpr::Member { member, .. } if member.is_parameter()
+                )
+            ),
+            ExprOps::Then { op, .. } => op.mem.is_parameter(),
+        }
+    }
+}
+
 impl<BeforeFirst: Parse> From<ExprOpsStruct<BeforeFirst>> for ExprOps<BeforeFirst> {
     fn from(value: ExprOpsStruct<BeforeFirst>) -> Self {
         let start = value.base.start;
         let mut end = value.base.end;
         let mut base = Self::Base(Box::new(value.base.into_inner()));
+        // IRIS 2026.2 compiles a member after a parameter only in a value and only after the first
+        // parameter of a chain that `..` or `##class(C)` starts. It is accepted everywhere here:
+        // `(o.#P).Foo()` and `..#P.Foo()` show nothing is wrong with it.
         for op in value.ops {
             let op_end = op.args.as_ref().map_or(op.mem.end, |args| args.end);
             base = Self::Then {
@@ -6921,6 +6944,11 @@ impl Expr {
 }
 
 impl<BeforeFirst, BetweenInfix> GenericExpr<BeforeFirst, BetweenInfix> {
+    fn is_parameter(&self) -> bool {
+        self.ops.is_empty()
+            && matches!(self.base.deref(), OpsExpr::Base(this) if this.is_parameter())
+    }
+
     // The one atom this is, under no operator and in no parentheses.
     pub fn as_atomic(&self) -> Option<&AtomicExpr> {
         if !self.ops.is_empty() {
