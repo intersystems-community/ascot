@@ -626,6 +626,23 @@ impl<'a> WorkspaceEnv<'a> {
         Some((found.origin, ty))
     }
 
+    // The `As` type of `cls`'s parameter `mem`, or with `own` false of the one it inherits, and
+    // the class that writes it: a declaration without a type keeps the inherited one.
+    pub(crate) fn parameter_type(
+        &self,
+        cls: &str,
+        mem: &str,
+        own: bool,
+    ) -> Option<(String, String)> {
+        let (passed, origin, written) = (self.ancestry(cls).skip(usize::from(!own)))
+            .filter_map(|(_, resolved)| self.declared_in::<Parameters>(&resolved, mem))
+            .enumerate()
+            .find_map(|(passed, found)| Some((passed, found.origin, found.member.ty.t?)))?;
+        // Measured on IRIS 2026.2: redeclared without a type, an `As COSEXPRESSION` parameter
+        // holds its value's text.
+        (passed == 0 || !written.eq_ignore_ascii_case("COSEXPRESSION")).then_some((origin, written))
+    }
+
     // The nearest superclass declaration of `mem` in `N`'s namespace, which `cls`'s own overrides.
     pub(crate) fn overridden<N: Namespace>(&self, cls: &str, mem: &str) -> Option<Found<N::Ty>> {
         self.ancestry(cls)

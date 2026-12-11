@@ -610,11 +610,22 @@ fn expression_parameter(
     ty
 }
 
-// The type a read of `parameter` has on `obj`: its `As` type's, an `As COSEXPRESSION` value's own,
-// and without a type its value's when that is one literal.
-fn parameter_ty(env: &CodeEnv<'_>, obj: &Ty, parameter: &bindings::ParameterInfo) -> Ty {
+// The type a read of `obj`'s parameter `name` has, declared as `parameter`: its `As` type's,
+// written or inherited, an `As COSEXPRESSION` value's own, and without a type its value's when
+// that is one literal.
+fn parameter_ty(
+    env: &CodeEnv<'_>,
+    obj: &Ty,
+    name: &str,
+    parameter: &bindings::ParameterInfo,
+) -> Ty {
+    let inherited = || match obj {
+        Ty::OREF(cls) => Some(env.parameter_type(cls.name(), name, true)?.1),
+        _ => None,
+    };
+    let meta_type = parameter.t.clone().or_else(inherited);
     match (
-        parameter.t.as_deref().map(str::to_uppercase).as_deref(),
+        meta_type.as_deref().map(str::to_uppercase).as_deref(),
         parameter.v.as_deref(),
     ) {
         (
@@ -3507,9 +3518,9 @@ fn read_member(
         if matches!(obj, Ty::OREF(cls) if env.is_datatype(cls.name()) == Some(true)) {
             Ok(PropertyTy::Value(Ty::Any))
         } else {
-            let parameter = env.resolve_mem::<Parameters>(obj, name, range);
+            let parameter = env.resolve_mem::<Parameters>(obj, name.clone(), range);
             let parameter = referenced(env, range, parameter)?;
-            Ok(PropertyTy::Value(parameter_ty(env, obj, &parameter)))
+            Ok(PropertyTy::Value(parameter_ty(env, obj, &name, &parameter)))
         }
     } else {
         let property = env.resolve_mem::<Properties<Read>>(obj, name, range);
@@ -5259,23 +5270,33 @@ fn check_property_or_parameter_declaration(
                     .at(member.range)
                     .into(),
                 );
-            } else if let Some(found) = env.base.overridden::<Parameters>(class_name, name)
-                && let declares = found.member.ty.t
-                && as_type.as_deref().map(str::to_uppercase)
-                    != declares.as_deref().map(str::to_uppercase)
-            {
-                diagnostics.push(
-                    TypeErrorKind::OverrideParameterType {
-                        name: name.clone(),
-                        cls: found.origin,
-                        has: ParameterType(as_type.clone()),
-                        declares: ParameterType(declares),
-                    }
-                    .at(member.name.range)
-                    .into(),
-                );
+            } else if let Some(found) = env.base.overridden::<Parameters>(class_name, name) {
+                let (cls, declares) = match env.base.parameter_type(class_name, name, false) {
+                    Some((cls, declares)) => (cls, Some(declares)),
+                    None => (found.origin, None),
+                };
+                let kept = match (as_type, &declares) {
+                    (Some(has), Some(declares)) => has.eq_ignore_ascii_case(declares),
+                    (Some(_), None) => false,
+                    (None, declares) => !declares
+                        .as_ref()
+                        .is_some_and(|declares| declares.eq_ignore_ascii_case("COSEXPRESSION")),
+                };
+                if !kept {
+                    diagnostics.push(
+                        TypeErrorKind::OverrideParameterType {
+                            name: name.clone(),
+                            cls,
+                            has: ParameterType(as_type.clone()),
+                            declares: ParameterType(declares),
+                        }
+                        .at(member.name.range)
+                        .into(),
+                    );
+                }
             }
-            let meta_type = as_type.as_deref().map(str::to_uppercase);
+            let meta_type = (env.base.parameter_type(class_name, name, true))
+                .map(|(_, meta_type)| meta_type.to_uppercase());
             let value = default.as_ref().filter(|value| !value.it.starts_with('{'));
             match (meta_type.as_deref(), value) {
                 (Some("COSEXPRESSION"), value)

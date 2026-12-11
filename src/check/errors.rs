@@ -471,10 +471,12 @@ type_error_kinds! {
         cls: String,
         difference: OverrideDifference,
     },
-    /// The parameter redeclares one a superclass declares and does not repeat its type. The
-    /// superclass's methods read the parameter as the superclass declares it and get this class's
-    /// value. IRIS compiles the class. Write the same `As` type as the superclass, and none where
-    /// it writes none.
+    /// The parameter redeclares one a superclass declares and writes another `As` type, or a type
+    /// where the superclass writes none. The superclass's methods read the parameter as the
+    /// superclass declares it and get this class's value. IRIS compiles the class. Write the
+    /// superclass's type or none: without one the parameter keeps the superclass's. Only an
+    /// `As COSEXPRESSION` must be repeated, since without it IRIS takes the value as text and no
+    /// longer runs it.
     ///
     /// ```objectscript compiles
     /// Class Demo.OverrideParameterType Extends %Persistent
