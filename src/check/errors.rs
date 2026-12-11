@@ -495,11 +495,12 @@ type_error_kinds! {
         has: ParameterType,
         declares: ParameterType,
     },
-    /// The parameter's value is not what its `As` type holds: `STRING`, `CLASSNAME` and
-    /// `COSEXPRESSION` take a string in quotes, `INTEGER` a number and `BOOLEAN` `0` or `1`. A
-    /// value in braces, which IRIS computes when it compiles the class, is not checked. IRIS
-    /// compiles the class and keeps the value as written, so code that reads the parameter gets a
-    /// value of another type than the declaration promises. Change the value or the type.
+    /// The parameter's value is not what its `As` type holds, written here or inherited: `STRING`,
+    /// `CLASSNAME` and `COSEXPRESSION` take a string in quotes, `INTEGER` digits with at most a
+    /// minus sign before them, and `BOOLEAN` `0` or `1`. A value in braces, which IRIS computes
+    /// when it compiles the class, is not checked. IRIS compiles the class and keeps the value as
+    /// written, `1E3` as those three characters, so code that reads the parameter gets a value of
+    /// another type than the declaration promises. Change the value or the type.
     ///
     /// ```objectscript compiles
     /// Class Demo.ParameterValueType Extends %RegisteredObject

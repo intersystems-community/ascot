@@ -5309,15 +5309,15 @@ fn check_property_or_parameter_declaration(
                     )
                 }
                 (Some(meta_type), Some(value)) => {
-                    let number = (value.it.bytes())
-                        .all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b))
-                        && value.it.parse::<f64>().is_ok();
+                    // Measured on IRIS 2026.2: the value is kept as written, `1E3` and `+5` too.
+                    let digits = value.it.strip_prefix('-').unwrap_or(&value.it);
+                    let integer = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
                     // What the InterSystems language server takes for each type.
                     let wanted = match meta_type {
                         "STRING" | "CLASSNAME" | "COSEXPRESSION" => {
                             (!value.it.starts_with('"')).then_some("a quoted string")
                         }
-                        "INTEGER" => (!number).then_some("a number"),
+                        "INTEGER" => (!integer).then_some("an integer"),
                         "BOOLEAN" => (!matches!(&*value.it, "0" | "1")).then_some("0 or 1"),
                         _ => None,
                     };
