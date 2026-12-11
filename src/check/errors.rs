@@ -382,10 +382,11 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Only the first superclass passes on its class type; the {class_type} class '{cls}' gives its members only"]
     LaterSuperclassClassType { cls: String, class_type: String },
-    /// A relationship names a serial, datatype or stream class. A relationship connects two
-    /// persistent objects, so IRIS refuses to compile the class (`ERROR #5491`). Name a persistent
-    /// class, or declare a property instead: `Property Home As Demo.Address` embeds the serial
-    /// object.
+    /// A relationship names a class whose class type is not persistent. A relationship connects two
+    /// persistent objects, so IRIS refuses to compile the class: with `ERROR #5491` for a serial,
+    /// datatype, stream or literal class, and with `ERROR #5002` for a dynamic, index or view class.
+    /// Name a persistent class, or declare a property instead: `Property Home As Demo.Address`
+    /// embeds the serial object.
     ///
     /// ```objectscript
     /// Class Demo.Address Extends %SerialObject
@@ -406,8 +407,35 @@ type_error_kinds! {
     /// ```
     #[code = "A5491"]
     #[severity = Error]
-    #[message = "A relationship's class must be persistent, and '{cls}' is a {class_type} class, which IRIS refuses (ERROR #5491)"]
-    RelationshipClassNotPersistent { cls: String, class_type: String },
+    #[message = "A relationship's class must be persistent, and '{cls}' has class type {class_type}, which IRIS refuses (ERROR #{error})"]
+    RelationshipClassNotPersistent { cls: String, class_type: String, error: u16 },
+    /// A relationship names a class that has no class type, such as one that extends
+    /// `%RegisteredObject` or has no superclass. IRIS compiles it, but the documentation,
+    /// [Defining and Using Relationships](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=GOBJ_relationships),
+    /// says: "Relationships can only be defined for persistent classes." Of the class a
+    /// relationship names it says: "This must be a persistent class." Make the class persistent.
+    ///
+    /// ```objectscript
+    /// Class Demo.Order Extends %Persistent
+    /// {
+    ///
+    /// Relationship Lines As Demo.OrderLine [ Cardinality = many, Inverse = Order ]; //! A5713
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.OrderLine Extends %RegisteredObject
+    /// {
+    ///
+    /// Relationship Order As Demo.Order [ Cardinality = one, Inverse = Lines ];
+    ///
+    /// }
+    /// ```
+    #[code = "A5713"]
+    #[severity = Warning]
+    #[message = "The IRIS documentation says \"Relationships can only be defined for persistent classes\", and '{cls}' is not persistent"]
+    RelationshipClassNoClassType { cls: String },
     /// The class redeclares a method, property or class parameter that a superclass declares
     /// `[ Final ]`. IRIS refuses to compile the class (`ERROR #5272`). Remove the redeclaration, or
     /// drop `Final` from the superclass's member.
