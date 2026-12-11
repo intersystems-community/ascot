@@ -507,13 +507,13 @@ pub enum StarModOp {
 pub enum GetTarget {
     Var(Variable),
     Member {
-        member: Prefix<StringEq!(".."), Ranged<MemberRef>>,
+        member: Prefix<StringEq!(".."), QuotableClassMemberName>,
         args: Option<Ranged<MthArgList>>,
     },
     Indirection(Ranged<Indirection>),
     Sub {
         base: Ranged<ExprOps<()>>,
-        op: SufOp,
+        op: SufOp<QuotableClassMemberName>,
     },
     // A `$z...` system function standing for a reference, e.g. `$order($zobjval(...))`.
     Fun(Box<Prefix<StringEq!("$"), FunctionCall>>),
@@ -543,12 +543,20 @@ impl TryFrom<Ranged<ExprOps<()>>> for GetTarget {
     fn try_from(value: Ranged<ExprOps<()>>) -> Result<Self, Self::Error> {
         let err = "name a variable, a property or an indirection";
         match value.into_inner() {
-            ops if ops.is_parameter() => Err(err),
-            ExprOps::Then { base, op } => Ok(GetTarget::Sub { base: *base, op }),
+            ExprOps::Then { base, op } => {
+                let op = SufOp {
+                    mem: name_member(op.mem).ok_or(err)?,
+                    args: op.args,
+                };
+                Ok(GetTarget::Sub { base: *base, op })
+            }
             ExprOps::Base(base) => match *base {
                 ParenedExpr::Normal(prefix) => match prefix.into_inner().into_inner() {
                     AtomicExpr::Variable(variable) => Ok(GetTarget::Var(variable)),
-                    AtomicExpr::Member { member, args } => Ok(GetTarget::Member { member, args }),
+                    AtomicExpr::Member { member, args } => {
+                        let member = name_member(member).ok_or(err)?;
+                        Ok(GetTarget::Member { member, args })
+                    }
                     AtomicExpr::Indirection(ind) => Ok(GetTarget::Indirection(ind)),
                     AtomicExpr::FunctionCall(call)
                         if call.print().to_ascii_lowercase().starts_with("$z") =>
@@ -578,7 +586,7 @@ pub struct CacheDirectCallback {
 pub enum SetTarget {
     Var(Variable),
     Member {
-        member: Prefix<StringEq!(".."), Ranged<MemberRef>>,
+        member: Prefix<StringEq!(".."), QuotableClassMemberName>,
         args: Option<Ranged<MthArgList>>,
     },
     Indirection(Ranged<Indirection>),
@@ -586,7 +594,7 @@ pub enum SetTarget {
     Special(Ranged<SpecialVariable>),
     Sub {
         obj: Ranged<ExprOps<()>>,
-        op: SufOp,
+        op: SufOp<QuotableClassMemberName>,
     },
     CacheDirectCallback(CacheDirectCallback),
 }
@@ -657,12 +665,20 @@ impl TryFrom<SetTargetSource> for SetTarget {
             SetTargetSource::Expr(value) => value,
         };
         match value.into_inner() {
-            ops if ops.is_parameter() => Err(err),
-            ExprOps::Then { base, op } => Ok(SetTarget::Sub { obj: *base, op }),
+            ExprOps::Then { base, op } => {
+                let op = SufOp {
+                    mem: name_member(op.mem).ok_or(err)?,
+                    args: op.args,
+                };
+                Ok(SetTarget::Sub { obj: *base, op })
+            }
             ExprOps::Base(base) => match *base {
                 ParenedExpr::Normal(prefix) => match prefix.into_inner().into_inner() {
                     AtomicExpr::Variable(variable) => Ok(SetTarget::Var(variable)),
-                    AtomicExpr::Member { member, args } => Ok(SetTarget::Member { member, args }),
+                    AtomicExpr::Member { member, args } => {
+                        let member = name_member(member).ok_or(err)?;
+                        Ok(SetTarget::Member { member, args })
+                    }
                     AtomicExpr::Indirection(ind) => Ok(SetTarget::Indirection(ind)),
                     AtomicExpr::SpecialVariable { var, .. } => Ok(SetTarget::Special(var)),
                     AtomicExpr::CacheDirectCallback(callback) => {
@@ -684,21 +700,19 @@ impl TryFrom<FunctionCall> for SetTargetFun {
 
     fn try_from(call: FunctionCall) -> Result<Self, ()> {
         match call {
-            FunctionCall::Piece(c) if !c.string.is_parameter() => Ok(SetTargetFun::Piece(c)),
-            FunctionCall::Extract(c) if !c.string.is_parameter() => Ok(SetTargetFun::Extract(c)),
+            FunctionCall::Piece(c) => Ok(SetTargetFun::Piece(c)),
+            FunctionCall::Extract(c) => Ok(SetTargetFun::Extract(c)),
             // Only the plain form is settable; ListRange is read-only.
-            FunctionCall::ListPlain(c) if !c.list.is_parameter() => Ok(SetTargetFun::List(c)),
+            FunctionCall::ListPlain(c) => Ok(SetTargetFun::List(c)),
             FunctionCall::Bit(c) if matches!(c.bits.deref().deref(), VarOrExpr::Var(_)) => {
                 Ok(SetTargetFun::Bit(c))
             }
-            FunctionCall::Vector(c) if !matches!(c.vector.deref().deref(), VarOrExpr::Expr(e) if e.is_parameter()) => {
-                Ok(SetTargetFun::Vector(c))
-            }
-            FunctionCall::WExtract(c) if !c.string.is_parameter() => Ok(SetTargetFun::WExtract(c)),
+            FunctionCall::Vector(c) => Ok(SetTargetFun::Vector(c)),
+            FunctionCall::WExtract(c) => Ok(SetTargetFun::WExtract(c)),
             FunctionCall::Property(c) => Ok(SetTargetFun::Property(c)),
             FunctionCall::Sequence(c) => Ok(SetTargetFun::Sequence(c)),
             FunctionCall::ListBuild(c) => Ok(SetTargetFun::ListBuild(c.try_into()?)),
-            FunctionCall::MV(c) if !c.record.is_parameter() => Ok(SetTargetFun::MV(c)),
+            FunctionCall::MV(c) => Ok(SetTargetFun::MV(c)),
             FunctionCall::Unknown(c) if c.is_settable() => Ok(SetTargetFun::Undocumented(c)),
             FunctionCall::Simple(c) if c.is_settable() => Ok(SetTargetFun::Simple(c)),
             _ => Err(()),
@@ -900,6 +914,16 @@ impl MemberRef {
 
 pub type Field = Prefix<StringEq!("."), Ranged<MemberRef>>;
 
+// The member a name ends in: a class parameter is a constant and names nothing.
+fn name_member<Dots>(
+    member: Prefix<Dots, Ranged<MemberRef>>,
+) -> Option<Prefix<Dots, QuotableClassMemberName>> {
+    match member.prefixed.into_inner() {
+        MemberRef::Normal { id } => Some(Prefix::new(member.prefix, id)),
+        MemberRef::Parameter { .. } => None,
+    }
+}
+
 // A type's class: a class name (`This` among them, for the receiver's class) or a class
 // parameter's value `..#NAME`. IRIS takes only the first; ascot's declarations use the others.
 #[derive(Grammar)]
@@ -918,8 +942,8 @@ pub enum CastReceiver {
 
 #[derive(Grammar)]
 #[tygr(inline)]
-pub struct SufOp {
-    pub mem: Field,
+pub struct SufOp<Member = Ranged<MemberRef>> {
+    pub mem: Prefix<StringEq!("."), Member>,
     pub args: Option<Ranged<MthArgList>>,
 }
 
@@ -6823,22 +6847,6 @@ impl<BeforeFirst: Print> Print for ExprOps<BeforeFirst> {
     }
 }
 
-impl<BeforeFirst> ExprOps<BeforeFirst> {
-    // Whether this is a class parameter and nothing more: `..#P`, `##class(C).#P` or `o.#P`.
-    fn is_parameter(&self) -> bool {
-        match self {
-            ExprOps::Base(base) => matches!(
-                base.deref(),
-                ParenedExpr::Normal(atom) if matches!(
-                    atom.deref().deref(),
-                    AtomicExpr::Member { member, .. } if member.is_parameter()
-                )
-            ),
-            ExprOps::Then { op, .. } => op.mem.is_parameter(),
-        }
-    }
-}
-
 impl<BeforeFirst: Parse> From<ExprOpsStruct<BeforeFirst>> for ExprOps<BeforeFirst> {
     fn from(value: ExprOpsStruct<BeforeFirst>) -> Self {
         let start = value.base.start;
@@ -6957,11 +6965,6 @@ impl Expr {
 }
 
 impl<BeforeFirst, BetweenInfix> GenericExpr<BeforeFirst, BetweenInfix> {
-    fn is_parameter(&self) -> bool {
-        self.ops.is_empty()
-            && matches!(self.base.deref(), OpsExpr::Base(this) if this.is_parameter())
-    }
-
     // The one atom this is, under no operator and in no parentheses.
     pub fn as_atomic(&self) -> Option<&AtomicExpr> {
         if !self.ops.is_empty() {

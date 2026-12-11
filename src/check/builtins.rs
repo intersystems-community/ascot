@@ -759,8 +759,10 @@ fn check_set_expr_fun<'a, C>(
 ) -> Result<(), QuasiTypeError> {
     // `SET $PIECE(..P, ...) = v` writes a node of the object, which a MultiDimensional property
     // is; any other property is `<OBJECT DISPATCH>` when it runs.
-    if let Some(AtomicExpr::Member { member, args: None }) = base.as_atomic() {
-        super::require_multidimensional(env, flow, member.deref())?;
+    if let Some(AtomicExpr::Member { member, args: None }) = base.as_atomic()
+        && let cos::MemberRef::Normal { id } = member.deref().deref()
+    {
+        super::require_multidimensional(env, flow, id)?;
     }
     if base.as_variable().is_none() {
         let _ = base.to_ty(env, flow)?;
@@ -798,8 +800,9 @@ fn check_vector_arg<'a>(
 ) -> Result<(), QuasiTypeError> {
     if let cos::VarOrExpr::Expr(expr) = arg.ranged
         && let Some(AtomicExpr::Member { member, args: None }) = expr.as_atomic()
+        && let cos::MemberRef::Normal { id } = member.deref().deref()
     {
-        super::require_multidimensional(env, flow, member.deref())?;
+        super::require_multidimensional(env, flow, id)?;
     }
     check_lenient_arg(env, flow, arg)?;
     Ok(())
@@ -1091,8 +1094,8 @@ impl CheckExprInner for cos::BitLogicOperand {
         match self {
             cos::BitLogicOperand::Paren(exp) => exp.to_power_ty(env, flow),
             cos::BitLogicOperand::Property { member, args } => {
-                let obj = env.this_ty(flow);
-                super::defined(super::check_member(
+                let obj = super::PropertyTy::Value(env.this_ty(flow));
+                super::defined(super::check_member_ref(
                     obj,
                     member.deref(),
                     args.as_ref(),
