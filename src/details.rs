@@ -660,31 +660,30 @@ fn is_final(member: &cos::Member) -> bool {
 
 type Header = (WithRange<String>, bool, Vec<WithRange<KeywordIssue>>);
 
-// A member's name, whether it or its class is deprecated, and its keyword list's issues.
-fn header(member: &cos::Member, deprecated: bool, olc: &OLC) -> Header {
+// A member's name, whether it is deprecated, and its keyword list's issues.
+fn header(member: &cos::Member, olc: &OLC) -> Header {
     fn of<K: Grammar + HasMemberKeyword>(
         name: &cos::QuotableClassMemberName,
         keywords: Option<&KeywordList<FailableKeyword<K>>>,
-        deprecated: bool,
         olc: &OLC,
     ) -> Header {
         (
             with_range_member_name(name, olc),
-            deprecated || is_deprecated(keywords),
+            is_deprecated(keywords),
             keyword_issues_in(keywords, olc),
         )
     }
     match member {
-        cos::Member::ForeignKey(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::Index(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::Method(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::Parameter(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::Projection(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::Property(m) => of(m.name(), m.keywords().as_ref(), deprecated, olc),
-        cos::Member::Query(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::Storage(m) => (with_range_member_name(&m.name, olc), deprecated, vec![]),
-        cos::Member::Trigger(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::XData(m) => of(m.name(), m.keywords(), deprecated, olc),
+        cos::Member::ForeignKey(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::Index(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::Method(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::Parameter(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::Projection(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::Property(m) => of(m.name(), m.keywords().as_ref(), olc),
+        cos::Member::Query(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::Storage(m) => (with_range_member_name(&m.name, olc), false, vec![]),
+        cos::Member::Trigger(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::XData(m) => of(m.name(), m.keywords(), olc),
     }
 }
 
@@ -836,7 +835,7 @@ impl TryFrom<&str> for ClassDetails {
             let undocumented_member = undocumented_in(&member, &olc);
             let type_names = type_names(&member, &olc);
             let final_ = is_final(&member);
-            let (name, deprecated, keyword_issues) = header(&member, keywords.deprecated, &olc);
+            let (name, deprecated, keyword_issues) = header(&member, &olc);
             let kind = process_member(&olc, src, member, class_procedure_block);
             members.insert(WithRange {
                 it: MemberDetails {

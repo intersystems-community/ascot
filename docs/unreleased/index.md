@@ -104,6 +104,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A6705](A6705.md) | Too few arguments: '{next_arg}' may be required |
 | [A6826](A6826.md) | This '{ty}' value may be undefined{expr} |
 | [A7155](A7155.md) | ObjectScript evaluates operators strictly left to right, without precedence; this may not compute what you expect |
+| [A7318](A7318.md) | {kind} '{name}'{of} is deprecated |
 | [A7408](A7408.md) | Label '{label}' is inside braces, where ascot does not follow labels, so the checks after it may be incomplete |
 | [A7548](A7548.md) | No QUIT or RETURN at the end of the body |
 | [A7731](A7731.md) | {value} doesn't match the pattern of {what} |
