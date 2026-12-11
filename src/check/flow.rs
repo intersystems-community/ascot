@@ -233,7 +233,7 @@ impl<'a> Flow<'a> {
 
     // Falls back to `current_range` for a `QuasiTypeError` that never picked up a more specific
     // one (e.g. it isn't tied to the expression currently being checked). A no-op during a
-    // quiet pass (see `WorkspaceEnv::suppress_soft_diagnostics`).
+    // quiet pass (see `WorkspaceEnv::quietly`).
     pub(crate) fn add_soft_diagnostic(&self, err: QuasiTypeError) {
         self.shared.env.add_soft_error(err, self.current_range);
     }
@@ -621,10 +621,10 @@ impl<'a> Flow<'a> {
             let active = flow.traps.active.clone();
             (flow.bindings.clone(), active, flow.new_all, flow.detached)
         };
-        let (start, mut heads) = (env.pass_mark(), vec![]);
+        let (start, mut heads) = (env.mark(), vec![]);
         loop {
             heads.push(state(self));
-            let (mark, incomplete) = (env.pass_mark(), self.shared.incomplete.get());
+            let (mark, incomplete) = (env.mark(), self.shared.incomplete.get());
             let last = handler(self).and_then(|exit| {
                 // A `Continue` heads back to the loop head like falling off the end of the body.
                 self.merge_continues(range)?;
@@ -724,7 +724,7 @@ impl<'a> Flow<'a> {
             }
             // Never in a quiet pass, which is there to see every assignment the code can make.
             ty if let Some([fst, rst @ ..]) = ty.consts()
-                && !self.shared.env.soft_diagnostics_suppressed() =>
+                && !self.shared.env.is_quiet() =>
             {
                 let always = fst.truthy();
                 if rst.iter().all(|c| c.truthy() == always) {

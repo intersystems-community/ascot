@@ -324,7 +324,7 @@ pub struct SourceMap {
     // From where the expanded text may not be what IRIS compiles: the first macro call without a
     // definition, or whatever else did not resolve.
     pub(crate) uncertain: Option<usize>,
-    // Unresolved `#include`s, already positioned — must NOT go through `relocate_diagnostics`.
+    // Unresolved `#include`s, already positioned — must NOT go through `relocate_diagnostic`.
     pub(crate) unresolved: Vec<Diagnostic>,
     // The top-level file's own `#include` directives: source span and the include's name.
     include_directives: Vec<(std::ops::Range<usize>, String)>,
@@ -644,49 +644,43 @@ impl SourceMap {
 
     // An `Inexact` range goes to the invocation holding it; an `S` finding there is the macro's
     // spelling, not the document's, and one in an include file's code is that file's: dropped.
-    pub(crate) fn relocate_diagnostics(
+    pub(crate) fn relocate_diagnostic(
         &self,
-        diagnostics: Vec<bindings::Diagnostic>,
+        mut diagnostic: bindings::Diagnostic,
         uri: &str,
-    ) -> Vec<bindings::Diagnostic> {
-        diagnostics
-            .into_iter()
-            .filter_map(|mut diagnostic| {
-                let mut related_information = match self.relocate_range(&diagnostic.range, uri) {
-                    Some((_, fidelity, hops))
-                        if diagnostic.code.starts_with('S')
-                            && (fidelity == Fidelity::Inexact || !hops.is_empty()) =>
-                    {
-                        return None;
-                    }
-                    Some((range, _, hops)) => {
-                        diagnostic.range = range;
-                        hops
-                    }
-                    None => vec![],
-                };
-                for mut info in std::mem::take(&mut diagnostic.related_information) {
-                    let hops = if info.location.uri == uri
-                        && let Some((range, _, hops)) =
-                            self.relocate_range(&info.location.range, uri)
-                    {
-                        info.location.range = range;
-                        hops
-                    } else {
-                        vec![]
-                    };
-                    related_information.push(info);
-                    related_information.extend(hops);
-                }
-                diagnostic.related_information = related_information;
-                Some(diagnostic)
-            })
-            .collect()
+    ) -> Option<bindings::Diagnostic> {
+        let mut related_information = match self.relocate_range(&diagnostic.range, uri) {
+            Some((_, fidelity, hops))
+                if diagnostic.code.starts_with('S')
+                    && (fidelity == Fidelity::Inexact || !hops.is_empty()) =>
+            {
+                return None;
+            }
+            Some((range, _, hops)) => {
+                diagnostic.range = range;
+                hops
+            }
+            None => vec![],
+        };
+        for mut info in std::mem::take(&mut diagnostic.related_information) {
+            let hops = if info.location.uri == uri
+                && let Some((range, _, hops)) = self.relocate_range(&info.location.range, uri)
+            {
+                info.location.range = range;
+                hops
+            } else {
+                vec![]
+            };
+            related_information.push(info);
+            related_information.extend(hops);
+        }
+        diagnostic.related_information = related_information;
+        Some(diagnostic)
     }
 
     fn relocate_error(&self, error: tygr::Error, uri: &str, scope: SyntaxScope) -> Diagnostic {
         let error = tygr_error_to_diagnostics(error, &self.expanded_text, scope);
-        self.relocate_diagnostics(vec![error], uri).pop().unwrap()
+        self.relocate_diagnostic(error, uri).unwrap()
     }
 }
 

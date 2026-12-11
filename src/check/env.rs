@@ -914,17 +914,17 @@ impl<'a> WorkspaceEnv<'a> {
             .iter()
             .map(|key| {
                 // Quietly: `check_cls` resolves the key itself, hint and all.
-                let was_suppressed = self.suppress_soft_diagnostics();
                 let found = self
-                    .find::<Properties<Read>>(
-                        &this,
-                        &key.property,
-                        true,
-                        bindings::Range::default(),
-                    )
+                    .without_diagnostics(|| {
+                        self.find::<Properties<Read>>(
+                            &this,
+                            &key.property,
+                            true,
+                            bindings::Range::default(),
+                        )
+                    })
                     .ok()
                     .flatten();
-                self.restore_soft_diagnostics(was_suppressed);
                 let ty = match found.map(|found| found.ty) {
                     Some(PropertyTy::Value(ty)) => ty,
                     _ => Ty::Any,
@@ -1803,11 +1803,10 @@ impl<'a> WorkspaceEnv<'a> {
         Self {
             workspace,
             touched: RefCell::new(HashSet::new()),
-            references: RefCell::new(Vec::new()),
-            soft_diagnostics: RefCell::new(Vec::new()),
+            outputs: RefCell::default(),
             generated: RefCell::new(HashMap::new()),
             iris_classes: RefCell::new(HashMap::new()),
-            suppress_soft_diagnostics: Cell::new(false),
+            quiet: Cell::new(false),
             qualifying: RefCell::new(HashSet::new()),
             sql: RefCell::new(Default::default()),
         }
@@ -1827,60 +1826,82 @@ impl<'a> WorkspaceEnv<'a> {
         self.workspace.resolve_uri(kind, name)
     }
 
-    pub fn reference(&self, source: bindings::Range, target: bindings::Location) {
-        self.references.borrow_mut().push((source, target));
-    }
-
-    pub fn references(&self) -> Vec<(bindings::Range, bindings::Location)> {
-        self.references.borrow().clone()
-    }
-
-    pub fn soft_diagnostics(&self) -> Vec<bindings::Diagnostic> {
-        self.soft_diagnostics.borrow().clone()
-    }
-
-    pub fn add_soft_diagnostic(&self, diagnostics: bindings::Diagnostic) {
-        if self.suppress_soft_diagnostics.get() {
-            return;
+    fn record(&self, record: impl FnOnce(&mut Outputs)) {
+        if !self.quiet.get() {
+            record(&mut self.outputs.borrow_mut());
         }
-        self.soft_diagnostics.borrow_mut().push(diagnostics);
+    }
+
+    pub fn reference(&self, source: bindings::Range, target: bindings::Location) {
+        self.record(|outputs| outputs.references.push((source, target)));
+    }
+
+    pub fn add_soft_diagnostic(&self, diagnostic: bindings::Diagnostic) {
+        self.record(|outputs| outputs.diagnostics.push(diagnostic));
     }
 
     pub(crate) fn add_soft_error(&self, err: QuasiTypeError, range: bindings::Range) {
         self.add_soft_diagnostic(err.into_error(|| range).into());
     }
 
-    // Brackets a quiet pass: returns the previous state, to be handed back to
-    // `restore_soft_diagnostics` afterward.
-    pub(crate) fn suppress_soft_diagnostics(&self) -> bool {
-        self.suppress_soft_diagnostics.replace(true)
+    pub fn hint(&self, hint: InlayHint) {
+        self.record(|outputs| outputs.hints.push(hint));
     }
 
-    pub(crate) fn restore_soft_diagnostics(&self, was_suppressed: bool) {
-        self.suppress_soft_diagnostics.set(was_suppressed);
+    // A local variable's inferred type at `range`, for hover.
+    pub fn hover_type(&self, range: bindings::Range, ty: String) {
+        self.record(|outputs| outputs.hover_types.push((range, ty)));
     }
 
-    pub(crate) fn soft_diagnostics_suppressed(&self) -> bool {
-        self.suppress_soft_diagnostics.get()
+    // Runs `pass` for what it looks up or assigns: nothing it would record is kept.
+    pub(crate) fn quietly<T>(&self, pass: impl FnOnce() -> T) -> T {
+        let was_quiet = self.quiet.replace(true);
+        let result = pass();
+        self.quiet.set(was_quiet);
+        result
     }
 
-    pub(crate) fn soft_diagnostics_mark(&self) -> usize {
-        self.soft_diagnostics.borrow().len()
+    pub(crate) fn is_quiet(&self) -> bool {
+        self.quiet.get()
     }
 
-    pub(crate) fn soft_diagnostics_since(&self, mark: usize) -> Vec<bindings::Diagnostic> {
-        self.soft_diagnostics.borrow_mut().split_off(mark)
+    // Runs `probe` and drops the diagnostics it records; a reference it finds stays.
+    pub(crate) fn without_diagnostics<T>(&self, probe: impl FnOnce() -> T) -> T {
+        let mark = self.mark()[0];
+        let result = probe();
+        self.outputs.borrow_mut().diagnostics.truncate(mark);
+        result
     }
 
-    pub(crate) fn references_mark(&self) -> usize {
-        self.references.borrow().len()
+    // Where the records to come begin: diagnostics, references, hints, hover types.
+    pub(crate) fn mark(&self) -> [usize; 4] {
+        let all = self.outputs.borrow();
+        let (diagnostics, references) = (all.diagnostics.len(), all.references.len());
+        let (hints, hover_types) = (all.hints.len(), all.hover_types.len());
+        [diagnostics, references, hints, hover_types]
     }
 
-    pub(crate) fn references_since(
-        &self,
-        mark: usize,
-    ) -> Vec<(bindings::Range, bindings::Location)> {
-        self.references.borrow_mut().split_off(mark)
+    pub(crate) fn outputs(&self) -> Outputs {
+        self.outputs.take()
+    }
+
+    // Everything recorded since `mark`, taken out.
+    pub(crate) fn outputs_since(&self, mark: [usize; 4]) -> Outputs {
+        let mut all = self.outputs.borrow_mut();
+        Outputs {
+            diagnostics: all.diagnostics.split_off(mark[0]),
+            references: all.references.split_off(mark[1]),
+            hints: all.hints.split_off(mark[2]),
+            hover_types: all.hover_types.split_off(mark[3]),
+        }
+    }
+
+    pub(crate) fn add_outputs(&self, mut outputs: Outputs) {
+        let mut all = self.outputs.borrow_mut();
+        all.diagnostics.append(&mut outputs.diagnostics);
+        all.references.append(&mut outputs.references);
+        all.hints.append(&mut outputs.hints);
+        all.hover_types.append(&mut outputs.hover_types);
     }
 
     pub fn merge_power_ty(&self, this: PowerTy, that: PowerTy) -> PowerTy {
@@ -1938,18 +1959,62 @@ impl Incompatible {
     }
 }
 
+// What a check records as it walks, in the coordinates of the text it walks.
+#[derive(Clone, Default)]
+pub(crate) struct Outputs {
+    pub diagnostics: Vec<bindings::Diagnostic>,
+    pub references: Vec<(bindings::Range, bindings::Location)>,
+    pub hints: Vec<InlayHint>,
+    pub hover_types: Vec<(bindings::Range, String)>,
+}
+
+impl Outputs {
+    // These records of the text `map` expanded, in its source moved by `shift`, each diagnostic
+    // as `diagnostic` places it. A reference or a hover type stays where the source holds its
+    // whole range, a hint strictly inside source text: one at an expansion's edge would sit
+    // beside the macro's text. A target under `local` is in that text too and goes to `uri`.
+    pub(crate) fn relocate(
+        self,
+        map: &SourceMap,
+        shift: impl Fn(bindings::Position) -> bindings::Position,
+        (local, uri): (&str, &str),
+        diagnostic: impl Fn(bindings::Diagnostic) -> Option<bindings::Diagnostic>,
+    ) -> Self {
+        let in_source = |range| Some(map.map_in_source(range)?.map(&shift));
+        let reference = |(source, mut target): (_, bindings::Location)| {
+            let source = in_source(source)?;
+            if target.uri == local {
+                target = bindings::Location::new(uri.to_string(), in_source(target.range)?);
+            }
+            Some((source, target))
+        };
+        let hint = |hint: InlayHint| match map.map_position(hint.position)? {
+            (position, Fidelity::Exact) => Some(InlayHint {
+                position: shift(position),
+                ..hint
+            }),
+            _ => None,
+        };
+        let hover_type = |(range, ty): (_, String)| Some((in_source(range)?, ty));
+        Outputs {
+            diagnostics: (self.diagnostics.into_iter().filter_map(diagnostic)).collect(),
+            references: self.references.into_iter().filter_map(reference).collect(),
+            hints: self.hints.into_iter().filter_map(hint).collect(),
+            hover_types: (self.hover_types.into_iter().filter_map(hover_type)).collect(),
+        }
+    }
+}
+
 pub struct WorkspaceEnv<'a> {
     pub(super) workspace: &'a WorkspaceStruct,
     // Every name this check looked up, found or not -- see `WorkspaceStruct::record_deps`.
     touched: RefCell<HashSet<Name>>,
-    references: RefCell<Vec<(bindings::Range, bindings::Location)>>,
-    soft_diagnostics: RefCell<Vec<bindings::Diagnostic>>,
+    outputs: RefCell<Outputs>,
     generated: RefCell<HashMap<String, Rc<HashMap<String, Generated>>>>,
     // IRIS's description of each class asked about, or `None` for one it hasn't got.
     iris_classes: RefCell<HashMap<String, Option<Arc<bindings::ClassInfo>>>>,
-    // Set during a quiet pass, which is there for what it looks up or assigns: every soft
-    // diagnostic raised meanwhile is dropped.
-    suppress_soft_diagnostics: Cell<bool>,
+    // Set during a quiet pass (see `quietly`).
+    quiet: Cell<bool>,
     // The classes whose `Extends` are being resolved, whose ancestors `qualify_class_name` can't
     // consult yet.
     qualifying: RefCell<HashSet<String>>,
@@ -2005,8 +2070,6 @@ pub struct DocumentEnv<'a> {
     pub base: &'a WorkspaceEnv<'a>,
     olc: &'a OLC,
     uri: &'a str,
-    pub inlay_hints: RefCell<Vec<bindings::InlayHint>>,
-    pub hover_types: RefCell<Vec<(bindings::Range, String)>>,
     // The document's comments, as spans of its own text, and what continues on a next line, in
     // `olc`'s coordinates: where an `@ascot:` line stands and how far it reaches.
     pub comments: RefCell<Vec<std::ops::Range<usize>>>,
@@ -2019,7 +2082,6 @@ pub struct DocumentEnv<'a> {
     pub commands: Cell<usize>,
     // Whether the method being checked keeps its line count whatever it is.
     pub pinned: Cell<bool>,
-    suppress_hints: Cell<bool>,
     // From this offset to the end of its source line the type check holds nothing to the style.
     // Measured: a macro pastes its argument's spelling into a string (`#define Show(%e) "%e="_%e`),
     // and one IRIS computes can quote the rest of its line, past the `}` of a block on that line.
@@ -2034,15 +2096,12 @@ impl<'a> DocumentEnv<'a> {
             base,
             olc,
             uri,
-            inlay_hints: RefCell::new(vec![]),
-            hover_types: RefCell::new(vec![]),
             comments: RefCell::new(vec![]),
             continued: RefCell::new(vec![]),
             places: RefCell::new(vec![]),
             findings: RefCell::new(vec![]),
             commands: Cell::new(0),
             pinned: Cell::new(false),
-            suppress_hints: Cell::new(false),
             unstyled: Cell::new(usize::MAX),
             source_map: None,
         }
@@ -2376,7 +2435,7 @@ impl<'a> CodeEnv<'a> {
             Some(map) => map.source_line(offset),
             None => Some(self.base.olc.position(offset).line),
         };
-        if self.base.suppress_hints.get() || from <= at.start && line(from) == line(at.start) {
+        if self.is_quiet() || from <= at.start && line(from) == line(at.start) {
             return;
         }
         let fix = Some(fix.to_string());
@@ -2525,20 +2584,6 @@ impl<'a> CodeEnv<'a> {
         }
     }
 
-    pub fn hint(&self, hint: InlayHint) {
-        if !self.base.suppress_hints.get() {
-            self.base.inlay_hints.borrow_mut().push(hint)
-        }
-    }
-
-    // Records a local variable's inferred type at `range`, for hover — same quiet-pass
-    // suppression as `hint`, since such a pass shouldn't leave stale/duplicate entries.
-    pub fn hover_type(&self, range: bindings::Range, ty: String) {
-        if !self.base.suppress_hints.get() {
-            self.base.hover_types.borrow_mut().push((range, ty))
-        }
-    }
-
     // `node`'s line breaks inside a command, each continued on the line where its gap ends.
     pub fn continued(&self, node: &impl tygr::Print) {
         let gaps = crate::cos::continuations(node).into_iter();
@@ -2558,21 +2603,6 @@ impl<'a> CodeEnv<'a> {
         }
     }
 
-    // Runs `f` with inlay-hint emission suppressed, for a quiet pass.
-    pub fn with_hints_suppressed<T>(&self, f: impl FnOnce() -> T) -> T {
-        let was_suppressed = self.base.suppress_hints.replace(true);
-        let result = f();
-        self.base.suppress_hints.set(was_suppressed);
-        result
-    }
-
-    // Where a loop pass begins in the soft diagnostics, the inlay hints and the hover types.
-    pub(crate) fn pass_mark(&self) -> [usize; 3] {
-        let hints = self.base.inlay_hints.borrow().len();
-        let hovers = self.base.hover_types.borrow().len();
-        [self.soft_diagnostics_mark(), hints, hovers]
-    }
-
     // A loop pass begun at `mark` is over, `last` when it ended well. Reports stay from the
     // `first` pass, which is an iteration, and from the last, which starts from every
     // iteration's state (the later one's at one place under one code), not from a pass between
@@ -2580,14 +2610,15 @@ impl<'a> CodeEnv<'a> {
     // follows does not say that a value is or may be undefined: a join keeps that, as it does
     // not keep a class. That a condition is always so, or a statement unreachable, stays only
     // if every pass since `start` said it in the same words and no error ended a pass.
-    pub(crate) fn end_pass(&self, start: usize, mark: [usize; 3], first: bool, last: Option<bool>) {
+    pub(crate) fn end_pass(&self, start: usize, mark: [usize; 4], first: bool, last: Option<bool>) {
         let is = |d: &bindings::Diagnostic, codes: &[&str]| codes.contains(&d.code.as_str());
-        let mut reports = self.soft_diagnostics_since(mark[0]);
-        let mut earlier = self.soft_diagnostics_since(start);
+        let mut outputs = self.outputs.borrow_mut();
+        let mut reports = outputs.diagnostics.split_off(mark[0]);
+        let mut earlier = outputs.diagnostics.split_off(start);
         let always = |d: &bindings::Diagnostic| is(d, &["A8456", "A1203"]);
         if last != Some(true) {
-            self.base.inlay_hints.borrow_mut().truncate(mark[1]);
-            self.base.hover_types.borrow_mut().truncate(mark[2]);
+            outputs.hints.truncate(mark[2]);
+            outputs.hover_types.truncate(mark[3]);
             let undefined = |d: &_| last.is_some() && is(d, &["A7095", "A6627", "A6826"]);
             reports.retain(|new| always(new) || first && !undefined(new));
         }
@@ -2597,9 +2628,8 @@ impl<'a> CodeEnv<'a> {
             true => reports.contains(old),
             false => !(reports.iter()).any(|new| (new.range, &new.code) == (old.range, &old.code)),
         });
-        for report in earlier.into_iter().chain(reports) {
-            self.add_soft_diagnostic(report);
-        }
+        let kept = earlier.into_iter().chain(reports);
+        outputs.diagnostics.extend(kept);
     }
 }
 
