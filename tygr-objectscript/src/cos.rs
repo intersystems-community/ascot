@@ -4414,7 +4414,7 @@ pub enum DTextArg {
 
 pub type ArgOf<T> = Wrap<MGap, Ranged<T>, MGap>;
 // An argument that may be left empty, as in `$FN(x,,0)`.
-type OptArgOf<T> = Wrap<MGap, Option<Ranged<T>>, MGap>;
+pub type OptArgOf<T> = Wrap<MGap, Option<Ranged<T>>, MGap>;
 pub type More<T> = Prefix<StringEq!(","), T>;
 
 // ---- Function arguments ---------------------------------------------------------------------
@@ -5852,6 +5852,19 @@ pub struct SimpleFunction {
     pub min: usize,
     pub max: usize,
     pub ret: &'static str,
+}
+
+impl SimpleFunction {
+    // Whether the argument at `index`, from 0, may be left empty. IRIS refuses every other one,
+    // as measured.
+    pub fn may_be_empty(&self, index: usize) -> bool {
+        match self.names[0] {
+            "IsValidDouble" | "IsValidNum" | "Number" => index >= 1,
+            "ListFromString" | "ListToString" => index == 1,
+            "NConvert" | "Replace" | "SConvert" => index >= 2,
+            _ => false,
+        }
+    }
 }
 
 // Functions whose arguments are all plain expressions: name (with abbreviations), how many

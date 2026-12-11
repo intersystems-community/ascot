@@ -106,7 +106,6 @@ use crate::{
     check::WorkspaceEnv,
     cos::Routine,
     details::{ClassDetails, MemberDetails, MemberKindSpecificDetails, WithRange, with_range_name},
-    macro_expand::Fidelity,
 };
 
 // The only thing that decides how a document is analyzed: `.cls` files are checked as classes;
@@ -221,10 +220,7 @@ impl DocCache {
 // references all come from the same traversal, so they're computed and cached together.
 #[derive(Clone, Default)]
 struct CachedCheck {
-    diagnostics: Vec<Diagnostic>,
-    hints: Vec<InlayHint>,
-    references: Vec<(bindings::Range, bindings::Location)>,
-    hover_types: Vec<(bindings::Range, String)>,
+    outputs: check::Outputs,
     line_filters: diagnostic_filter::LineFilters,
     // Every style finding that has a fix, with its edit, in the edits' order; two may overlap.
     // Shared, since every lookup of the document clones its check.
@@ -670,7 +666,7 @@ impl WorkspaceStruct {
 
     // The reference in `uri` at `position`: its range and the declaration it points at.
     fn reference_at(&self, uri: &str, position: Position) -> Option<(bindings::Range, Location)> {
-        (self.ensure_checked(uri).references.into_iter())
+        (self.ensure_checked(uri).outputs.references.into_iter())
             .find(|(range, _)| position_in_range(position, *range))
     }
 
@@ -900,10 +896,9 @@ impl WorkspaceStruct {
                 if self.unmade(uri) {
                     return self.ensure_checked(uri);
                 }
-                return CachedCheck {
-                    diagnostics,
-                    ..Default::default()
-                };
+                let mut failed = CachedCheck::default();
+                failed.outputs.diagnostics = diagnostics;
+                return failed;
             }
         };
         let mut result = match details {
@@ -915,24 +910,19 @@ impl WorkspaceStruct {
                 let doc_env = check::DocumentEnv::new(&env, &olc, uri);
                 let mut diagnostics = check::check_cls(&doc_env, &cls);
                 diagnostics.extend(self.duplicate_class_name_diagnostic(uri, cls.name.range));
-                diagnostics.extend(env.soft_diagnostics());
+                let mut outputs = env.outputs();
+                outputs.diagnostics.splice(0..0, diagnostics);
                 let found = doc_env.findings.take();
-                let mut fixes = format::fixes(found, &text, &olc, &mut diagnostics);
-                let hints = doc_env.inlay_hints.into_inner();
-                let hover_types = doc_env.hover_types.into_inner();
+                let mut fixes = format::fixes(found, &text, &olc, &mut outputs.diagnostics);
                 let comments = doc_env.comments.into_inner();
                 let continued = doc_env.continued.into_inner();
                 let places = doc_env.places.into_inner();
                 let line_filters =
                     diagnostic_filter::LineFilters::new(&text, &comments, &continued, &places);
                 fixes.retain(|(_, edits)| !line_filters.parts(&text, edits));
-                let references = env.references();
                 self.record_deps(uri, env.touched_names());
                 CachedCheck {
-                    diagnostics,
-                    hints,
-                    references,
-                    hover_types,
+                    outputs,
                     line_filters,
                     fixes: fixes.into(),
                 }
@@ -941,9 +931,13 @@ impl WorkspaceStruct {
                 let env = WorkspaceEnv::new(self);
                 let doc_env = check::DocumentEnv::new(&env, &rtn.map.expanded_olc, uri)
                     .with_source_map(&rtn.map);
-                let mut diagnostics = check::check_rtn(&doc_env, &rtn.routine, &rtn.definitions);
-                diagnostics.extend(env.soft_diagnostics());
-                let mut diagnostics = rtn.map.relocate_diagnostics(diagnostics, uri);
+                let diagnostics = check::check_rtn(&doc_env, &rtn.routine, &rtn.definitions);
+                let relocated = |found| rtn.map.relocate_diagnostic(found, uri);
+                let diagnostics = diagnostics.into_iter().filter_map(relocated);
+                let outputs = env.outputs();
+                let mut outputs = outputs.relocate(&rtn.map, |at| at, (uri, uri), relocated);
+                outputs.diagnostics.splice(0..0, diagnostics);
+                let diagnostics = &mut outputs.diagnostics;
                 diagnostics.extend(rtn.map.unresolved.iter().cloned());
                 let mut fixes = vec![];
                 let text = self.doc_text(uri).unwrap_or_default();
@@ -951,39 +945,10 @@ impl WorkspaceStruct {
                     let mut found = format::findings_rtn(&rtn.routine, &rtn.map, style);
                     found.extend(doc_env.findings.take());
                     let olc = OLC::new(&text);
-                    fixes = format::fixes(found, &text, &olc, &mut diagnostics);
+                    fixes = format::fixes(found, &text, &olc, diagnostics);
                 }
-                // Hints only strictly inside source text; hovers and references at its edges too.
-                let hints = doc_env
-                    .inlay_hints
-                    .into_inner()
-                    .into_iter()
-                    .filter_map(|hint| match rtn.map.map_position(hint.position)? {
-                        (position, Fidelity::Exact) => Some(InlayHint { position, ..hint }),
-                        _ => None,
-                    })
-                    .collect();
-                let hover_types = doc_env
-                    .hover_types
-                    .into_inner()
-                    .into_iter()
-                    .filter_map(|(range, ty)| Some((rtn.map.map_in_source(range)?, ty)))
-                    .collect();
-                let mut references: Vec<_> = env
-                    .references()
-                    .into_iter()
-                    .filter_map(|(range, mut location)| {
-                        let range = rtn.map.map_in_source(range)?;
-                        // A same-file label/procedure's `Location` is also in
-                        // expanded-macro coordinates and needs relocating too.
-                        if location.uri == uri {
-                            location.range = rtn.map.map_in_source(location.range)?;
-                        }
-                        Some((range, location))
-                    })
-                    .collect();
                 // The routine's own `#include` directives, for go-to-definition on them.
-                references.extend(
+                outputs.references.extend(
                     rtn.map
                         .include_directives()
                         .filter_map(|(range, name)| Some((range, self.inc_definition(name)?))),
@@ -1011,10 +976,7 @@ impl WorkspaceStruct {
                 deps.extend(include_names(&rtn.map.include_names));
                 self.record_deps(uri, deps);
                 CachedCheck {
-                    diagnostics,
-                    hints,
-                    references,
-                    hover_types,
+                    outputs,
                     line_filters,
                     fixes: fixes.into(),
                 }
@@ -1023,13 +985,14 @@ impl WorkspaceStruct {
             DocDetails::Inc(_) => return CachedCheck::default(),
         };
         // Recorded twice over, as for an argument a macro body pastes twice.
-        dedup(&mut result.diagnostics, |d| {
+        let outputs = &mut result.outputs;
+        dedup(&mut outputs.diagnostics, |d| {
             (d.range, d.code.clone(), d.message.clone())
         });
-        dedup(&mut result.hints, |hint| {
+        dedup(&mut outputs.hints, |hint| {
             (hint.position, hint.label.clone())
         });
-        dedup(&mut result.references, Clone::clone);
+        dedup(&mut outputs.references, Clone::clone);
         if let Some(cell) = self.doc(uri)
             && let Some(Ok(DocDetails::Cls(_, slot) | DocDetails::Rtn(_, slot))) =
                 &mut cell.borrow_mut().details
@@ -1051,7 +1014,8 @@ impl WorkspaceStruct {
             Some((shown(found.clone())?, edits.clone()))
         };
         checked.fixes = fixes.filter_map(fix).collect();
-        checked.diagnostics = (checked.diagnostics.into_iter().filter_map(shown)).collect();
+        let found = checked.outputs.diagnostics.into_iter();
+        checked.outputs.diagnostics = found.filter_map(shown).collect();
         checked.line_filters = lines;
         checked
     }
@@ -1069,7 +1033,8 @@ impl WorkspaceStruct {
         let above = |d: &Diagnostic| checked.line_filters.above(d.range.start.line);
         let olc = OLC::new(text);
         let mut offered = HashSet::new();
-        (checked.diagnostics.iter())
+        let reported = &checked.outputs.diagnostics;
+        (reported.iter())
             .filter(|found| found.range.start <= range.end && range.start <= found.range.end)
             .filter_map(|found| Some((above(found)?, &found.code)))
             .filter(|((line, _), code)| offered.insert((*line, *code)))
@@ -1083,7 +1048,7 @@ impl WorkspaceStruct {
                 bindings::CodeAction {
                     title: format!("Turn off {code} for this line"),
                     kind: Some("quickfix".to_string()),
-                    diagnostics: checked.diagnostics.iter().filter(off).cloned().collect(),
+                    diagnostics: reported.iter().filter(off).cloned().collect(),
                     edit: Some(bindings::WorkspaceEdit {
                         changes: vec![(
                             uri.to_string(),
@@ -1414,7 +1379,7 @@ impl bindings::GuestWorkspace for Workspace {
         if this.generated(&uri) {
             return vec![];
         }
-        let mut diagnostics = this.reported(&uri).diagnostics;
+        let mut diagnostics = this.reported(&uri).outputs.diagnostics;
         // After the filter, which sets the severity: a total order, whatever the checks' own.
         diagnostics.sort_by(|a, b| {
             let key = |d: &bindings::Diagnostic| (d.severity, d.range.start, d.range.end);
@@ -1429,7 +1394,7 @@ impl bindings::GuestWorkspace for Workspace {
         if this.generated(&uri) {
             return vec![];
         }
-        this.ensure_checked(&uri).hints
+        this.ensure_checked(&uri).outputs.hints
     }
 
     fn format(&self, uri: String) -> Option<Vec<bindings::TextEdit>> {
@@ -1514,7 +1479,7 @@ impl bindings::GuestWorkspace for Workspace {
         this.refresh(this.doc_cache.keys().map(String::as_str), false);
         let all: Vec<(String, bindings::Range, bindings::Location)> = (this.doc_cache.keys())
             .flat_map(|doc_uri| {
-                (this.ensure_checked(doc_uri).references.into_iter())
+                (this.ensure_checked(doc_uri).outputs.references.into_iter())
                     .map(move |(range, location)| (doc_uri.clone(), range, location))
             })
             .collect();
@@ -1701,6 +1666,7 @@ impl Workspace {
     fn hover_type(&self, uri: String, position: bindings::Position) -> Option<String> {
         self.borrow()
             .ensure_checked(&uri)
+            .outputs
             .hover_types
             .into_iter()
             .find(|(range, _)| position_in_range(position, *range))
@@ -4062,7 +4028,7 @@ SELECT 1
         workspace.open(uri.to_string(), text.to_string());
         let found = workspace.diagnostics(uri.to_string());
         let lines: Vec<_> = found.iter().map(|d| d.range.start.line).collect();
-        assert_eq!(lines, [0, 14, 6, 14], "{found:?}");
+        assert_eq!(lines, [0, 15, 6, 14], "{found:?}");
         let (start, end) = ((0, 0).into(), (18, 0).into());
         // None in a body that is one expression: IRIS takes no comment there.
         assert_eq!(

@@ -11,6 +11,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A1935](A1935.md) | Too many arguments: '{name}' takes {takes}; the statement fails when it runs |
 | [A2357](A2357.md) | '{name}' is not a parameter of {class}{hint} |
 | [A2521](A2521.md) | A CALL argument cannot name a column: '{column}' has no table to come from |
+| [A2684](A2684.md) | Only the first superclass passes on its class type; the {class_type} class '{cls}' gives its members only |
 | [A2716](A2716.md) | Too many arguments to the macro '{name}', which takes {expected} |
 | [A2733](A2733.md) | $CASE needs a case:value arm or a :default after its target |
 | [A2746](A2746.md) | Property '{name}' is not MultiDimensional, so it stands for no variable here |
