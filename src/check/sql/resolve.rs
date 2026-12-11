@@ -19,7 +19,7 @@ use crate::check::types::{ClsOrIns, Ty};
 use crate::details::{ClassDetails, MemberKindSpecificDetails, MemberNs, Positions};
 use crate::{DocKind, sql_schema};
 
-use super::{ColumnRef, Frame, Hosts, Name, Resolver, Source, Subquery, TableRef};
+use super::{ColumnRef, Frame, FromItem, Hosts, Name, Resolver, Source, Subquery, TableRef};
 use tygr_objectscript::cos::CodeMode;
 use tygr_objectscript::sql::SQL;
 use tygr_objectscript::sql::desugar::Desugar;
@@ -146,6 +146,21 @@ fn default_procedure_name(class: &str, member: &str) -> String {
     }
 }
 
+// The properties and relationships a class declares that SQL may see, each as IRIS tells one: none
+// for a class nobody can see.
+fn properties(class: &Option<Class>) -> Vec<(String, MemberKind)> {
+    match class {
+        Some(Class::Workspace(_, details)) => (details.members.property.iter())
+            .map(|(name, m)| (name.clone(), MemberKind::from(&m.it.kind)))
+            .collect(),
+        Some(Class::Iris(info)) => (info.members.iter())
+            .filter(|m| MemberNs::of_info(&m.kind) == MemberNs::Property)
+            .map(|m| (m.name.clone(), m.kind.clone()))
+            .collect(),
+        Some(Class::Unknown(_)) | None => vec![],
+    }
+}
+
 fn package_of(schema: &str) -> String {
     if schema.eq_ignore_ascii_case("SQLUser") {
         "User".to_string()
@@ -179,41 +194,29 @@ impl<'a> WorkspaceEnv<'a> {
             let Ok(details) = self.workspace.cls_details(&uri) else {
                 continue;
             };
-            let name = details.name.it.clone();
-            let Some((package, short)) = name.rsplit_once('.') else {
+            let info = bindings::ClassInfo::from(&*details);
+            let Some((package, short)) = info.name.rsplit_once('.') else {
                 continue;
             };
             let schema = sql_schema(package);
-            (index.classes.entry(key(&schema, short)).or_default()).push(name.clone());
-            let table = details.keywords.sql_table_name.as_deref().unwrap_or(short);
-            (index.tables.entry(key(&schema, table)).or_default()).push(Table::Class(name.clone()));
-            index.table_names.push((schema.clone(), table.to_string()));
-            for (member, m) in details.members.method.iter().chain(&details.members.query) {
-                let sql = match &m.it.kind {
-                    MemberKindSpecificDetails::MethodOrClassMethod(method) => method.sql.as_ref(),
-                    MemberKindSpecificDetails::Query { sql, .. } => sql.as_ref(),
-                    _ => None,
-                };
-                let Some(sql) = sql else {
+            (index.classes.entry(key(&schema, short)).or_default()).push(info.name.clone());
+            for (name, is_view) in super::projected_names(&info) {
+                let table = if is_view { Table::View } else { Table::Class };
+                (index.tables.entry(key(&schema, name)).or_default())
+                    .push(table(info.name.clone()));
+                index.table_names.push((schema.clone(), name.to_string()));
+            }
+            for m in &info.members {
+                let Some(sql) = super::projection(&m.kind).filter(|sql| sql.procedure) else {
                     continue;
                 };
-                if sql.procedure
-                    && let Some(sql_name) = &sql.name
-                {
+                if let Some(sql_name) = &sql.name {
                     (index.procedures.entry(key(&schema, sql_name)).or_default())
-                        .push(name.clone());
+                        .push(info.name.clone());
                 }
-                if sql.procedure {
-                    let default = default_procedure_name(short, member);
-                    let procedure = sql.name.clone().unwrap_or(default);
-                    index.procedure_names.push((schema.clone(), procedure));
-                }
-                if sql.view {
-                    let view = sql.view_name.as_deref().unwrap_or(member);
-                    index.table_names.push((schema.clone(), view.to_string()));
-                    (index.tables.entry(key(&schema, view)).or_default())
-                        .push(Table::View(name.clone()));
-                }
+                let default = default_procedure_name(short, &m.name);
+                let procedure = sql.name.clone().unwrap_or(default);
+                index.procedure_names.push((schema.clone(), procedure));
             }
         }
         index
@@ -223,64 +226,9 @@ impl<'a> WorkspaceEnv<'a> {
     fn projects_table(&self, cls: &str) -> Option<bool> {
         match self.resolve(cls) {
             Some(Class::Workspace(_, details)) if details.keywords.no_extent => Some(false),
-            _ => self.has_class_type(cls, bindings::ClassType::Persistent),
+            _ => (self.class_type(cls))
+                .map(|class_type| class_type == Some(bindings::ClassType::Persistent)),
         }
-    }
-
-    // `None` when a class nobody can see decides. The class type is the first superclass's
-    // unless the class has its own, whatever `Inheritance` says (IRIS 2026.2).
-    fn has_class_type(&self, cls: &str, class_type: bindings::ClassType) -> Option<bool> {
-        use bindings::ClassType::*;
-        let (mut name, mut seen) = (cls.to_string(), vec![]);
-        while !seen.contains(&name) {
-            match self.resolve(&name) {
-                Some(Class::Workspace(_, details)) => {
-                    if let Some(own) = details.keywords.class_type {
-                        return Some(own == Some(class_type));
-                    }
-                    let Some(first) = details.extends.first() else {
-                        return Some(false);
-                    };
-                    seen.push(name.clone());
-                    name = self.qualify_class_name(&first.it, Some(&name));
-                }
-                // Its class type is the compiled one, inherited already.
-                Some(Class::Iris(info)) => return Some(info.class_type == Some(class_type)),
-                Some(Class::Unknown(_)) | None => {
-                    let known = match name.as_str() {
-                        "%Library.Persistent" => Some(Persistent),
-                        "%Library.SerialObject" => Some(Serial),
-                        "%Library.DataType" => Some(Datatype),
-                        "%Library.RegisteredObject" => None,
-                        _ => return (name == cls).then_some(false),
-                    };
-                    return Some(known == Some(class_type));
-                }
-            }
-        }
-        // A cycle of superclasses.
-        Some(false)
-    }
-
-    // Whether the class's ancestry reaches `%SerialObject`, by name or `ClassType`, or an ancestor
-    // nobody can see, who may: its properties flatten into the table of a class using it.
-    fn is_serial(&self, cls: &str) -> bool {
-        for (name, class) in self.ancestry(cls) {
-            let class_type = match class {
-                Some(Class::Workspace(_, details)) => details.keywords.class_type.flatten(),
-                Some(Class::Iris(info)) => info.class_type,
-                Some(Class::Unknown(_)) | None => {
-                    return name == "%Library.SerialObject"
-                        || (name != cls && name != "%Library.Persistent");
-                }
-            };
-            match class_type {
-                Some(bindings::ClassType::Serial) => return true,
-                Some(_) => return false,
-                None => {}
-            }
-        }
-        false
     }
 
     pub(crate) fn sql_table(&self, schema: &str, table: &str) -> Lookup<Option<Columns>> {
@@ -354,9 +302,8 @@ impl<'a> WorkspaceEnv<'a> {
         match iris.find_cls_by_sql(schema, table) {
             Ok(Some(cls)) => {
                 let is_view = match self.resolve(&cls) {
-                    Some(Class::Iris(info)) => {
-                        super::views(&info).any(|view| view.eq_ignore_ascii_case(table))
-                    }
+                    Some(Class::Iris(info)) => super::projected_names(&info)
+                        .any(|(name, is_view)| is_view && name.eq_ignore_ascii_case(table)),
                     _ => false,
                 };
                 if is_view {
@@ -374,29 +321,14 @@ impl<'a> WorkspaceEnv<'a> {
 
     // The column name of the `array Of` property of `cls` projected as `column`.
     fn array_property(&self, cls: &str, column: &str) -> Option<String> {
-        self.ancestry(cls).find_map(|(_, class)| match class {
-            Some(Class::Workspace(_, details)) => {
-                details.members.property.iter().find_map(|(name, m)| {
-                    let MemberKindSpecificDetails::Property {
-                        collection: Some((CollectionKind::Array, _)),
-                        sql_field_name,
-                        ..
-                    } = &m.it.kind
-                    else {
-                        return None;
-                    };
-                    let own = sql_field_name.as_deref().unwrap_or(name);
-                    own.eq_ignore_ascii_case(column).then(|| own.to_string())
-                })
-            }
-            Some(Class::Iris(info)) => info.members.iter().find_map(|m| match &m.kind {
+        self.ancestry(cls).find_map(|(_, class)| {
+            (properties(&class).into_iter()).find_map(|(name, kind)| match kind {
                 MemberKind::Property(p) if p.collection == Some(CollectionKind::Array) => {
-                    let own = p.sql_field_name.as_deref().unwrap_or(&m.name);
-                    own.eq_ignore_ascii_case(column).then(|| own.to_string())
+                    let own = p.sql_field_name.unwrap_or(name);
+                    own.eq_ignore_ascii_case(column).then_some(own)
                 }
                 _ => None,
-            }),
-            Some(Class::Unknown(_)) | None => None,
+            })
         })
     }
 
@@ -411,80 +343,49 @@ impl<'a> WorkspaceEnv<'a> {
     // A multidimensional or `array Of` property and the `many`/`children` side of a relationship
     // have no column; a serial property's fields come along as `Property_Field`.
     fn property_columns(&self, cls: &str, depth: usize) -> (Columns, Option<String>) {
-        let declared = self.sql_names_declared();
         let mut columns = Columns {
             names: vec![],
             complete: true,
         };
         let mut row_id = None;
         for (name, class) in self.ancestry(cls) {
-            match class {
-                Some(Class::Workspace(_, details)) => {
-                    row_id = row_id.or(details.keywords.sql_row_id_name.clone());
-                    for (property, m) in &details.members.property {
-                        let MemberKindSpecificDetails::Property {
-                            ty,
-                            collection,
-                            multidimensional,
-                            sql_field_name,
-                            cardinality,
-                            ..
-                        } = &m.it.kind
-                        else {
-                            continue;
-                        };
-                        let many =
-                            matches!(cardinality, Some(Cardinality::Many | Cardinality::Children));
-                        let kind = collection.as_ref().map(|(kind, _)| *kind);
-                        if *multidimensional || many || kind == Some(CollectionKind::Array) {
-                            continue;
-                        }
-                        let column = sql_field_name.clone().unwrap_or_else(|| property.clone());
-                        if kind.is_none()
-                            && let Some(Ty::OREF(ClsOrIns::Ins(c))) = ty
-                        {
-                            self.embedded_columns(&c.name, &name, &column, &mut columns, depth);
-                        }
-                        columns.names.push(column);
-                    }
+            let (own_row_id, in_workspace) = match &class {
+                Some(Class::Workspace(_, details)) => (&details.keywords.sql_row_id_name, true),
+                Some(Class::Iris(info)) => (&info.sql_row_id_name, false),
+                Some(Class::Unknown(_)) => {
+                    columns.complete = false;
+                    continue;
                 }
-                Some(Class::Iris(info)) => {
-                    row_id = row_id.or(info.sql_row_id_name.clone());
-                    for m in &info.members {
-                        match &m.kind {
-                            MemberKind::Property(p)
-                                if !p.multidimensional
-                                    && p.collection != Some(CollectionKind::Array) =>
-                            {
-                                if !declared && !m.name.starts_with('%') {
-                                    columns.complete = false;
-                                }
-                                let column =
-                                    p.sql_field_name.clone().unwrap_or_else(|| m.name.clone());
-                                if p.collection.is_none()
-                                    && let Some(t) = &p.t
-                                {
-                                    self.embedded_columns(t, &name, &column, &mut columns, depth);
-                                }
-                                columns.names.push(column);
-                            }
-                            MemberKind::Relationship(r)
-                                if matches!(
-                                    r.cardinality,
-                                    Some(Cardinality::One | Cardinality::Parent)
-                                ) =>
-                            {
-                                columns.complete &= declared;
-                                let column =
-                                    r.sql_field_name.clone().unwrap_or_else(|| m.name.clone());
-                                columns.names.push(column)
-                            }
-                            _ => {}
+                None => continue,
+            };
+            row_id = row_id.or(own_row_id.clone());
+            let declared = in_workspace || self.sql_names_declared();
+            for (property, kind) in properties(&class) {
+                let (sql_field_name, embedded) = match kind {
+                    MemberKind::Property(p)
+                        if !p.multidimensional && p.collection != Some(CollectionKind::Array) =>
+                    {
+                        if !declared && !property.starts_with('%') {
+                            columns.complete = false;
                         }
+                        (p.sql_field_name, p.t.filter(|_| p.collection.is_none()))
                     }
+                    MemberKind::Relationship(r)
+                        if matches!(
+                            r.cardinality,
+                            Some(Cardinality::One | Cardinality::Parent)
+                        ) =>
+                    {
+                        columns.complete &= declared;
+                        (r.sql_field_name, r.t.filter(|_| in_workspace))
+                    }
+                    _ => continue,
+                };
+                let column = sql_field_name.unwrap_or(property);
+                if let Some(t) = embedded {
+                    self.embedded_columns(&t, &name, &column, &mut columns, depth);
                 }
-                Some(Class::Unknown(_)) => columns.complete = false,
-                None => {}
+                columns.names.push(column);
             }
         }
         (columns, row_id)
@@ -506,7 +407,8 @@ impl<'a> WorkspaceEnv<'a> {
             return;
         };
         let class = self.qualify_class_name(&c.name, Some(context));
-        if !self.is_serial(&class) {
+        // A class nobody can see may be serial too.
+        if !(self.class_type(&class)).is_none_or(|ty| ty == Some(bindings::ClassType::Serial)) {
             return;
         }
         let (inner, _) = self.property_columns(&class, depth + 1);
@@ -594,8 +496,8 @@ impl<'a> WorkspaceEnv<'a> {
     // projects the member as `Subclass_Member` again.
     fn sql_members(&self, cls: &str) -> Vec<SqlMember> {
         // IRIS 2026.2 projects no stored procedure of a datatype class.
-        let datatype = self.has_class_type(cls, bindings::ClassType::Datatype);
-        if datatype == Some(true) {
+        let class_type = self.class_type(cls);
+        if class_type == Some(Some(bindings::ClassType::Datatype)) {
             return vec![];
         }
         let declared = self.sql_names_declared();
@@ -688,7 +590,7 @@ impl<'a> WorkspaceEnv<'a> {
                         if projected == Some(false) {
                             continue;
                         }
-                        let sure = sure && !maybe && projected.is_some() && datatype.is_some();
+                        let sure = sure && !maybe && projected.is_some() && class_type.is_some();
                         members.push(SqlMember {
                             cls: cls.to_string(),
                             origin: origin.clone(),
@@ -901,13 +803,6 @@ pub(super) fn labeled(table: &TableRef, label: &[String]) -> bool {
     }
 }
 
-fn has_column(columns: &Columns, name: &str) -> bool {
-    columns
-        .names
-        .iter()
-        .any(|column| column.eq_ignore_ascii_case(name))
-}
-
 // `%ID` and the other `%` pseudo-columns, and the class name column every table has.
 fn pseudo_column(name: &str) -> bool {
     name.starts_with('%') || name.eq_ignore_ascii_case("x__classname")
@@ -1092,22 +987,13 @@ pub(super) fn call(check: &dyn Resolver, name: &Name, args: usize, used: SqlProc
     check.report(kind, &name.range);
 }
 
-// The subqueries a column may be of: the one its label names, else the innermost query's.
-pub(super) fn subqueries(frames: &[Frame], column: &ColumnRef) -> Vec<Subquery> {
-    let named = |table: &TableRef| column.qualifier.is_empty() || labeled(table, &column.qualifier);
-    let tables = |frame: &&Frame| frame.tables.iter().any(|(table, _)| named(table));
-    let frame = frames.iter().rev().find(tables);
-    (frame.into_iter().flat_map(|frame| &frame.tables))
-        .filter_map(|(table, _)| match &table.source {
-            Source::Subquery(at) if named(table) => Some((at.clone(), table.alias.clone())),
-            _ => None,
-        })
-        .collect()
-}
-
-// A label naming no table in scope, or a field no table of a frame has, the innermost frame
-// first, where every table's columns are known.
-pub(super) fn column_issue(frames: &[Frame], column: &ColumnRef) -> Option<TypeErrorKind> {
+// The issue with a column and the subqueries its message names: a label naming no table in
+// scope, or a field that no table it may be of has, the innermost frame's tables first, where
+// every table's columns are known.
+pub(super) fn column_issue(
+    frames: &[Frame],
+    column: &ColumnRef,
+) -> Option<(TypeErrorKind, Vec<Subquery>)> {
     // A statement's frame holds its first branch's names for the trailing `ORDER BY`, which is
     // checked in it; a branch under it does not see them.
     let frames: Vec<&Frame> = (frames.iter().rev().enumerate())
@@ -1117,59 +1003,63 @@ pub(super) fn column_issue(frames: &[Frame], column: &ColumnRef) -> Option<TypeE
     if frames.iter().all(|frame| frame.tables.is_empty()) {
         return None;
     }
-    if !column.qualifier.is_empty() {
-        let found = (frames.iter()).find_map(|frame| {
-            (frame.tables.iter()).find(|(table, _)| labeled(table, &column.qualifier))
-        });
-        let Some((_, columns)) = found else {
-            return Some(TypeErrorKind::SqlLabelNotFound {
-                label: column.qualifier.join("."),
-            });
+    let label = column.qualifier.join(".");
+    // The tables it may be of, the nearest first: the labelled one, else each frame's, which
+    // its select aliases stand beside.
+    let scopes: Vec<(&[FromItem], &[String])> = if column.qualifier.is_empty() {
+        (frames.iter())
+            .map(|frame| (&frame.tables[..], &frame.aliases[..]))
+            .collect()
+    } else {
+        let labeled = |(table, _): &&FromItem| labeled(table, &column.qualifier);
+        match frames.iter().flat_map(|frame| &frame.tables).find(labeled) {
+            Some(table) => vec![(std::slice::from_ref(table), &[])],
+            None => return Some((TypeErrorKind::SqlLabelNotFound { label }, vec![])),
+        }
+    };
+    let name = column.name.as_ref().filter(|name| !pseudo_column(name))?;
+    let text = |tables: &[FromItem]| match column.qualifier.is_empty() {
+        true => tables_text(tables),
+        false => label.clone(),
+    };
+    let issue = |kind, tables: &[FromItem]| {
+        let subquery = |(table, _): &FromItem| match &table.source {
+            Source::Subquery(at) => Some((at.clone(), table.alias.clone())),
+            _ => None,
         };
-        let (Some(name), Some(columns)) = (&column.name, columns) else {
-            return None;
-        };
-        return field_issue(columns, name, &column.qualifier.join("."));
-    }
-    let name = column.name.as_ref()?;
-    if pseudo_column(name) {
-        return None;
-    }
-    for frame in &frames {
-        if frame
-            .aliases
-            .iter()
-            .any(|alias| alias.eq_ignore_ascii_case(name))
+        Some((kind, tables.iter().filter_map(subquery).collect()))
+    };
+    for &(tables, aliases) in &scopes {
+        let columns = || tables.iter().map(|(_, columns)| columns.as_ref());
+        let has = |columns: &Columns| (columns.names.iter()).any(|c| c.eq_ignore_ascii_case(name));
+        if aliases.iter().any(|alias| alias.eq_ignore_ascii_case(name))
+            || columns().any(|columns| columns.is_none_or(has))
         {
             return None;
         }
-        let mut incomplete = false;
-        for (_, columns) in &frame.tables {
-            let Some(columns) = columns else {
-                return None;
-            };
-            if has_column(columns, name) {
-                return None;
-            }
-            incomplete |= !columns.complete;
-        }
-        if incomplete {
-            let what = format!("the field '{name}' in {}", tables_text(frame));
-            return Some(TypeErrorKind::SqlUnconfirmed { what });
+        if columns().flatten().any(|columns| !columns.complete) {
+            let what = format!("the field '{name}' in {}", text(tables));
+            return issue(TypeErrorKind::SqlUnconfirmed { what }, tables);
         }
     }
-    let columns = (frames.iter().flat_map(|frame| &frame.tables))
+    let columns = (scopes.iter().flat_map(|(tables, _)| *tables))
         .filter_map(|(_, columns)| columns.as_ref())
         .flat_map(|columns| columns.names.iter().map(String::as_str));
-    Some(TypeErrorKind::SqlFieldNotFound {
-        field: name.clone(),
-        tables: tables_text(frames[0]),
+    let field = TypeErrorKind::SqlFieldNotFound {
+        field: match column.qualifier.is_empty() {
+            true => name.clone(),
+            false => format!("{label}.{name}"),
+        },
+        tables: text(scopes[0].0),
         suggestions: Suggestions(top_similar(name, columns, 5)),
-    })
+    };
+    // A query without a `FROM` is named with no table and points at the nearest query's.
+    let nearest = (scopes.iter()).find_map(|&(tables, _)| Some(tables).filter(|t| !t.is_empty()));
+    issue(field, nearest.unwrap_or_default())
 }
 
-fn tables_text(frame: &Frame) -> String {
-    let names: Vec<String> = (frame.tables.iter())
+fn tables_text(tables: &[FromItem]) -> String {
+    let names: Vec<String> = (tables.iter())
         .map(|(table, _)| match &table.source {
             Source::Table(name) => name.parts.join("."),
             // A subquery goes by its alias.
@@ -1177,21 +1067,4 @@ fn tables_text(frame: &Frame) -> String {
         })
         .collect();
     names.join(", ")
-}
-
-fn field_issue(columns: &Columns, name: &str, table: &str) -> Option<TypeErrorKind> {
-    if has_column(columns, name) || pseudo_column(name) {
-        None
-    } else if columns.complete {
-        let columns = columns.names.iter().map(String::as_str);
-        Some(TypeErrorKind::SqlFieldNotFound {
-            field: format!("{table}.{name}"),
-            tables: table.to_string(),
-            suggestions: Suggestions(top_similar(name, columns, 5)),
-        })
-    } else {
-        Some(TypeErrorKind::SqlUnconfirmed {
-            what: format!("the field '{name}' in {table}"),
-        })
-    }
 }

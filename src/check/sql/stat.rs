@@ -3,7 +3,7 @@ use tygr::{Grammar, Print};
 use tygr_objectscript::sql::desugar::Sugar;
 use tygr_objectscript::sql::*;
 
-use super::{Source, SqlProcedureUse, Walk, Walker, name_of, subquery};
+use super::{Source, SqlProcedureUse, Walk, Walker, name_of};
 
 impl Walk for StatementCore {
     fn walk(&self, w: &mut Walker) {
@@ -84,11 +84,7 @@ impl Walk for TargetTableCore {
         let alias = self.alias.as_ref();
         match &self.target {
             TableOrSubqueryCore::Table(name) => w.table(Source::Table(name_of(&name.0)), alias),
-            // The query first, as for a derived table.
-            TableOrSubqueryCore::Subquery(query) => {
-                query.walk(w);
-                w.table(subquery(query), alias)
-            }
+            TableOrSubqueryCore::Subquery(query) => w.derived(query, alias),
         }
     }
 }

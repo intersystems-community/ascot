@@ -38,13 +38,16 @@ pub(crate) struct Hosts {
 // they are known, the CTEs of a `WITH`, and the select aliases.
 #[derive(Default)]
 pub(crate) struct Frame {
-    pub tables: Vec<(TableRef, Option<Columns>)>,
+    pub tables: Vec<FromItem>,
     pub ctes: Vec<(String, Source)>,
     pub aliases: Vec<String>,
     // A `SELECT` statement around its branches: it takes the first branch's names, which its
     // trailing `ORDER BY` sees and the other branches don't.
     pub branches: bool,
 }
+
+// A `FROM` item with its table's columns, when they are known.
+pub(crate) type FromItem = (TableRef, Option<Columns>);
 
 #[derive(Clone)]
 pub(crate) struct TableRef {
@@ -120,7 +123,9 @@ fn text(ident: &Ident) -> String {
     }
 }
 
-fn subquery<P, S>(query: &Wrap<P, Box<QueryExpressionBodyCore>, S>) -> Source {
+type SubqueryCore = Parenthesized<Box<QueryExpressionBodyCore>>;
+
+fn subquery(query: &SubqueryCore) -> Source {
     match query.wrapped.0.items.first() {
         Some(QueryTermCore::Query(inner)) => subquery(inner),
         Some(QueryTermCore::QuerySpecification(first)) => Source::Subquery(first.range()),
@@ -145,15 +150,18 @@ pub(crate) fn projection(kind: &MemberKind) -> Option<&SqlProjection> {
     }
 }
 
-// The views the class's `[ SqlView ]` queries project, by name.
-pub(crate) fn views(info: &ClassInfo) -> impl Iterator<Item = &str> {
-    info.members.iter().filter_map(|m| match &m.kind {
+// The table and the views a class projects as declared, each name with whether it is a view.
+pub(crate) fn projected_names(info: &ClassInfo) -> impl Iterator<Item = (&str, bool)> {
+    let short = info.name.rsplit('.').next().unwrap_or(&info.name);
+    let table = info.sql_table_name.as_deref().unwrap_or(short);
+    let views = info.members.iter().filter_map(|m| match &m.kind {
         MemberKind::Query(sig) => {
             let sql = sig.sql.as_ref().filter(|sql| sql.view)?;
             Some(sql.view_name.as_deref().unwrap_or(&m.name))
         }
         _ => None,
-    })
+    });
+    std::iter::once((table, false)).chain(views.map(|view| (view, true)))
 }
 
 pub(super) fn analyze(sql: &SQLCore, check: Option<&dyn Resolver>) -> Hosts {
@@ -192,11 +200,15 @@ struct Walker<'r> {
     access: Access,
 }
 
-impl Walker<'_> {
+impl<'r> Walker<'r> {
     fn unchecked<T: Walk + ?Sized>(&mut self, t: &T) {
         let was = std::mem::replace(&mut self.unchecked, true);
         t.walk(self);
         self.unchecked = was;
+    }
+
+    fn checked(&self) -> Option<&'r dyn Resolver> {
+        self.check.filter(|_| !self.unchecked)
     }
 
     // TRUNCATE TABLE's options and LOAD's hints, each taken once (measured on 2026.2).
@@ -241,6 +253,12 @@ impl Walker<'_> {
         let frame = self.frames.pop().expect("a frame was pushed");
         t.walk(self);
         self.frames.push(frame);
+    }
+
+    // The query first: a derived table is not in its own scope.
+    fn derived(&mut self, query: &SubqueryCore, alias: Option<&AliasCore>) {
+        query.walk(self);
+        self.table(subquery(query), alias)
     }
 
     fn table(&mut self, source: Source, alias: Option<&AliasCore>) {
@@ -328,9 +346,7 @@ impl Walker<'_> {
     }
 
     fn column(&mut self, column: &ColumnReferenceCore) {
-        let Some(check) = self.check.filter(|_| !self.unchecked) else {
-            return;
-        };
+        let Some(check) = self.checked() else { return };
         let column = match column {
             ColumnReferenceCore::Str(label, ..) => ColumnRef {
                 qualifier: vec![text(label)],
@@ -358,8 +374,7 @@ impl Walker<'_> {
                 &column.range,
             );
         }
-        if let Some(kind) = resolve::column_issue(&self.frames, &column) {
-            let subqueries = resolve::subqueries(&self.frames, &column);
+        if let Some((kind, subqueries)) = resolve::column_issue(&self.frames, &column) {
             check.report_at(kind, &column.range, &subqueries);
         }
     }
@@ -417,7 +432,7 @@ impl Walker<'_> {
     }
 
     fn call(&mut self, name: &Ranged<DottedIdent>, args: usize, used: SqlProcedureUse) {
-        if let Some(check) = self.check.filter(|_| !self.unchecked) {
+        if let Some(check) = self.checked() {
             resolve::call(check, &name_of(name), args, used);
         }
     }
@@ -431,9 +446,7 @@ impl Walker<'_> {
         if call.name.dollar.is_none() && !name.ranged.rest.is_empty() {
             return self.call(name, count, SqlProcedureUse::Function);
         }
-        let Some(check) = self.check.filter(|_| !self.unchecked) else {
-            return;
-        };
+        let Some(check) = self.checked() else { return };
         let dollar = if call.name.dollar.is_some() { "$" } else { "" };
         let written = format!("{dollar}{}", text(&name.ranged.head));
         let upper = written.to_uppercase();
