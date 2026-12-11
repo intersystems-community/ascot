@@ -7,6 +7,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | Code | Message |
 | --- | --- |
 | [A1073](A1073.md) | Label '{label}' is outside this procedure block, which GOTO cannot leave |
+| [A1431](A1431.md) | The IRIS documentation forbids a %Collection class as a property's type: IRIS creates and saves no collection for '{cls}'; declare the property 'As list Of' or 'As array Of' a type |
 | [A1727](A1727.md) | Syntax error {scope}: {detail} |
 | [A1935](A1935.md) | Too many arguments: '{name}' takes {takes}; the statement fails when it runs |
 | [A2357](A2357.md) | '{name}' is not a parameter of {class}{hint} |
