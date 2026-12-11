@@ -3141,7 +3141,8 @@ type_error_kinds! {
     #[message = "Class '{name}' is also declared in {other_uri}"]
     DuplicateClassName { name: String, other_uri: String },
     /// Two class methods or class queries marked `SqlProc` project a stored procedure under one
-    /// name in one schema. The name is `Class_Member`, or the member's `SqlName` instead, and a
+    /// name in one schema. A class query without `SqlProc` holds its name as well, although SQL
+    /// cannot call it, as in the second example. The name is `Class_Member`, or the member's `SqlName` instead, and a
     /// subclass projects each member it inherits as `Subclass_Member`. SQL ignores letter case in
     /// these names. IRIS refuses to compile the class (`ERROR #5083` in the example). When the two
     /// are in different classes, IRIS refuses the one it compiles second. When two methods of one
@@ -3165,6 +3166,23 @@ type_error_kinds! {
     /// ClassMethod Taxed(amount As %Numeric, rate As %Numeric) As %Numeric [ SqlName = Total, SqlProc ] //! A8823
     /// {
     ///     Quit amount * rate
+    /// }
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Shipment
+    /// {
+    ///
+    /// Query Pending() As %SQLQuery
+    /// {
+    /// SELECT 1 AS Parcels
+    /// }
+    ///
+    /// ClassMethod Waiting() As %Integer [ SqlName = Shipment_Pending, SqlProc ] //! A8823
+    /// {
+    ///     Quit 1
     /// }
     ///
     /// }
