@@ -45,7 +45,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A5967](A5967.md) | {source} is incompatible with {target} |
 | [A6071](A6071.md) | Wrong number of arguments: '{name}' takes {takes}; the statement fails when it runs |
 | [A6127](A6127.md) | Not enough arguments to the macro '{name}', which takes {expected} |
-| [A6319](A6319.md) | Parameter '{name}' is a constant: it takes no arguments and can't be assigned |
+| [A6319](A6319.md) | Parameter '{name}' is a constant: it takes no arguments |
 | [A6408](A6408.md) | An `As COSEXPRESSION` parameter needs an expression in quotes as its value |
 | [A6418](A6418.md) | '{name}' is a {actual}, which cannot serve as a {used}; the statement fails when it runs |
 | [A6442](A6442.md) | Method '{name}' has the name of a label in include file '{include}', which IRIS refuses (`<LABELREDEF>`) |

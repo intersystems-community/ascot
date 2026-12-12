@@ -507,13 +507,13 @@ pub enum StarModOp {
 pub enum GetTarget {
     Var(Variable),
     Member {
-        member: Prefix<StringEq!(".."), Ranged<MemberRef>>,
+        member: Prefix<StringEq!(".."), QuotableClassMemberName>,
         args: Option<Ranged<MthArgList>>,
     },
     Indirection(Ranged<Indirection>),
     Sub {
         base: Ranged<ExprOps<()>>,
-        op: SufOp,
+        op: SufOp<QuotableClassMemberName>,
     },
     // A `$z...` system function standing for a reference, e.g. `$order($zobjval(...))`.
     Fun(Box<Prefix<StringEq!("$"), FunctionCall>>),
@@ -543,11 +543,20 @@ impl TryFrom<Ranged<ExprOps<()>>> for GetTarget {
     fn try_from(value: Ranged<ExprOps<()>>) -> Result<Self, Self::Error> {
         let err = "name a variable, a property or an indirection";
         match value.into_inner() {
-            ExprOps::Then { base, op } => Ok(GetTarget::Sub { base: *base, op }),
+            ExprOps::Then { base, op } => {
+                let op = SufOp {
+                    mem: name_member(op.mem).ok_or(err)?,
+                    args: op.args,
+                };
+                Ok(GetTarget::Sub { base: *base, op })
+            }
             ExprOps::Base(base) => match *base {
                 ParenedExpr::Normal(prefix) => match prefix.into_inner().into_inner() {
                     AtomicExpr::Variable(variable) => Ok(GetTarget::Var(variable)),
-                    AtomicExpr::Member { member, args } => Ok(GetTarget::Member { member, args }),
+                    AtomicExpr::Member { member, args } => {
+                        let member = name_member(member).ok_or(err)?;
+                        Ok(GetTarget::Member { member, args })
+                    }
                     AtomicExpr::Indirection(ind) => Ok(GetTarget::Indirection(ind)),
                     AtomicExpr::FunctionCall(call)
                         if call.print().to_ascii_lowercase().starts_with("$z") =>
@@ -577,7 +586,7 @@ pub struct CacheDirectCallback {
 pub enum SetTarget {
     Var(Variable),
     Member {
-        member: Prefix<StringEq!(".."), Ranged<MemberRef>>,
+        member: Prefix<StringEq!(".."), QuotableClassMemberName>,
         args: Option<Ranged<MthArgList>>,
     },
     Indirection(Ranged<Indirection>),
@@ -585,36 +594,63 @@ pub enum SetTarget {
     Special(Ranged<SpecialVariable>),
     Sub {
         obj: Ranged<ExprOps<()>>,
-        op: SufOp,
+        op: SufOp<QuotableClassMemberName>,
     },
     CacheDirectCallback(CacheDirectCallback),
 }
 
-#[derive(Print)]
+// IRIS takes no settable function, special variable or literal as the name (measured), and for
+// `$BIT` and `$MV` no property either.
+#[derive(Grammar)]
 pub enum SetTargetFun {
-    Piece(PieceCall),
-    Extract(ExtractCall),
-    List(ListPlainCall),
+    Piece(SetCall<FnPiece, GetTarget, PieceRest>),
+    Extract(SetCall<FnExtract, GetTarget, ExtractRest>),
+    List(SetCall<FnList, GetTarget, ListPlainRest>),
     ListGet(ListGetForSet),
     ListBuild(ListBuildForSet),
-    Bit(BitCall),
-    Vector(VectorCall),
-    WExtract(WExtractCall),
+    Bit(SetCall<FnBit, AllowIndirection<Variable>, More<ArgOf<Expr>>>),
+    Vector(SetCall<FnVector, GetTarget, VectorRest>),
+    WExtract(SetCall<FnWExtract, GetTarget, ExtractRest>),
     Property(PropertyCall),
     Sequence(SequenceCall),
-    MV(MVCall),
+    MV(SetCall<FnMV, AllowIndirection<Variable>, Vec<More<ArgOf<MVPosition>>>>),
     // `$zobjval(...)`, `$zobjmod(...)`: the undocumented object internals IRIS's own classes set.
-    Undocumented(UnknownFunctionCall),
+    Undocumented(Prefix<FollowedBy<(ZObjName, StringEq!("("))>, UnknownFunctionCall>),
     // `$mvv(n)`, a MultiValue system value: IRIS's own classes assign it, undocumented as a target.
-    Simple(SimpleFunctionCall),
+    Simple(Prefix<FollowedBy<(StringEqCI!("mvv"), StringEq!("("))>, SimpleFunctionCall>),
 }
 
-// A SET target is an expression of a settable shape -- except `$LISTGET(var1,var2,...)`, which
-// is a variable list of any length (like `SET $LISTBUILD(...)=`), nothing like the function's
-// own arguments, so it's read as that first.
+#[derive(Grammar)]
+pub enum ZObjName {
+    Val(StringEqCI!("zobjval")),
+    Oid(StringEqCI!("zobjoid")),
+    Mods(StringEqCI!("zobjmods")),
+    Mod(StringEqCI!("zobjmod")),
+}
+
+// A settable function as a `Set` target, `$PIECE(name, ...)`: the name it changes, then the
+// function's other arguments.
+#[derive(Grammar)]
+pub struct SetCall<Kw, Name, Rest> {
+    pub kw: Ranged<Kw>,
+    pub lp: LParen,
+    pub name: ArgOf<Name>,
+    pub rest: Rest,
+    pub rp: RParen,
+}
+
+impl<Kw, Name, Rest> Deref for SetCall<Kw, Name, Rest> {
+    type Target = Rest;
+    fn deref(&self) -> &Rest {
+        &self.rest
+    }
+}
+
+// A settable function is read first: as a target its first argument is a name (for `$LISTGET`
+// and `$LISTBUILD` every argument), not the expression the function reads.
 #[derive(Grammar)]
 pub enum SetTargetSource {
-    ListGet(Prefix<StringEq!("$"), ListGetForSet>),
+    Fun(Prefix<StringEq!("$"), SetTargetFun>),
     Expr(Ranged<ExprOps<()>>),
 }
 
@@ -650,102 +686,35 @@ impl TryFrom<SetTargetSource> for SetTarget {
     fn try_from(value: SetTargetSource) -> Result<Self, Self::Error> {
         let err = "be a variable, a property, an indirection or a settable function such as $PIECE";
         let value = match value {
-            SetTargetSource::ListGet(call) => {
-                return Ok(SetTarget::Fun(SetTargetFun::ListGet(call.prefixed)));
-            }
+            SetTargetSource::Fun(call) => return Ok(SetTarget::Fun(call.prefixed)),
             SetTargetSource::Expr(value) => value,
         };
         match value.into_inner() {
-            ExprOps::Then { base, op } => Ok(SetTarget::Sub { obj: *base, op }),
+            ExprOps::Then { base, op } => {
+                let op = SufOp {
+                    mem: name_member(op.mem).ok_or(err)?,
+                    args: op.args,
+                };
+                Ok(SetTarget::Sub { obj: *base, op })
+            }
             ExprOps::Base(base) => match *base {
                 ParenedExpr::Normal(prefix) => match prefix.into_inner().into_inner() {
                     AtomicExpr::Variable(variable) => Ok(SetTarget::Var(variable)),
-                    AtomicExpr::Member { member, args } => Ok(SetTarget::Member { member, args }),
+                    AtomicExpr::Member { member, args } => {
+                        let member = name_member(member).ok_or(err)?;
+                        Ok(SetTarget::Member { member, args })
+                    }
                     AtomicExpr::Indirection(ind) => Ok(SetTarget::Indirection(ind)),
                     AtomicExpr::SpecialVariable { var, .. } => Ok(SetTarget::Special(var)),
                     AtomicExpr::CacheDirectCallback(callback) => {
                         Ok(SetTarget::CacheDirectCallback(callback))
                     }
-                    AtomicExpr::FunctionCall(call) => SetTargetFun::try_from(call.into_inner())
-                        .map(SetTarget::Fun)
-                        .map_err(|_| err),
                     _ => Err(err),
                 },
                 ParenedExpr::Paren(..) => Err(err),
             },
         }
     }
-}
-
-impl TryFrom<FunctionCall> for SetTargetFun {
-    type Error = ();
-
-    fn try_from(call: FunctionCall) -> Result<Self, ()> {
-        match call {
-            FunctionCall::Piece(c) => Ok(SetTargetFun::Piece(c)),
-            FunctionCall::Extract(c) => Ok(SetTargetFun::Extract(c)),
-            // Only the plain form is settable; ListRange is read-only.
-            FunctionCall::ListPlain(c) => Ok(SetTargetFun::List(c)),
-            FunctionCall::Bit(c) if matches!(c.bits.deref().deref(), VarOrExpr::Var(_)) => {
-                Ok(SetTargetFun::Bit(c))
-            }
-            FunctionCall::Vector(c) => Ok(SetTargetFun::Vector(c)),
-            FunctionCall::WExtract(c) => Ok(SetTargetFun::WExtract(c)),
-            FunctionCall::Property(c) => Ok(SetTargetFun::Property(c)),
-            FunctionCall::Sequence(c) => Ok(SetTargetFun::Sequence(c)),
-            FunctionCall::ListBuild(c) => Ok(SetTargetFun::ListBuild(c.try_into()?)),
-            FunctionCall::MV(c) => Ok(SetTargetFun::MV(c)),
-            FunctionCall::Unknown(c) if c.is_settable() => Ok(SetTargetFun::Undocumented(c)),
-            FunctionCall::Simple(c) if c.is_settable() => Ok(SetTargetFun::Simple(c)),
-            _ => Err(()),
-        }
-    }
-}
-
-impl TryFrom<ListBuild> for ListBuildForSet {
-    type Error = ();
-
-    fn try_from(
-        ListBuild {
-            kw,
-            lp,
-            args: ListBuildArgs { first, rest, .. },
-            rp,
-        }: ListBuild,
-    ) -> Result<Self, Self::Error> {
-        let first = exp_arg_to_var_arg(first)?;
-        let rest = rest
-            .into_iter()
-            .map(|rest| rest.map(exp_arg_to_var_arg).transpose())
-            .collect::<Result<Vec<_>, ()>>()?;
-        Ok(ListBuildForSet {
-            kw,
-            lp,
-            first,
-            rest,
-            rp,
-        })
-    }
-}
-
-// `SET $LISTBUILD(a, ..M, @x) = list`: each element a variable, a property or an indirection.
-fn exp_arg_to_var_arg(arg: ArgOf<Option<VarOrExpr>>) -> Result<ArgOf<Option<GetTarget>>, ()> {
-    arg.map(|arg| {
-        arg.map(|arg| {
-            arg.map(|arg| match arg {
-                VarOrExpr::Var(AllowIndirection::Plain(variable)) => Ok(GetTarget::Var(variable)),
-                VarOrExpr::Var(AllowIndirection::Indirection(ind)) => {
-                    Ok(GetTarget::Indirection(ind.map(|ind| *ind)))
-                }
-                VarOrExpr::Expr(expr) => {
-                    GetTarget::try_from(into_ops(expr).ok_or(())?).map_err(|_| ())
-                }
-            })
-            .transpose()
-        })
-        .transpose()
-    })
-    .transpose()
 }
 
 impl SetTarget {
@@ -896,6 +865,16 @@ impl MemberRef {
 
 pub type Field = Prefix<StringEq!("."), Ranged<MemberRef>>;
 
+// The member a name ends in: a class parameter is a constant and names nothing.
+fn name_member<Dots>(
+    member: Prefix<Dots, Ranged<MemberRef>>,
+) -> Option<Prefix<Dots, QuotableClassMemberName>> {
+    match member.prefixed.into_inner() {
+        MemberRef::Normal { id } => Some(Prefix::new(member.prefix, id)),
+        MemberRef::Parameter { .. } => None,
+    }
+}
+
 // A type's class: a class name (`This` among them, for the receiver's class) or a class
 // parameter's value `..#NAME`. IRIS takes only the first; ascot's declarations use the others.
 #[derive(Grammar)]
@@ -914,8 +893,8 @@ pub enum CastReceiver {
 
 #[derive(Grammar)]
 #[tygr(inline)]
-pub struct SufOp {
-    pub mem: Field,
+pub struct SufOp<Member = Ranged<MemberRef>> {
+    pub mem: Prefix<StringEq!("."), Member>,
     pub args: Option<Ranged<MthArgList>>,
 }
 
@@ -1334,7 +1313,7 @@ pub enum MergeArgument {
     Pair {
         target: SetTarget,
         eq: LGapXLGap<StringEq!("=")>,
-        source: Ranged<Expr>,
+        source: Ranged<GetTarget>,
     },
     // `Merge @x`: argument indirection, `x` holding the whole `target=source` (documented).
     Indirect(Ranged<Box<Indirection>>),
@@ -4818,7 +4797,7 @@ impl ArgCursor {
 // The shapes an argument field takes: the first argument, a `,`-prefixed later one, either
 // optionally, or a variadic tail.
 pub trait FunArgField: Sized {
-    const REQUIRED: bool;
+    const REQUIRED: usize;
     const SLOTS: usize;
     // Whether `f()` counts as one (empty) argument for this field rather than none.
     const ACCEPTS_EMPTY: bool = false;
@@ -4826,7 +4805,7 @@ pub trait FunArgField: Sized {
 }
 
 impl<P: FromOptFunArg> FunArgField for Wrap<MGap, P, MGap> {
-    const REQUIRED: bool = true;
+    const REQUIRED: usize = 1;
     const SLOTS: usize = 1;
     const ACCEPTS_EMPTY: bool = P::ACCEPTS_EMPTY;
     fn take(cursor: &mut ArgCursor) -> Result<Self, FunArgError> {
@@ -4836,7 +4815,7 @@ impl<P: FromOptFunArg> FunArgField for Wrap<MGap, P, MGap> {
 }
 
 impl<P: FromOptFunArg> FunArgField for Option<Wrap<MGap, P, MGap>> {
-    const REQUIRED: bool = false;
+    const REQUIRED: usize = 0;
     const SLOTS: usize = 1;
     const ACCEPTS_EMPTY: bool = P::ACCEPTS_EMPTY;
     fn take(cursor: &mut ArgCursor) -> Result<Self, FunArgError> {
@@ -4848,7 +4827,7 @@ impl<P: FromOptFunArg> FunArgField for Option<Wrap<MGap, P, MGap>> {
 }
 
 impl<P: FromOptFunArg> FunArgField for Prefix<Comma, Wrap<MGap, P, MGap>> {
-    const REQUIRED: bool = true;
+    const REQUIRED: usize = 1;
     const SLOTS: usize = 1;
     fn take(cursor: &mut ArgCursor) -> Result<Self, FunArgError> {
         let (sep, item) = cursor.pop()?;
@@ -4858,7 +4837,7 @@ impl<P: FromOptFunArg> FunArgField for Prefix<Comma, Wrap<MGap, P, MGap>> {
 }
 
 impl<P: FromOptFunArg> FunArgField for Option<Prefix<Comma, Wrap<MGap, P, MGap>>> {
-    const REQUIRED: bool = false;
+    const REQUIRED: usize = 0;
     const SLOTS: usize = 1;
     fn take(cursor: &mut ArgCursor) -> Result<Self, FunArgError> {
         let Some((sep, item)) = cursor.args.pop_front() else {
@@ -4870,7 +4849,7 @@ impl<P: FromOptFunArg> FunArgField for Option<Prefix<Comma, Wrap<MGap, P, MGap>>
 }
 
 impl<P: FromOptFunArg> FunArgField for Vec<Prefix<Comma, Wrap<MGap, P, MGap>>> {
-    const REQUIRED: bool = false;
+    const REQUIRED: usize = 0;
     const SLOTS: usize = 0;
     fn take(cursor: &mut ArgCursor) -> Result<Self, FunArgError> {
         let mut rest = Vec::new();
@@ -4904,7 +4883,7 @@ macro_rules! fun_args {
         impl TryFrom<GenericFunArgs> for $ty {
             type Error = FunArgError;
             fn try_from(args: GenericFunArgs) -> Result<Self, FunArgError> {
-                const MIN: usize = <$firstty as FunArgField>::REQUIRED as usize $(+ <$fty as FunArgField>::REQUIRED as usize)*;
+                const MIN: usize = <$firstty as FunArgField>::REQUIRED $(+ <$fty as FunArgField>::REQUIRED)*;
                 const SLOTS: usize = <$firstty as FunArgField>::SLOTS $(+ <$fty as FunArgField>::SLOTS)*;
                 const VARIADIC: bool = <$firstty as FunArgField>::SLOTS == 0 $(|| <$fty as FunArgField>::SLOTS == 0)*;
                 let max = if VARIADIC { None } else { Some(SLOTS) };
@@ -4923,8 +4902,34 @@ macro_rules! fun_args {
     };
 }
 
-// The settable functions, named structs so both `FunctionCall` and `SetTargetFun` can hold them,
-// each dereferencing to its arguments; `Parse` and a written `Print` as in `keyword_command!`.
+// `fun_rest!(NameRest for NameArgs { later: More<ArgOf<Expr>>, ... })`: the arguments after the
+// first, which `NameArgs` dereferences to and the function has as a `Set` target too (`SetCall`).
+macro_rules! fun_rest {
+    ($ty:ident for $($args:ident),+ { $($field:ident : $fty:ty),* $(,)? }) => {
+        #[derive(Grammar)]
+        pub struct $ty {
+            $(pub $field: $fty,)*
+        }
+
+        impl FunArgField for $ty {
+            const REQUIRED: usize = 0 $(+ <$fty as FunArgField>::REQUIRED)*;
+            const SLOTS: usize = 0 $(+ <$fty as FunArgField>::SLOTS)*;
+            fn take(cursor: &mut ArgCursor) -> Result<Self, FunArgError> {
+                Ok(Self { $($field: FunArgField::take(cursor)?,)* })
+            }
+        }
+
+        $(impl Deref for $args {
+            type Target = $ty;
+            fn deref(&self) -> &$ty {
+                &self.rest
+            }
+        })+
+    };
+}
+
+// The functions with named call structs, each dereferencing to its arguments; `Parse` and a
+// written `Print` as in `keyword_command!`.
 macro_rules! fun_call {
     ($($(#[$doc:meta])* $name:ident: $kw:ty, $args:ty;)*) => { $(
         $(#[$doc])*
@@ -4970,12 +4975,20 @@ fun_args!("$LIST" ListRangeCallArgs {
 
 fun_args!("$LIST" ListPlainCallArgs {
     list: ArgOf<Expr>,
+    rest: ListPlainRest,
+});
+
+fun_rest!(ListPlainRest for ListPlainCallArgs {
     position: Option<More<ArgOf<PositionArg>>>,
     end: Option<More<ArgOf<PositionArg>>>,
 });
 
 fun_args!("$PIECE" PieceCallArgs {
     string: ArgOf<Expr>,
+    rest: PieceRest,
+});
+
+fun_rest!(PieceRest for PieceCallArgs {
     delimiter: More<ArgOf<Expr>>,
     from: Option<More<ArgOf<PositionArg>>>,
     to: Option<More<OptArgOf<PositionArg>>>,
@@ -5010,6 +5023,10 @@ pub enum PositionArg {
 
 fun_args!("$EXTRACT" ExtractCallArgs {
     string: ArgOf<Expr>,
+    rest: ExtractRest,
+});
+
+fun_rest!(ExtractRest for ExtractCallArgs, WExtractCallArgs {
     from: Option<More<ArgOf<PositionArg>>>,
     to: Option<More<OptArgOf<PositionArg>>>,
 });
@@ -5027,14 +5044,17 @@ fun_args!("$BIT" BitCallArgs {
 
 fun_args!("$VECTOR" VectorCallArgs {
     vector: ArgOf<VarOrExpr>,
+    rest: VectorRest,
+});
+
+fun_rest!(VectorRest for VectorCallArgs {
     position: More<ArgOf<Expr>>,
     third: Option<More<ArgOf<Expr>>>,
 });
 
 fun_args!("$WEXTRACT" WExtractCallArgs {
     string: ArgOf<Expr>,
-    from: Option<More<ArgOf<PositionArg>>>,
-    to: Option<More<OptArgOf<PositionArg>>>,
+    rest: ExtractRest,
 });
 
 fun_args!("$PROPERTY" PropertyCallArgs {
@@ -6423,10 +6443,6 @@ pub struct SimpleFunctionCall {
 }
 
 impl SimpleFunctionCall {
-    pub fn is_settable(&self) -> bool {
-        self.name.print().eq_ignore_ascii_case("MVV")
-    }
-
     // How many arguments are given: `f()` parses as one empty argument, and means none.
     pub fn given(&self) -> usize {
         match self.args.items.as_slice() {
@@ -6571,16 +6587,6 @@ impl Validate for UnknownFunctionName {
 pub struct UnknownFunctionCall {
     pub name: UnknownFunctionName,
     pub args: FunArgList,
-}
-
-impl UnknownFunctionCall {
-    // The object internals IRIS's own classes assign to, undocumented like the rest of `$ZOBJ*`.
-    pub fn is_settable(&self) -> bool {
-        let name = self.name.print();
-        ["ZOBJVAL", "ZOBJOID", "ZOBJMOD", "ZOBJMODS"]
-            .iter()
-            .any(|settable| settable.eq_ignore_ascii_case(&name))
-    }
 }
 
 // Every full function name, hand-written or in `SIMPLE_FUNCTIONS`, for the checker's did-you-mean
@@ -6824,6 +6830,9 @@ impl<BeforeFirst: Parse> From<ExprOpsStruct<BeforeFirst>> for ExprOps<BeforeFirs
         let start = value.base.start;
         let mut end = value.base.end;
         let mut base = Self::Base(Box::new(value.base.into_inner()));
+        // IRIS 2026.2 compiles a member after a parameter only in a value and only after the first
+        // parameter of a chain that `..` or `##class(C)` starts. It is accepted everywhere here:
+        // `(o.#P).Foo()` and `..#P.Foo()` show nothing is wrong with it.
         for op in value.ops {
             let op_end = op.args.as_ref().map_or(op.mem.end, |args| args.end);
             base = Self::Then {
