@@ -63,7 +63,7 @@ pub(crate) struct Index {
     classes: HashMap<(String, String), Vec<String>>,
     // Several classes may claim one name; the one with a table wins at lookup.
     tables: HashMap<(String, String), Vec<Table>>,
-    // An explicit `SqlName`: the classes declaring it.
+    // An explicit `SqlName` of a stored procedure or a class query: the classes declaring it.
     procedures: HashMap<(String, String), Vec<String>>,
     // Every table or view, and every stored procedure, as declared, with its schema.
     table_names: Vec<(String, String)>,
@@ -101,6 +101,8 @@ struct SqlMember {
     // What `cls` projects it as.
     sql_name: String,
     is_query: bool,
+    // Whether SQL may call it: without `SqlProc`, a class query only takes its name.
+    procedure: bool,
     // How many arguments a call may pass; `None` where that is not known.
     takes: Option<usize>,
     variadic: bool,
@@ -207,12 +209,17 @@ impl<'a> WorkspaceEnv<'a> {
                 index.table_names.push((schema.clone(), name.to_string()));
             }
             for m in &info.members {
-                let Some(sql) = super::projection(&m.kind).filter(|sql| sql.procedure) else {
+                let is_query = matches!(m.kind, MemberKind::Query(_));
+                let taken = |sql: &&bindings::SqlProjection| sql.procedure || is_query;
+                let Some(sql) = super::projection(&m.kind).filter(taken) else {
                     continue;
                 };
                 if let Some(sql_name) = &sql.name {
                     (index.procedures.entry(key(&schema, sql_name)).or_default())
                         .push(info.name.clone());
+                }
+                if !sql.procedure {
+                    continue;
                 }
                 let default = default_procedure_name(short, &m.name);
                 let procedure = sql.name.clone().unwrap_or(default);
@@ -448,7 +455,11 @@ impl<'a> WorkspaceEnv<'a> {
     }
 
     fn resolve_procedure(&self, schema: &str, name: &str) -> Lookup<Option<ProcInfo>> {
-        let claims = self.claims(schema, name, None);
+        let called = |mut claims: Vec<SqlMember>| {
+            claims.retain(|claim| claim.procedure);
+            claims
+        };
+        let claims = called(self.claims(schema, name, None));
         if !claims.is_empty() {
             return claimed(&claims);
         }
@@ -457,13 +468,13 @@ impl<'a> WorkspaceEnv<'a> {
         };
         self.resolve_uri(DocKind::Cls, &crate::sql_key("proc", schema, name));
         match iris.find_sql_proc(schema, name) {
-            Ok(Some(cls)) => claimed(&self.claims_in(&cls, name)),
+            Ok(Some(cls)) => claimed(&called(self.claims_in(&cls, name))),
             Ok(None) => Lookup::Missing,
             Err(_) => Lookup::Unconfirmed,
         }
     }
 
-    // Every declaration that may project the stored procedure `schema.name`, by class name: a
+    // Every declaration that may take the stored procedure name `schema.name`, by class name: a
     // workspace class's `SqlName`, or `Class_Member` of the class before the first underscore,
     // in the workspace or on IRIS. Not those of the class `but`, which the caller has.
     fn claims(&self, schema: &str, name: &str, but: Option<&str>) -> Vec<SqlMember> {
@@ -492,8 +503,9 @@ impl<'a> WorkspaceEnv<'a> {
         members
     }
 
-    // The methods and class queries `cls` has that may be stored procedures, its own in source
-    // order, then each ancestor's. A `SqlName` applies to the class declaring it; a subclass
+    // The methods `cls` has that may be stored procedures and its class queries, whose names
+    // IRIS 2026.2 lets no other declaration take, its own in source order, then each
+    // ancestor's. A `SqlName` applies to the class declaring it; a subclass
     // projects the member as `Subclass_Member` again.
     fn sql_members(&self, cls: &str) -> Vec<SqlMember> {
         // IRIS 2026.2 projects no stored procedure of a datatype class.
@@ -584,7 +596,8 @@ impl<'a> WorkspaceEnv<'a> {
                         let key = (is_query, m.name.it.as_str());
                         let had = has(key, origin, false);
                         let maybe = open.borrow().contains(&key);
-                        if !(had || maybe) || !sql.as_ref().is_some_and(|sql| sql.procedure) {
+                        let procedure = sql.as_ref().is_some_and(|sql| sql.procedure);
+                        if !(had || maybe) || !(procedure || is_query) {
                             continue;
                         }
                         let projected = self.projects_query(cls, ty, origin);
@@ -598,6 +611,7 @@ impl<'a> WorkspaceEnv<'a> {
                             name: m.name.it.clone(),
                             sql_name: sql_name(origin, &m.name.it, sql),
                             is_query,
+                            procedure,
                             takes: sure.then_some(takes),
                             variadic,
                             sure,
@@ -625,7 +639,7 @@ impl<'a> WorkspaceEnv<'a> {
                         if mine && !is_query {
                             open.borrow_mut().insert(key);
                         }
-                        if !mine || procedure == Some(false) {
+                        if !mine || (procedure == Some(false) && !is_query) {
                             continue;
                         }
                         let ty = sig.t.as_deref().filter(|_| is_query).map(Ty::from);
@@ -639,11 +653,12 @@ impl<'a> WorkspaceEnv<'a> {
                             name: m.name.clone(),
                             sql_name: sql_name(origin, &m.name, &sig.sql),
                             is_query,
+                            procedure: procedure != Some(false),
                             // Not `passed`: IRIS may reach the unseen class before this one.
                             takes: (!unseen).then_some(sig.normal.len()),
                             variadic: sig.variadic.is_some(),
                             // IRIS's declarations do not tell an abstract or generated method.
-                            sure: procedure == Some(true)
+                            sure: declared
                                 && is_query
                                 && projected.is_some()
                                 && !open.borrow().contains(&key),
