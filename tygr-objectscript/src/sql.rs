@@ -198,8 +198,7 @@ impl Validate for SQLIdentNonKeyword {
             Ident::Delimited(_) => true, // Delimited identifiers can be anything
             Ident::Simple(s) => {
                 let text = s.0.to_string().to_uppercase();
-                // LIMIT, OFFSET and ORDER start a clause, though IRIS does not reserve them.
-                !(is_sql_reserved_keyword(&text) || matches!(&*text, "LIMIT" | "OFFSET" | "ORDER"))
+                !is_sql_reserved_keyword(&text)
             }
         }
     }
@@ -222,7 +221,8 @@ impl Validate for DataTypeName {
 
 // Whether `word`, in upper case, is one of IRIS's reserved words, per
 // https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=RSQL_reservedwords
-// and `$SYSTEM.SQL.IsReservedWord` (2026.2).
+// and `$SYSTEM.SQL.IsReservedWord` (2026.2), or one of the clause starters LIMIT, OFFSET and
+// ORDER, which IRIS 2026.2 takes unquoted as a column or table name.
 pub fn is_sql_reserved_keyword(word: &str) -> bool {
     matches!(
         word,
@@ -270,6 +270,7 @@ pub fn is_sql_reserved_keyword(word: &str) -> bool {
             | "GROUP"
             | "BY"
             | "HAVING"
+            | "ORDER"
             | "ASC"
             | "DESC"
             | "DISTINCT"
@@ -327,6 +328,8 @@ pub fn is_sql_reserved_keyword(word: &str) -> bool {
             | "CURRENT_TIMESTAMP"
             | "TRUE"
             | "FALSE"
+            | "LIMIT"
+            | "OFFSET"
             | "FETCH"
             | "FIRST"
             | "NEXT"
