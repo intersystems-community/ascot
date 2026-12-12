@@ -1005,7 +1005,7 @@ type_error_kinds! {
     /// ```
     ///
     /// A class method written in `tsql` or `ispl` is a stored procedure with or without `SqlProc`,
-    /// so `Not SqlProc` does not hide it: `CALL Demo.Answer()` runs the method. Delete
+    /// so `Not SqlProc` does not hide it: `CALL Demo.Numbers_Answer()` runs the method. Delete
     /// `Not SqlProc`.
     ///
     /// ```objectscript

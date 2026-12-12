@@ -850,12 +850,13 @@ impl TryFrom<&str> for ClassDetails {
             let (name, deprecated, keyword_issues) = header(&member, keywords.deprecated, &olc);
             let mut kind = process_member(&olc, src, member, class_procedure_block);
             // Measured on IRIS 2026.2: a tsql or ispl method is a stored procedure, whatever
-            // `SqlProc` says.
+            // `SqlProc` says, unless it is abstract.
             let (sql_body, projected) = match &mut kind {
                 MemberKindSpecificDetails::MethodOrClassMethod(m) => {
                     use bindings::Language::{Ispl, Tsql};
                     let language = m.language.or(keywords.language);
-                    let sql_body = language.filter(|language| matches!(language, Tsql | Ispl));
+                    let sql_body = language
+                        .filter(|language| matches!(language, Tsql | Ispl) && !m.is_abstract);
                     if sql_body.is_some() {
                         m.sql.get_or_insert_default().procedure = true;
                     }
