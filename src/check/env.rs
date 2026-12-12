@@ -21,7 +21,7 @@ use std::{
 
 use tygr::OLC;
 
-use crate::bindings::{InlayHint, MemberKind, RefMode};
+use crate::bindings::{InlayHint, MemberKind, ParameterInfo, RefMode};
 use crate::check::errors::*;
 use crate::check::flow::{Flow, Join, OutputCell};
 use crate::check::types::*;
@@ -112,22 +112,23 @@ fn serves(hook: &TyProcedure, name_arg: usize, mem: &str) -> bool {
     .is_none_or(|pattern| crate::check::pattern::matches(&pattern, mem) != Some(false))
 }
 
+// A parameter is held as written; `parameter_ty` types a read of it.
 impl Namespace for Parameters {
-    type Ty = Ty;
+    type Ty = ParameterInfo;
     const NS: MemberNs = MemberNs::Parameter;
 
-    fn declared(member: &WithRange<MemberDetails>, _: &str) -> Option<(Ty, bool)> {
-        let MemberKindSpecificDetails::Parameter { ty, .. } = &member.kind else {
-            return None;
-        };
-        Some((ty.clone().unwrap_or_default(), false))
+    fn declared(member: &WithRange<MemberDetails>, _: &str) -> Option<(ParameterInfo, bool)> {
+        match MemberKind::from(&member.kind) {
+            MemberKind::Parameter(p) => Some((p, false)),
+            _ => None,
+        }
     }
 
-    fn reported(member: bindings::MemberInfo) -> Option<(Ty, bool)> {
-        let MemberKind::Parameter(p) = member.kind else {
-            return None;
-        };
-        Some((p.t.as_deref().map(parameter_ty).unwrap_or_default(), false))
+    fn reported(member: bindings::MemberInfo) -> Option<(ParameterInfo, bool)> {
+        match member.kind {
+            MemberKind::Parameter(p) => Some((p, false)),
+            _ => None,
+        }
     }
 }
 
@@ -625,6 +626,21 @@ impl<'a> WorkspaceEnv<'a> {
         Some((found.origin, ty))
     }
 
+    // The class above `cls` that writes an `As` type for the parameter `mem`, with the type, which
+    // a declaration without one keeps; without any, the nearest that declares `mem`.
+    pub(crate) fn inherited_parameter(
+        &self,
+        cls: &str,
+        mem: &str,
+    ) -> Option<(String, Option<String>)> {
+        let declared: Vec<_> = (self.ancestry(cls).skip(1))
+            .filter_map(|(_, resolved)| self.declared_in::<Parameters>(&resolved, mem))
+            .map(|found| (found.origin, found.member.ty.t))
+            .collect();
+        let written = declared.iter().find(|(_, written)| written.is_some());
+        written.or(declared.first()).cloned()
+    }
+
     // The nearest superclass declaration of `mem` in `N`'s namespace, which `cls`'s own overrides.
     pub(crate) fn overridden<N: Namespace>(&self, cls: &str, mem: &str) -> Option<Found<N::Ty>> {
         self.ancestry(cls)
@@ -1107,7 +1123,7 @@ impl<'a> WorkspaceEnv<'a> {
                     match &details.member(MemberNs::Parameter, param)?.kind {
                         crate::details::MemberKindSpecificDetails::Parameter {
                             default, ..
-                        } => Some(default.clone()),
+                        } => Some(default.as_ref().map(|v| v.it.clone())),
                         _ => None,
                     }
                 }

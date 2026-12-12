@@ -471,6 +471,73 @@ type_error_kinds! {
         cls: String,
         difference: OverrideDifference,
     },
+    /// The parameter redeclares one a superclass declares and writes another `As` type, or a type
+    /// where the superclass writes none. The superclass's methods read the parameter as the
+    /// superclass declares it and get this class's value. IRIS compiles the class. Write the
+    /// superclass's type or none: without one the parameter keeps the superclass's. Only an
+    /// `As COSEXPRESSION` must be repeated, since without it IRIS takes the value as text and no
+    /// longer runs it.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.OverrideParameterType Extends %Persistent
+    /// {
+    ///
+    /// Parameter READONLY As BOOLEAN = 1; //! A2764
+    ///
+    /// }
+    /// ```
+    #[code = "A2764"]
+    #[severity = Warning]
+    #[message = "Parameter '{name}' has {has}, but {cls} declares it with {declares}"]
+    OverrideParameterType {
+        name: String,
+        cls: String,
+        has: ParameterType,
+        declares: ParameterType,
+    },
+    /// The parameter's value is not what its `As` type holds, written here or inherited: `STRING`,
+    /// `CLASSNAME` and `COSEXPRESSION` take a string in quotes, `INTEGER` digits with at most a
+    /// minus sign before them, and `BOOLEAN` `0` or `1`. A value in braces, which IRIS computes
+    /// when it compiles the class, is not checked. IRIS compiles the class and keeps the value as
+    /// written, `1E3` as those three characters, so code that reads the parameter gets a value of
+    /// another type than the declaration promises. Change the value or the type.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.ParameterValueType Extends %RegisteredObject
+    /// {
+    ///
+    /// Parameter LIMIT As INTEGER = "ten"; //! A5127
+    ///
+    /// Parameter TITLE As STRING = 5; //! A5127
+    ///
+    /// }
+    /// ```
+    #[code = "A5127"]
+    #[severity = Warning]
+    #[message = "Parameter '{name}' is {meta_type}, but its value {value} is not {wanted}"]
+    ParameterValueType {
+        name: String,
+        meta_type: String,
+        value: String,
+        wanted: &'static str,
+    },
+    /// A parameter declared `As COSEXPRESSION` holds an ObjectScript expression in quotes, which
+    /// IRIS runs each time the parameter is read. This one has no value, an empty one, or one in
+    /// braces. IRIS refuses to compile the class with `#1054: Invalid expression`. Give the
+    /// expression as a quoted string.
+    ///
+    /// ```objectscript
+    /// Class Demo.ExpressionParameterWithoutValue Extends %RegisteredObject
+    /// {
+    ///
+    /// Parameter STARTED As COSEXPRESSION; //! A6408
+    ///
+    /// }
+    /// ```
+    #[code = "A6408"]
+    #[severity = Error]
+    #[message = "An `As COSEXPRESSION` parameter needs an expression in quotes as its value"]
+    ExpressionParameterWithoutValue,
     /// `##super()` calls the superclass's version of the method it appears in, but no superclass
     /// declares a method of that name. A `%DispatchMethod` or a property of that name in a
     /// superclass does not take its place. IRIS reports `MPP5386` when it compiles the class, and
@@ -3481,6 +3548,7 @@ option_fragment! {
     Declared => "declared as '{}'", "undeclared";
     Detail => ": {}", "";
     Expansion => " (`{}`)", "";
+    ParameterType => "type {}", "no type";
 }
 
 /// What replaces a legacy `$ZUTIL` function, if anything.
@@ -3521,6 +3589,10 @@ impl std::fmt::Display for Mode {
         })
     }
 }
+
+/// A parameter's `As` type as written.
+#[derive(Debug)]
+pub struct ParameterType(pub Option<String>);
 
 /// "a superclass of ", for a member found missing on a superclass.
 #[derive(Debug)]

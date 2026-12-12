@@ -46,6 +46,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A6071](A6071.md) | Wrong number of arguments: '{name}' takes {takes}; the statement fails when it runs |
 | [A6127](A6127.md) | Not enough arguments to the macro '{name}', which takes {expected} |
 | [A6319](A6319.md) | Parameter '{name}' is a constant: it takes no arguments |
+| [A6408](A6408.md) | An `As COSEXPRESSION` parameter needs an expression in quotes as its value |
 | [A6418](A6418.md) | '{name}' is a {actual}, which cannot serve as a {used}; the statement fails when it runs |
 | [A6442](A6442.md) | Method '{name}' has the name of a label in include file '{include}', which IRIS refuses (`<LABELREDEF>`) |
 | [A6587](A6587.md) | Invalid macro argument: {reason} |
@@ -84,6 +85,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A1368](A1368.md) | Not in a class context; this relies on `$this` being set when it runs |
 | [A1817](A1817.md) | Variable '{name}' is already NEW'd; this NEW discards its current value |
 | [A1841](A1841.md) | Method '{name}' overrides {cls}'s {difference} |
+| [A2764](A2764.md) | Parameter '{name}' has {has}, but {cls} declares it with {declares} |
 | [A3236](A3236.md) | $CASE without a default raises `<ILLEGAL VALUE>` when no case matches |
 | [A3303](A3303.md) | Cannot find routine '{routine}' in the workspace; there is no IRIS environment to check against |
 | [A3372](A3372.md) | '{name}' is not a parameter of {class}, the type of {of}{hint} |
@@ -93,6 +95,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A4418](A4418.md) | {call} is a legacy $ZUTIL call{replacement} |
 | [A4476](A4476.md) | Output formal argument '{name}' is never assigned |
 | [A4718](A4718.md) | Cannot find member '{mem}' in {cls}, an abstract class whose subclass here may have it{suggestions} |
+| [A5127](A5127.md) | Parameter '{name}' is {meta_type}, but its value {value} is not {wanted} |
 | [A5156](A5156.md) | ${function} is documented to take at most {documented} argument(s), but was given {given}; IRIS tolerates the extra |
 | [A5579](A5579.md) | Passing {actual} argument to '{name}', which is {wanted} formal argument |
 | [A5718](A5718.md) | Variable '{name}' is assigned but never read |

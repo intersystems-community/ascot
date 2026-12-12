@@ -996,6 +996,10 @@ impl ClassNames for Ty {
     }
 }
 
+impl ClassNames for bindings::ParameterInfo {
+    fn class_names(&mut self, _: &mut dyn FnMut(&mut Ty)) {}
+}
+
 impl<T: ClassNames> ClassNames for Option<T> {
     fn class_names(&mut self, f: &mut dyn FnMut(&mut Ty)) {
         if let Some(t) = self {
