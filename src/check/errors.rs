@@ -1236,6 +1236,38 @@ type_error_kinds! {
         tables: String,
         suggestions: Suggestions,
     },
+    /// A persistent class gives its table or a column a name that is an SQL reserved word, such as
+    /// `Check`, `Date`, `Group` or `User`. The table takes the class's short name, or its
+    /// `SqlTableName` instead, and a column takes the property's name, or its `SqlFieldName`
+    /// instead. IRIS compiles the class, but a statement that writes the name as it is fails to
+    /// prepare, with SQLCODE -1 or -12: `SELECT Date FROM Demo."Check"` fails where
+    /// `SELECT "Date" FROM Demo."Check"` works. A property without a column gets no warning: a
+    /// multidimensional one, a `Transient` or `Calculated` one that is not `SqlComputed`, and the
+    /// `many` or `children` side of a relationship. Give the table or column another name with
+    /// `SqlTableName` or `SqlFieldName`, or quote the name in every statement.
+    ///
+    /// ```objectscript
+    /// Class Demo.Check Extends %Persistent //! A4608
+    /// {
+    ///
+    /// Property Date As %Date; //! A4608
+    ///
+    /// Property Payee As %String [ SqlFieldName = To ]; //! A4608
+    ///
+    /// Property Amount As %Numeric;
+    ///
+    /// Property Signed As %Date [ SqlFieldName = SignedOn ];
+    ///
+    /// }
+    /// ```
+    #[code = "A4608"]
+    #[severity = Warning]
+    #[message = "{what} '{name}' is an SQL reserved word: SQL must quote it{advice}"]
+    SqlReservedName {
+        what: String,
+        name: String,
+        advice: String,
+    },
     /// The label in `label.column` or `label.*` is neither a table of the statement nor an alias of
     /// one. A table given an alias goes by the alias alone. IRIS compiles the class or routine, and
     /// the statement gets SQLCODE -23 when it runs. In a cursor's `SELECT`, the class fails to

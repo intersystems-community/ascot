@@ -219,10 +219,11 @@ impl Validate for DataTypeName {
     }
 }
 
-// The words an alias cannot be: IRIS's reserved words, per
-// https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=RSQL_reservedwords,
-// plus the clause starters LIMIT, OFFSET and ORDER, which IRIS does not reserve.
-fn is_sql_reserved_keyword(word: &str) -> bool {
+// Whether `word`, in upper case, is one of IRIS's reserved words, per
+// https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=RSQL_reservedwords
+// and `$SYSTEM.SQL.IsReservedWord` (2026.2), or one of the clause starters LIMIT, OFFSET and
+// ORDER, which IRIS 2026.2 takes unquoted as a column or table name.
+pub fn is_sql_reserved_keyword(word: &str) -> bool {
     matches!(
         word,
         "SELECT"
