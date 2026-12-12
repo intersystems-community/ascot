@@ -534,7 +534,11 @@ fn declare_dims<'a>(
 ) -> Result<(), QuasiTypeError> {
     for cos::DimDeclaration { name, as_type } in bare.declarations.items.iter() {
         let declared = match as_type.as_deref() {
-            Some(cos::DimType::Simple(ty)) => Ty::from(env.qualify_class_name(&ty.print())),
+            Some(cos::DimType::Simple(ty)) => {
+                let name = env.qualify_class_name(&ty.print());
+                env.named_class(&name, env.range(as_type));
+                Ty::from(name)
+            }
             Some(ty) => return Err(unimplemented(format!("Fancy #Dim type `{}`", ty.print()))),
             None => Ty::Any,
         };
@@ -3359,6 +3363,7 @@ fn base_property<'a, T: Print>(
     flow: &mut Flow<'a>,
 ) -> Result<PropertyTy, QuasiTypeError> {
     if let Some(cls) = system_class(env, base.deref()) {
+        env.named_class(cls.name(), env.range(base));
         return Ok(PropertyTy::Value(Ty::OREF(cls)));
     }
     let (obj, mem) = match base.deref() {
@@ -4096,11 +4101,9 @@ impl<T: Print> CheckExprInner for ParenedExpr<T> {
                 // The only place a `##class(X)` literal's own span is visible before it gets
                 // lost to auto-deref (`AtomicExpr::to_power_ty` itself never sees a range) —
                 // peek here to record the go-to-definition reference alongside it.
-                if let AtomicExpr::Class { cls, .. } = normal.deref().deref()
-                    && let Some(location) =
-                        env.class_location(&env.qualify_class_name(&cls.deref().print()))
-                {
-                    env.reference(env.range(normal.deref()), location);
+                if let AtomicExpr::Class { cls, .. } = normal.deref().deref() {
+                    let name = env.qualify_class_name(&cls.deref().print());
+                    env.named_class(&name, env.range(normal.deref()));
                 }
                 // Same trick, for a bare local-variable read's hover type — `subs: None` only,
                 // since a subscripted read's `PowerTy` only reflects "is anything under this
@@ -4769,6 +4772,7 @@ pub(crate) fn check_cls(
         .borrow_mut()
         .extend(cls.comments.iter().cloned());
     env.continued.borrow_mut().extend(&cls.headers);
+    env.base.deprecated.set(cls.keywords.deprecated);
     let definitions = cls.headers.iter().map(|header| header.start);
     let definitions = definitions.map(|start| (bindings::Range::point(start), Place::Definition));
     env.places.borrow_mut().extend(definitions);
@@ -4889,6 +4893,7 @@ pub(crate) fn check_cls(
     });
     for (i, member) in members.into_iter().enumerate() {
         env.pinned.set(last_plain.is_some_and(|last| i < last));
+        (env.base.deprecated).set(cls.keywords.deprecated || member.deprecated);
         if let MemberKindSpecificDetails::Index(index) = &member.kind {
             let this = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.name.it.clone())));
             let plain_keys = index

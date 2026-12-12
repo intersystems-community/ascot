@@ -417,6 +417,50 @@ type_error_kinds! {
         name: String,
         cls: String,
     },
+    /// The code refers to a class, method, property or class parameter that is declared
+    /// `[ Deprecated ]`: its author asks that new code not use it, and may remove it. IRIS compiles
+    /// and runs the reference like any other. Use what the documentation of the class or member
+    /// names instead. A reference that stands in a deprecated class or member is not reported. A
+    /// member stays deprecated in a subclass that inherits it, and so does what IRIS generates
+    /// for a deprecated property, index or query. An override without the keyword is not
+    /// deprecated, and neither are the members or the subclasses of a deprecated class.
+    ///
+    /// ```objectscript
+    /// Class Demo.Mailer Extends %RegisteredObject
+    /// {
+    ///
+    /// ClassMethod Send(address As %String) As %Boolean [ Deprecated ]
+    /// {
+    ///     Quit ..Deliver(address)
+    /// }
+    ///
+    /// ClassMethod Deliver(address As %String) As %Boolean
+    /// {
+    ///     Quit address [ "@"
+    /// }
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Welcome Extends %RegisteredObject
+    /// {
+    ///
+    /// ClassMethod Greet(address As %String) As %Boolean
+    /// {
+    ///     Quit ##class(Demo.Mailer).Send(address) //! A7318
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A7318"]
+    #[severity = Warning]
+    #[message = "{kind} '{name}'{of} is deprecated"]
+    Deprecated {
+        kind: &'static str,
+        name: String,
+        of: OfClass,
+    },
     /// The method overrides one a superclass declares, but its formal arguments differ. It drops
     /// one, adds one without a default, or takes one differently (by value, `ByRef`, `Output`).
     /// IRIS compiles and runs the override. A caller that knows only the superclass passes the
@@ -3477,12 +3521,17 @@ macro_rules! option_fragment {
 
 option_fragment! {
     Replacement => "; use {} instead", ", deprecated with no replacement";
+    OfClass => " of {}", "";
     DynamicGet => " (or, if it's a dynamic property, %Get(\"{}\"))", "";
     InRoutine => "routine '{}'", "this routine";
     Declared => "declared as '{}'", "undeclared";
     Detail => ": {}", "";
     Expansion => " (`{}`)", "";
 }
+
+/// The class declaring a deprecated member; `None` when a class itself is deprecated.
+#[derive(Debug)]
+pub struct OfClass(pub Option<String>);
 
 /// What replaces a legacy `$ZUTIL` function, if anything.
 #[derive(Debug)]

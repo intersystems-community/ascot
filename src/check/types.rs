@@ -666,6 +666,7 @@ impl ClsOrIns {
 pub struct Member<T> {
     pub ty: T,
     pub location: Option<bindings::Location>,
+    pub deprecated: bool,
     pub final_: bool,
 }
 
