@@ -207,6 +207,8 @@ pub(crate) struct ClassDetails {
     pub(crate) doc: String,
     pub(crate) name: WithRange<String>,
     pub(crate) extends: Vec<WithRange<String>>,
+    // The classes `CompileAfter`, `DependsOn` and `PropertyClass` name.
+    pub(crate) keyword_classes: Vec<WithRange<String>>,
     // The `Import` packages, for resolving unqualified class names in this class.
     pub(crate) imports: Vec<String>,
     pub(crate) keywords: ClassKeywords,
@@ -599,6 +601,11 @@ fn type_names(member: &cos::Member, olc: &OLC) -> Vec<WithRange<String>> {
             .into_iter()
             .chain(formals(query.formal_spec.as_ref()))
             .collect(),
+        cos::Member::Projection(projection) => {
+            of_type(projection.as_type.as_deref()).into_iter().collect()
+        }
+        cos::Member::Index(index) => of_type(index.index_class()).into_iter().collect(),
+        cos::Member::ForeignKey(key) => vec![with_range_name(&key.ref_class, olc)],
         _ => vec![],
     }
 }
@@ -777,6 +784,7 @@ impl TryFrom<&str> for ClassDetails {
             .collect();
         let include_range = cls.include().map(|include| olc.range(&include.files));
         let mut keywords = ClassKeywords::default();
+        let mut keyword_classes = Vec::new();
         for keyword in typed(cls.keyword_list.as_ref()) {
             use cos::ClassKeyword::*;
             match keyword {
@@ -785,6 +793,8 @@ impl TryFrom<&str> for ClassDetails {
                     keywords.class_type =
                         Some(v.value.as_ref().left().map(bindings::ClassType::from))
                 }
+                CompileAfter(v) => keyword_classes.extend(v.value.classes()),
+                DependsOn(v) => keyword_classes.extend(v.value.classes()),
                 Deprecated(flag) => keywords.deprecated = flag.is_set(),
                 Final(flag) => keywords.final_ = flag.is_set(),
                 Inheritance(v) => keywords.inheritance = Some((&v.value).into()),
@@ -792,6 +802,7 @@ impl TryFrom<&str> for ClassDetails {
                 NoExtent(flag) => keywords.no_extent = flag.is_set(),
                 ProcedureBlock(flag) => keywords.procedure_block = Some(flag.is_set()),
                 PropertyClass(v) => {
+                    keyword_classes.extend(v.value.classes());
                     keywords.property_class = v.value.classes().iter().map(|c| c.print()).collect()
                 }
                 SqlTableName(v) => {
@@ -802,6 +813,9 @@ impl TryFrom<&str> for ClassDetails {
                 _ => {}
             }
         }
+        let keyword_classes = (keyword_classes.into_iter())
+            .map(|class| with_range_name(class, &olc))
+            .collect();
         let keyword_issues = keyword_issues_in(cls.keyword_list.as_ref(), &olc);
         let lists = [
             ("Extends", extends_list),
@@ -860,6 +874,7 @@ impl TryFrom<&str> for ClassDetails {
             doc,
             name,
             extends,
+            keyword_classes,
             keywords,
             keyword_issues,
             undocumented,

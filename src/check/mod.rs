@@ -3300,6 +3300,8 @@ impl<T: Print> CheckExprInner for ExprOps<T> {
             ExprOps::Base(base) => base.to_power_ty(env, flow),
             ExprOps::Then { base, op } => {
                 if let Some(cls) = system_class(env, self) {
+                    let (start, end) = (env.range(base).start, env.range(&op.mem).end);
+                    env.named_class(cls.name(), bindings::Range { start, end });
                     return Ok(Ty::OREF(cls).into());
                 }
                 let ty = base_property(base, env, flow)?;
@@ -4820,6 +4822,10 @@ pub(crate) fn check_cls(
         let short = WithRange::new(short.to_string(), range);
         let table = &cls.keywords.sql_table_name;
         diagnostics.extend(sql_reserved_name("Class", "SqlTableName", &short, table));
+    }
+    for written in &cls.keyword_classes {
+        let name = env.base.qualify_class_name(&written.it, Some(&cls.name.it));
+        env.base.check_declared_class(&name, written.range);
     }
     // Available to every class without an explicit `Include` (see `CLASS_IMPLICIT_INCLUDES`) --
     // resolved silently (no diagnostic on failure, unlike an explicit `Include`).
