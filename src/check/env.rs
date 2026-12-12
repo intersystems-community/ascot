@@ -626,21 +626,19 @@ impl<'a> WorkspaceEnv<'a> {
         Some((found.origin, ty))
     }
 
-    // The `As` type of `cls`'s parameter `mem`, or with `own` false of the one it inherits, and
-    // the class that writes it: a declaration without a type keeps the inherited one.
-    pub(crate) fn parameter_type(
+    // The class above `cls` that writes an `As` type for the parameter `mem`, with the type, which
+    // a declaration without one keeps; without any, the nearest that declares `mem`.
+    pub(crate) fn inherited_parameter(
         &self,
         cls: &str,
         mem: &str,
-        own: bool,
-    ) -> Option<(String, String)> {
-        let (passed, origin, written) = (self.ancestry(cls).skip(usize::from(!own)))
+    ) -> Option<(String, Option<String>)> {
+        let declared: Vec<_> = (self.ancestry(cls).skip(1))
             .filter_map(|(_, resolved)| self.declared_in::<Parameters>(&resolved, mem))
-            .enumerate()
-            .find_map(|(passed, found)| Some((passed, found.origin, found.member.ty.t?)))?;
-        // Measured on IRIS 2026.2: redeclared without a type, an `As COSEXPRESSION` parameter
-        // holds its value's text.
-        (passed == 0 || !written.eq_ignore_ascii_case("COSEXPRESSION")).then_some((origin, written))
+            .map(|found| (found.origin, found.member.ty.t))
+            .collect();
+        let written = declared.iter().find(|(_, written)| written.is_some());
+        written.or(declared.first()).cloned()
     }
 
     // The nearest superclass declaration of `mem` in `N`'s namespace, which `cls`'s own overrides.
@@ -1826,7 +1824,6 @@ impl<'a> WorkspaceEnv<'a> {
             generated: RefCell::new(HashMap::new()),
             iris_classes: RefCell::new(HashMap::new()),
             quiet: Cell::new(false),
-            in_expression: Cell::new(false),
             qualifying: RefCell::new(HashSet::new()),
             sql: RefCell::new(Default::default()),
         }
@@ -1878,14 +1875,6 @@ impl<'a> WorkspaceEnv<'a> {
         let was_quiet = self.quiet.replace(true);
         let result = pass();
         self.quiet.set(was_quiet);
-        result
-    }
-
-    // Runs `read`, which types an `As COSEXPRESSION` parameter's value, for its type alone; `None`
-    // inside another such read, where a value that reads itself would never end.
-    pub(crate) fn expression_read<T>(&self, read: impl FnOnce() -> T) -> Option<T> {
-        let result = (!self.in_expression.replace(true)).then(|| self.quietly(read));
-        self.in_expression.set(result.is_none());
         result
     }
 
@@ -2043,8 +2032,6 @@ pub struct WorkspaceEnv<'a> {
     iris_classes: RefCell<HashMap<String, Option<Arc<bindings::ClassInfo>>>>,
     // Set during a quiet pass (see `quietly`).
     quiet: Cell<bool>,
-    // Set during an `expression_read`.
-    in_expression: Cell<bool>,
     // The classes whose `Extends` are being resolved, whose ancestors `qualify_class_name` can't
     // consult yet.
     qualifying: RefCell<HashSet<String>>,

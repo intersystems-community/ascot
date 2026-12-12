@@ -570,51 +570,35 @@ impl CheckExprInner for cos::FunctionCall {
                 },
                 ..
             } => {
+                let read = |arg: Ranged<&Expr>, flow: &mut Flow<'a>| {
+                    check_ranged(&arg, env, flow, |arg, env, flow| {
+                        let ty = arg.to_power_ty(env, flow)?;
+                        Ok((flow.value(&ty, || arg.print())?, ty))
+                    })
+                };
                 // Measured on IRIS 2026.2: the class is an object's, one a string names, and
                 // without the argument or with `$this` the one the code runs in.
                 let class = class.deref();
                 let obj = match class.deref() {
                     Some(named) if !named.print().trim().eq_ignore_ascii_case("$this") => {
-                        check_ranged(
-                            &class.as_ref().map(|_| named),
-                            env,
-                            flow,
-                            |named, env, flow| {
-                                let class = named.to_power_ty(env, flow)?;
-                                match class.as_const() {
-                                    Some(Const::String(name)) => {
-                                        Ok(Ty::OREF(ClsOrIns::Cls(ClassTy::from(name.clone()))))
-                                    }
-                                    _ => flow.value(&class, || named.print()),
-                                }
-                            },
-                        )?
+                        let (value, class) = read(class.as_ref().map(|_| named), flow)?;
+                        match class.as_const() {
+                            Some(Const::String(name)) => {
+                                Ty::OREF(ClsOrIns::Cls(ClassTy::from(name.clone())))
+                            }
+                            _ => value,
+                        }
                     }
                     _ => env.this_ty(flow),
                 };
-                let range = env.range(parameter.deref().deref());
-                let name = parameter.deref().deref().as_ref();
-                let name = check_ranged(&name, env, flow, |name, env, flow| {
-                    let ty = name.to_power_ty(env, flow)?;
-                    flow.value(&ty, || name.print())?;
-                    Ok(ty)
-                })?;
-                // A name no class declares reads as "".
-                let found = match (&obj, name.as_const()) {
-                    (Ty::OREF(cls), Some(Const::String(name)))
-                        if env.is_datatype(cls.name()) == Some(false) =>
-                    {
-                        (env.lookup_mem::<Parameters>(&obj, name, range)?)
-                            .map(|found| (name, found))
-                    }
-                    _ => None,
-                };
-                match found {
-                    Some((name, found)) => {
-                        let parameter = referenced(env, range, Ok(found))?;
-                        Ok(parameter_ty(env, &obj, name, &parameter).into())
-                    }
-                    None => Ok(Ty::from("%String").into()),
+                let name = parameter.deref().deref();
+                match read(name.as_ref(), flow)?.1.as_const() {
+                    // A name no class declares reads as "".
+                    Some(Const::String(id)) => env.without_diagnostics(|| {
+                        let parameter = read_member(env, &obj, true, id.clone(), env.range(name))?;
+                        Ok(env.value_ty(&parameter).into())
+                    }),
+                    _ => Ok(Ty::from("%String").into()),
                 }
             }
             FunctionCall::Piece(c) => {

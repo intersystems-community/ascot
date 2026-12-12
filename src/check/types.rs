@@ -767,6 +767,17 @@ pub const PARAMETER_TYPE_KEYWORDS: &[&str] = &[
     "CONFIGVALUE",
 ];
 
+pub fn parameter_ty(meta_type: &str) -> Ty {
+    match meta_type.to_uppercase().as_str() {
+        "STRING" | "CLASSNAME" | "COSCODE" | "COSIDENTIFIER" | "SQL" | "SQLIDENTIFIER" | "TEXT" => {
+            Ty::from("%Library.String")
+        }
+        "INTEGER" => Ty::from("%Library.Integer"),
+        "BOOLEAN" => Ty::from("%Library.Boolean"),
+        _ => Ty::Any,
+    }
+}
+
 impl From<&str> for Ty {
     fn from(value: &str) -> Self {
         Self::from(value.to_string())
