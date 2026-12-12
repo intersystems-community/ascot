@@ -3140,9 +3140,10 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Class '{name}' is also declared in {other_uri}"]
     DuplicateClassName { name: String, other_uri: String },
-    /// Two class methods or class queries marked `SqlProc` project a stored procedure under one
-    /// name in one schema. A class query without `SqlProc` holds its name as well, although SQL
-    /// cannot call it, as in the second example. The name is `Class_Member`, or the member's `SqlName` instead, and a
+    /// Two class methods or class queries take one SQL name in one schema. A member marked
+    /// `SqlProc` takes its name for the stored procedure it projects; a class query without
+    /// `SqlProc` takes its name as well, although SQL cannot call it, as in the second example.
+    /// The name is `Class_Member`, or the member's `SqlName` instead, and a
     /// subclass projects each member it inherits as `Subclass_Member`. SQL ignores letter case in
     /// these names. IRIS refuses to compile the class (`ERROR #5083` in the example). When the two
     /// are in different classes, IRIS refuses the one it compiles second. When two methods of one
@@ -3189,7 +3190,7 @@ type_error_kinds! {
     /// ```
     #[code = "A8823"]
     #[severity = Error]
-    #[message = "Stored procedure '{name}' is also projected from {kind} '{other}'"]
+    #[message = "The SQL name '{name}' is already taken by {kind} '{other}'"]
     SqlProcedureNameDuplicated { name: String, kind: SqlMemberKind, other: String },
     /// A method body, or an argument default in `{braces}`, does not parse. When the body does not
     /// parse, ascot checks nothing in it. IRIS refuses to compile the class
@@ -4045,7 +4046,7 @@ impl TypeError {
             TypeErrorKind::SqlProcedureNameDuplicated { name, kind, other },
             range,
             projected
-                .map(|location| related(location, "Also projected here"))
+                .map(|location| related(location, "Taken here"))
                 .unwrap_or_default(),
         )
     }
