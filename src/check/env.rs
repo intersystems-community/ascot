@@ -1822,6 +1822,7 @@ impl<'a> WorkspaceEnv<'a> {
             touched: RefCell::new(HashSet::new()),
             outputs: RefCell::default(),
             generated: RefCell::new(HashMap::new()),
+            expressions: RefCell::default(),
             iris_classes: RefCell::new(HashMap::new()),
             quiet: Cell::new(false),
             qualifying: RefCell::new(HashSet::new()),
@@ -2035,6 +2036,8 @@ pub struct WorkspaceEnv<'a> {
     // The classes whose `Extends` are being resolved, whose ancestors `qualify_class_name` can't
     // consult yet.
     qualifying: RefCell<HashSet<String>>,
+    // What each expression that is a method's whole body gave, by the method's name.
+    pub(crate) expressions: RefCell<HashMap<String, Ty>>,
     // What embedded SQL's names resolved to so far (see `sql::resolve`).
     pub(super) sql: RefCell<crate::check::sql::resolve::SqlState>,
 }
@@ -2283,6 +2286,27 @@ pub struct CodeEnv<'a> {
 }
 
 impl<'a> CodeEnv<'a> {
+    // What the expression of the `As COSEXPRESSION` parameter `name` declared in `uri` gives, if
+    // this check or the finished one of `uri` typed it.
+    pub(crate) fn expression_type(&self, uri: &str, name: &str) -> Option<Ty> {
+        // Measured on IRIS 2026.2: the expression is the body of a generated method `<name>P`.
+        let method = format!("{name}P");
+        let own = (self.this).and_then(|this| self.resolve_uri(DocKind::Cls, &this.name));
+        if own.as_deref() == Some(uri) {
+            self.base.base.expressions.borrow().get(&method).cloned()
+        } else {
+            self.base.base.workspace.expression_type(uri, &method)
+        }
+    }
+
+    // Keeps what the expression that is the whole body of the method being checked gives.
+    pub(crate) fn expression_gives(&self, ty: Ty) {
+        if let Some(method) = self.method_name {
+            let mut expressions = self.base.base.expressions.borrow_mut();
+            expressions.insert(method.to_string(), ty);
+        }
+    }
+
     pub(crate) fn uri(&self) -> &str {
         self.base.uri()
     }

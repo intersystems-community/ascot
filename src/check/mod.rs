@@ -517,6 +517,8 @@ fn check_method_body<'a>(
                 return flow.handle_return(body.as_ref().map(|_| None));
             };
             let body_type = exit_value(&body_expr, env, flow).with_range(|| body.range)?;
+            let given = body_type.to_maybe_ty(env).maybe_defined().cloned();
+            env.expression_gives(given.unwrap_or_default());
             flow.handle_return(body.as_ref().map(|_| Some(body_type)))
         }
         // todo: check other kinds of ObjectScript methods
@@ -534,12 +536,20 @@ fn parameter_ty(
     obj: &Ty,
     name: &str,
     parameter: &bindings::ParameterInfo,
+    declared: Option<&str>,
 ) -> Ty {
     let inherited = || match obj {
         Ty::OREF(cls) => env.inherited_parameter(cls.name(), name)?.1,
         _ => None,
     };
     match parameter.t.clone().or_else(inherited) {
+        Some(_)
+            if (parameter.t.as_deref())
+                .is_some_and(|t| t.eq_ignore_ascii_case("COSEXPRESSION")) =>
+        {
+            let given = declared.and_then(|uri| env.expression_type(uri, name));
+            given.unwrap_or_default()
+        }
         Some(meta_type) => types::parameter_ty(&meta_type),
         None => match parameter.v.as_deref().and_then(Const::from_literal) {
             // IRIS's dictionary reports `""` like no value.
@@ -3410,8 +3420,11 @@ fn read_member(
             Ok(PropertyTy::Value(Ty::Any))
         } else {
             let parameter = env.resolve_mem::<Parameters>(obj, name.clone(), range);
+            let declared = (parameter.as_ref().ok())
+                .and_then(|parameter| Some(parameter.location.as_ref()?.uri.clone()));
             let parameter = referenced(env, range, parameter)?;
-            Ok(PropertyTy::Value(parameter_ty(env, obj, &name, &parameter)))
+            let ty = parameter_ty(env, obj, &name, &parameter, declared.as_deref());
+            Ok(PropertyTy::Value(ty))
         }
     } else {
         let property = env.resolve_mem::<Properties<Read>>(obj, name, range);
@@ -4872,7 +4885,11 @@ pub(crate) fn check_cls(
     }
     // In name order, as IRIS compiles them: a method body's `#define` reaches the methods after it.
     let mut members = cls.members.in_order();
-    members.sort_by(|a, b| a.name.it.cmp(&b.name.it));
+    // The parameters first: a method body reads what an `As COSEXPRESSION` one gives.
+    let method = |member: &&WithRange<MemberDetails>| {
+        !matches!(member.kind, MemberKindSpecificDetails::Parameter { .. })
+    };
+    members.sort_by(|a, b| (method(a), &a.name.it).cmp(&(method(b), &b.name.it)));
     let mut include_labels = Labels::new();
     let mut seen = HashSet::new();
     for include in (inherited_includes.iter())
@@ -5018,6 +5035,8 @@ pub(crate) fn check_cls(
             MemberKindSpecificDetails::MethodOrClassMethod(method) => Some(&**method),
             _ => generated.as_ref(),
         };
+        let suffix = if generated.is_some() { "P" } else { "" };
+        let method_name = format!("{}{suffix}", member.name.it);
         // A quote of the text is doubled in the string, so a place after one is not the
         // document's: what is found in such a text is reported at the whole value, as for a macro.
         let whole = (generated.as_ref())
@@ -5028,7 +5047,7 @@ pub(crate) fn check_cls(
         // unexpanded in a way that breaks a method body's parse -- don't also raise the
         // resulting generic syntax error, same reasoning as `expand_rtn`'s own fallback.
         if let Some(method) = method
-            && let Err(mut err) = method.check(&member.name.it, env, &doc)
+            && let Err(mut err) = method.check(&method_name, env, &doc)
             && !(has_unresolved_include && matches!(err.kind, TypeErrorKind::InvalidSyntax { .. }))
         {
             err.range = whole.unwrap_or(err.range);
