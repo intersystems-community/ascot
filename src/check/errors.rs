@@ -1042,7 +1042,7 @@ type_error_kinds! {
     /// nothing of a collection assigned to it. Declare the property `As list Of Type` or
     /// `As array Of Type`.
     ///
-    /// ```objectscript
+    /// ```objectscript raises=<INVALID OREF> do ##class(Demo.Palette).%New().Colors.Insert("red")
     /// Class Demo.Palette Extends %Persistent
     /// {
     ///
