@@ -47,9 +47,6 @@ pub(crate) struct Found<T> {
 // A generated method, and whether it's instance-only.
 type Generated = (Arc<TyProcedure>, bool);
 
-// A class's generated methods by name, each with whether the member generating it is deprecated.
-type GeneratedMembers = HashMap<String, (Generated, bool)>;
-
 // One of the three member namespaces IRIS tells apart by syntax -- `..#X`, `..X`, `..X(...)` --
 // and the shape of what it holds.
 pub(crate) trait Namespace {
@@ -702,15 +699,18 @@ impl<'a> WorkspaceEnv<'a> {
 
     // The methods IRIS generates for `cls`'s own properties, indices and queries, built on the
     // first miss among the declared ones. Over-approximates: what IRIS emits is generator-dependent.
-    fn generated_members(&self, cls: &str, resolved: &Option<Class>) -> Rc<GeneratedMembers> {
+    fn generated_members(
+        &self,
+        cls: &str,
+        resolved: &Option<Class>,
+    ) -> Rc<HashMap<String, Generated>> {
         if let Some(built) = self.generated.borrow().get(cls) {
             return built.clone();
         }
-        let mut generated = GeneratedMembers::new();
-        let mut add = |name: &str, deprecated: bool, family: Vec<(String, Generated)>| {
+        let mut generated: HashMap<String, Generated> = HashMap::new();
+        let mut add = |name: &str, family: Vec<(String, Generated)>| {
             for (suffix, method) in family {
-                let name = format!("{name}{suffix}");
-                generated.entry(name).or_insert((method, deprecated));
+                generated.entry(format!("{name}{suffix}")).or_insert(method);
             }
         };
         // `%New` takes the class's own `%OnNew`'s arguments, which the dictionary doesn't record.
@@ -739,13 +739,12 @@ impl<'a> WorkspaceEnv<'a> {
                     {
                         let mut ty = ty.clone().unwrap_or_default();
                         qualify(&mut ty);
-                        let methods = self.property_methods(ty, collection.is_some());
-                        add(name, property.deprecated, methods);
+                        add(name, self.property_methods(ty, collection.is_some()));
                     }
                 }
                 for (name, index) in &details.members.index {
-                    if let MemberKindSpecificDetails::Index(key) = &index.kind {
-                        add(name, index.deprecated, self.index_methods(cls, &key.into()));
+                    if let MemberKindSpecificDetails::Index(index) = &index.kind {
+                        add(name, self.index_methods(cls, &index.into()));
                     }
                 }
                 // A persistent class without an id key of its own gets IRIS's `IDKEY` on the id.
@@ -754,7 +753,7 @@ impl<'a> WorkspaceEnv<'a> {
                 });
                 let persistent = Some(Some(bindings::ClassType::Persistent));
                 if !declares_id_key && self.class_type(cls) == persistent {
-                    add("IDKEY", false, self.index_methods(cls, &default_id_key()));
+                    add("IDKEY", self.index_methods(cls, &default_id_key()));
                 }
                 for (name, query) in &details.members.query {
                     if let MemberKindSpecificDetails::Query {
@@ -775,18 +774,14 @@ impl<'a> WorkspaceEnv<'a> {
                             arg.ty.class_names(&mut qualify);
                             arg
                         });
-                        add(name, query.deprecated, query_methods(normal, variadic));
+                        add(name, query_methods(normal, variadic));
                     }
                 }
-                add(
-                    "",
-                    false,
-                    new(self.declared_in::<Methods>(resolved, "%OnNew")),
-                );
+                add("", new(self.declared_in::<Methods>(resolved, "%OnNew")));
             }
             Some(Class::Iris(info)) => {
                 for member in &info.members {
-                    let (name, deprecated) = (member.name.as_str(), member.deprecated);
+                    let name = member.name.as_str();
                     match &member.kind {
                         MemberKind::Property(_) | MemberKind::Relationship(_) => {
                             let found = iris_found::<Properties<Read>>(member.clone());
@@ -796,18 +791,15 @@ impl<'a> WorkspaceEnv<'a> {
                             };
                             let collection = matches!(&member.kind,
                                 MemberKind::Property(info) if info.collection.is_some());
-                            add(name, deprecated, self.property_methods(ty, collection));
+                            add(name, self.property_methods(ty, collection));
                         }
-                        MemberKind::Index(index) => {
-                            add(name, deprecated, self.index_methods(cls, index))
-                        }
+                        MemberKind::Index(index) => add(name, self.index_methods(cls, index)),
                         MemberKind::Query(sig) => {
                             let proc = TyProcedure::from(sig.clone());
-                            let methods = query_methods(proc.normal_args, proc.variadic_arg);
-                            add(name, deprecated, methods);
+                            add(name, query_methods(proc.normal_args, proc.variadic_arg));
                         }
                         MemberKind::Method(_) | MemberKind::ClassMethod(_) if name == "%OnNew" => {
-                            add("", false, new(iris_found::<Methods>(member.clone())));
+                            add("", new(iris_found::<Methods>(member.clone())));
                         }
                         _ => {}
                     }
@@ -1234,13 +1226,10 @@ impl<'a> WorkspaceEnv<'a> {
                         let generated = || {
                             let table = (N::NS == MemberNs::Method)
                                 .then(|| self.generated_members(&cls, &resolved))?;
-                            let ((proc, is_instance_only), deprecated) = table.get(mem).cloned()?;
+                            let (proc, is_instance_only) = table.get(mem).cloned()?;
                             let proc = N::method(TyProcedureOrAny::Procedure(proc))?;
                             Some(Found {
-                                member: Member {
-                                    deprecated,
-                                    ..Member::undeclared(proc)
-                                },
+                                member: Member::undeclared(proc),
                                 is_instance_only,
                                 origin: cls.clone(),
                             })
@@ -1254,15 +1243,9 @@ impl<'a> WorkspaceEnv<'a> {
                         TypeErrorKind::AccessInstanceOnlyMemberFromClassContext { name }.into(),
                     ));
                 }
-                // `##super` names no member.
-                if own && found.member.deprecated {
-                    let kind = match N::NS {
-                        MemberNs::Parameter => "Parameter",
-                        MemberNs::Property => "Property",
-                        _ => "Method",
-                    };
-                    let (name, of) = (mem.to_string(), OfClass(Some(found.origin.clone())));
-                    self.add_soft_error(TypeErrorKind::Deprecated { kind, name, of }.into(), range);
+                if found.member.deprecated {
+                    let what = format!("{:?} '{mem}' of {}", N::NS, found.origin);
+                    self.add_soft_error(TypeErrorKind::Deprecated { what }.into(), range);
                 }
                 let mut member = found.member;
                 let given = |param: &str| self.parameter_value(&receiver.name, param);
@@ -1573,8 +1556,8 @@ impl<'a> WorkspaceEnv<'a> {
             Class::Unknown(_) => false,
         };
         if deprecated {
-            let (kind, name, of) = ("Class", cls.to_string(), OfClass(None));
-            self.add_soft_error(TypeErrorKind::Deprecated { kind, name, of }.into(), range);
+            let what = format!("Class '{cls}'");
+            self.add_soft_error(TypeErrorKind::Deprecated { what }.into(), range);
         }
         Some(class)
     }
@@ -2047,7 +2030,7 @@ pub struct WorkspaceEnv<'a> {
     // Every name this check looked up, found or not -- see `WorkspaceStruct::record_deps`.
     touched: RefCell<HashSet<Name>>,
     outputs: RefCell<Outputs>,
-    generated: RefCell<HashMap<String, Rc<GeneratedMembers>>>,
+    generated: RefCell<HashMap<String, Rc<HashMap<String, Generated>>>>,
     // IRIS's description of each class asked about, or `None` for one it hasn't got.
     iris_classes: RefCell<HashMap<String, Option<Arc<bindings::ClassInfo>>>>,
     // Set during a quiet pass (see `quietly`).

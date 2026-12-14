@@ -421,9 +421,9 @@ type_error_kinds! {
     /// `[ Deprecated ]`: its author asks that new code not use it, and may remove it. IRIS compiles
     /// and runs the reference like any other. Use what the documentation of the class or member
     /// names instead. A reference that stands in a deprecated class or member is not reported. A
-    /// member stays deprecated in a subclass that inherits it, and so does what IRIS generates
-    /// for a deprecated property, index or query. An override without the keyword is not
-    /// deprecated, and neither are the members or the subclasses of a deprecated class.
+    /// member stays deprecated in a subclass that inherits it. An override without the keyword is
+    /// not deprecated, though its `##super` calls the deprecated method, and neither are the
+    /// members or the subclasses of a deprecated class.
     ///
     /// ```objectscript
     /// Class Demo.Mailer Extends %RegisteredObject
@@ -455,12 +455,8 @@ type_error_kinds! {
     /// ```
     #[code = "A7318"]
     #[severity = Warning]
-    #[message = "{kind} '{name}'{of} is deprecated"]
-    Deprecated {
-        kind: &'static str,
-        name: String,
-        of: OfClass,
-    },
+    #[message = "{what} is deprecated"]
+    Deprecated { what: String },
     /// The method overrides one a superclass declares, but its formal arguments differ. It drops
     /// one, adds one without a default, or takes one differently (by value, `ByRef`, `Output`).
     /// IRIS compiles and runs the override. A caller that knows only the superclass passes the
@@ -3521,17 +3517,12 @@ macro_rules! option_fragment {
 
 option_fragment! {
     Replacement => "; use {} instead", ", deprecated with no replacement";
-    OfClass => " of {}", "";
     DynamicGet => " (or, if it's a dynamic property, %Get(\"{}\"))", "";
     InRoutine => "routine '{}'", "this routine";
     Declared => "declared as '{}'", "undeclared";
     Detail => ": {}", "";
     Expansion => " (`{}`)", "";
 }
-
-/// The class declaring a deprecated member; `None` when a class itself is deprecated.
-#[derive(Debug)]
-pub struct OfClass(pub Option<String>);
 
 /// What replaces a legacy `$ZUTIL` function, if anything.
 #[derive(Debug)]
