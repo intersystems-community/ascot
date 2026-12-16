@@ -174,6 +174,17 @@ impl<T> Slot<T> {
     }
 }
 
+impl Slot<bool> {
+    // Reports the `SqlProc` entry that fixed the slot as contradicting an instance method.
+    fn on_instance_method(&self) -> Option<Report> {
+        let (_, entry) = self.0.as_ref()?;
+        Some(Report {
+            entry: entry.clone(),
+            finding: Finding::Conflict(By::Context("an instance method")),
+        })
+    }
+}
+
 // The keywords the value has no part for, by name in lowercase: whether the entry negates the
 // keyword, and its value without blanks.
 #[derive(Default)]
@@ -295,7 +306,12 @@ impl Keyword for cos::MethodKeyword {
             let unprojected = "an abstract method is not projected";
             let no_code = "an abstract method has no code";
             if state.sql_proc.value() == Some(&true) {
-                reports.extend(state.sql_proc.unused(unprojected, by()));
+                reports.extend(if state.is_class_method {
+                    state.sql_proc.unused(unprojected, by())
+                } else {
+                    // Measured on IRIS 2026.2: ERROR #5310 for an abstract instance method too.
+                    state.sql_proc.on_instance_method()
+                });
             }
             reports.extend(state.sql_name.unused(unprojected, by()));
             reports.extend(state.external_proc_name.unused(unprojected, by()));
@@ -337,10 +353,7 @@ fn concrete(state: MethodState, reports: &mut Vec<Report>) -> Body {
     } else if asked && !state.is_class_method {
         // SqlProc: "Only class methods (not instance methods) can be called as SQL stored
         // procedures." IRIS 2026.2 refuses to compile the class (ERROR #5310).
-        reports.extend(state.sql_proc.0.as_ref().map(|(_, entry)| Report {
-            entry: entry.clone(),
-            finding: Finding::Conflict(By::Context("an instance method")),
-        }));
+        reports.extend(state.sql_proc.on_instance_method());
         None
     } else {
         asked.then(named)
