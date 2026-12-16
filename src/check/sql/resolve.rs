@@ -67,6 +67,20 @@ pub(crate) struct Index {
     procedures: Names<Member>,
 }
 
+#[derive(PartialEq)]
+enum Table {
+    Class,
+    View,
+}
+
+#[derive(Default)]
+pub(crate) struct SqlState {
+    // A view's or an unknown table's columns are `None`.
+    tables: HashMap<String, Lookup<Option<Columns>>>,
+    // `None` where what a call may pass is not known.
+    procedures: HashMap<String, Lookup<Option<ProcInfo>>>,
+}
+
 // The declarations taking the names of one space, by upper-cased schema and name.
 struct Names<W> {
     held: HashMap<(String, String), Entry<W>>,
@@ -141,28 +155,11 @@ impl Member {
     }
 
     fn is_query(&self) -> bool {
-        !matches!(
-            self,
-            Member::Procedure {
-                is_query: false,
-                ..
-            }
-        )
+        match self {
+            Member::Procedure { is_query, .. } => *is_query,
+            Member::Query { .. } => true,
+        }
     }
-}
-
-#[derive(PartialEq)]
-enum Table {
-    Class,
-    View,
-}
-
-#[derive(Default)]
-pub(crate) struct SqlState {
-    // A view's or an unknown table's columns are `None`.
-    tables: HashMap<String, Lookup<Option<Columns>>>,
-    // `None` where what a call may pass is not known.
-    procedures: HashMap<String, Lookup<Option<ProcInfo>>>,
 }
 
 // One claim is the procedure; of several, IRIS has at most one, and which is not known here.
