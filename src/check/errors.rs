@@ -3306,9 +3306,11 @@ type_error_kinds! {
     ///
     /// Tables and views share names of their own, apart from those above. A persistent class takes
     /// its `SqlTableName`, else its own name, for its table; a class query marked `SqlView` takes
-    /// its `SqlViewName`, else its own name. IRIS refuses the class it compiles second
-    /// (`ERROR #5523` for its table, `ERROR #5521` for its view as in the third example), though
-    /// not two views of one name in one class. The class's name is marked for its table.
+    /// its `SqlViewName`, else its own name, and a subclass takes the name of each view it
+    /// inherits again. IRIS refuses the class that finds the name taken (`ERROR #5523` for its
+    /// table, `ERROR #5521` for its view as in the third example); compiling two classes together,
+    /// it may accept both and project one view only, as it does for two views of one name in one
+    /// class. The class's name is marked for its table or a view it inherits.
     ///
     /// ```objectscript
     /// Class Demo.Invoice

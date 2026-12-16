@@ -298,28 +298,46 @@ impl<'a> WorkspaceEnv<'a> {
         let Some(Class::Workspace(uri, details)) = self.resolve(cls) else {
             return vec![];
         };
-        let info = bindings::ClassInfo::from(&*details);
-        let (mut tables, mut views) = (vec![], HashSet::new());
-        for (name, query) in super::projected_names(&info) {
-            let (what, at) = match query {
-                // IRIS 2026.2, measured: a view takes its name whatever the type of its class.
-                Some(query) => (
-                    Table::View(query.to_string()),
-                    details.members.query.get(query).map(|m| m.name.range),
-                ),
-                None if self.projects_table(cls) == Some(false) => continue,
-                None => (Table::Class, None),
+        let (mut tables, mut views, mut queries) = (vec![], HashSet::new(), HashSet::new());
+        // IRIS 2026.2, measured: a class projects the view of a class query it inherits too,
+        // under the same name in its own schema, unless it declares the query again.
+        for (origin, class) in self.ancestry(cls) {
+            let own;
+            let info = match &class {
+                Some(Class::Workspace(_, details)) => {
+                    own = bindings::ClassInfo::from(&**details);
+                    &own
+                }
+                Some(Class::Iris(info)) => &**info,
+                Some(Class::Unknown(_)) | None => continue,
             };
-            // IRIS 2026.2, measured: a class compiles with two views of one name.
-            if query.is_none() || views.insert(name.to_ascii_uppercase()) {
-                tables.push(Projected {
-                    cls: cls.to_string(),
-                    name: name.to_string(),
-                    what,
-                    sure: self.class_type(cls).is_some(),
-                    location: Some(Location::new(uri.clone(), at.unwrap_or(details.name.range))),
-                });
+            for (name, query) in super::projected_names(info) {
+                let (what, at) = match query {
+                    Some(query) if queries.contains(query) => continue,
+                    // IRIS 2026.2, measured: a view takes its name whatever the type of its class.
+                    Some(query) => (
+                        Table::View(query.to_string()),
+                        details.members.query.get(query).map(|m| m.name.range),
+                    ),
+                    None if origin != cls || self.projects_table(cls) == Some(false) => continue,
+                    None => (Table::Class, None),
+                };
+                // IRIS 2026.2, measured: a class compiles with two views of one name.
+                if query.is_none() || views.insert(name.to_ascii_uppercase()) {
+                    tables.push(Projected {
+                        cls: cls.to_string(),
+                        name: name.to_string(),
+                        what,
+                        sure: self.class_type(cls).is_some(),
+                        location: Some(Location::new(
+                            uri.clone(),
+                            at.unwrap_or(details.name.range),
+                        )),
+                    });
+                }
             }
+            let is_query = |m: &&bindings::MemberInfo| matches!(m.kind, MemberKind::Query(_));
+            queries.extend(info.members.iter().filter(is_query).map(|m| m.name.clone()));
         }
         tables
     }
