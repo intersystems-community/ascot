@@ -5,7 +5,7 @@
 //! its `SqlName`. The workspace is asked first, then IRIS.
 
 use std::cell::{Cell, RefCell};
-use std::collections::hash_map::Entry;
+use std::collections::hash_map::Entry as Slot;
 use std::collections::{HashMap, HashSet};
 
 use crate::bindings::{self, Cardinality, CollectionKind, Location, MemberKind};
@@ -68,6 +68,83 @@ pub(crate) struct Index {
     // Every table or view, and every stored procedure, as declared, with its schema.
     table_names: Vec<(String, String)>,
     procedure_names: Vec<(String, String)>,
+    names: Names<Member>,
+}
+
+// The declarations taking the names of one space, by upper-cased schema and name.
+struct Names<W> {
+    held: HashMap<(String, String), Entry<W>>,
+    // The names held, as declared, each with its schema, in the order they were given.
+    order: Vec<(String, String)>,
+    // Each declaration that found its name held.
+    refused: Vec<((String, String), Entry<W>)>,
+}
+
+impl<W> Default for Names<W> {
+    fn default() -> Self {
+        Names {
+            held: HashMap::new(),
+            order: vec![],
+            refused: vec![],
+        }
+    }
+}
+
+impl<W> Names<W> {
+    // Gives `new` its name if that is free; otherwise keeps `new` as refused and returns the
+    // entry holding the name.
+    fn insert(&mut self, schema: &str, new: Entry<W>) -> Option<&Entry<W>> {
+        match self.held.entry(key(schema, &new.name)) {
+            Slot::Vacant(free) => {
+                self.order.push((schema.to_string(), new.name.clone()));
+                free.insert(new);
+                None
+            }
+            Slot::Occupied(held) => {
+                self.refused.push((held.key().clone(), new));
+                Some(held.into_mut())
+            }
+        }
+    }
+}
+
+// What the class `cls` projects under `name`.
+#[derive(Clone)]
+struct Entry<W> {
+    cls: String,
+    // As declared; SQL compares names without regard to letter case.
+    name: String,
+    what: W,
+    // Whether it takes the name for sure, not only maybe.
+    sure: bool,
+    // Where a workspace document declares it.
+    location: Option<Location>,
+}
+
+// A method or class query, by its name in the class that has it.
+#[derive(Clone)]
+enum Member {
+    Procedure {
+        name: String,
+        is_query: bool,
+        // How many arguments a call may pass; `None` where that is not known.
+        takes: Option<usize>,
+        variadic: bool,
+    },
+    // IRIS 2026.2, measured: a class query without `SqlProc` takes its name, which no other
+    // declaration may then have (ERROR #5083), though SQL cannot call it.
+    Query { name: String },
+}
+
+impl Member {
+    fn name(&self) -> &str {
+        let (Member::Procedure { name, .. } | Member::Query { name }) = self;
+        name
+    }
+
+    fn is_query(&self) -> bool {
+        !matches!(self, Member::Procedure { is_query: false, .. })
+    }
 }
 
 // The class behind a table or a view.
@@ -92,45 +169,33 @@ trait Claim: Clone {
     fn sql_name(&self) -> &str;
 }
 
-// A method or class query, as the class `cls` has it, declared there or inherited from `origin`.
-#[derive(Clone)]
-struct SqlMember {
-    cls: String,
-    origin: String,
-    name: String,
-    // What `cls` projects it as.
-    sql_name: String,
-    is_query: bool,
-    // Whether SQL may call it: without `SqlProc`, a class query only takes its name.
-    procedure: bool,
-    // How many arguments a call may pass; `None` where that is not known.
-    takes: Option<usize>,
-    variadic: bool,
-    // Whether it is a stored procedure for sure, not only maybe.
-    sure: bool,
-    // The member's name, in a workspace document.
-    location: Option<Location>,
-}
-
-impl Claim for SqlMember {
+impl Claim for Entry<Member> {
     fn cls(&self) -> &str {
         &self.cls
     }
 
     fn sql_name(&self) -> &str {
-        &self.sql_name
+        &self.name
     }
 }
 
 // One claim is the procedure; of several, IRIS has at most one, and which is not known here.
-fn claimed(claims: &[SqlMember]) -> Lookup<Option<ProcInfo>> {
+fn claimed(claims: &[Entry<Member>]) -> Lookup<Option<ProcInfo>> {
     match claims {
+        [only] => match &only.what {
+            Member::Procedure {
+                is_query,
+                takes,
+                variadic,
+                ..
+            } => Lookup::Found(takes.map(|takes| ProcInfo {
+                is_query: *is_query,
+                takes,
+                variadic: *variadic,
+            })),
+            Member::Query { .. } => Lookup::Missing,
+        },
         [] => Lookup::Missing,
-        [only] => Lookup::Found(only.takes.map(|takes| ProcInfo {
-            is_query: only.is_query,
-            takes,
-            variadic: only.variadic,
-        })),
         _ => Lookup::Found(None),
     }
 }
@@ -224,6 +289,9 @@ impl<'a> WorkspaceEnv<'a> {
                 let default = default_procedure_name(short, &m.name);
                 let procedure = sql.name.clone().unwrap_or(default);
                 index.procedure_names.push((schema.clone(), procedure));
+            }
+            for member in self.sql_members(&info.name) {
+                index.names.insert(&schema, member);
             }
         }
         index
@@ -455,11 +523,7 @@ impl<'a> WorkspaceEnv<'a> {
     }
 
     fn resolve_procedure(&self, schema: &str, name: &str) -> Lookup<Option<ProcInfo>> {
-        let called = |mut claims: Vec<SqlMember>| {
-            claims.retain(|claim| claim.procedure);
-            claims
-        };
-        let claims = called(self.claims(schema, name, None));
+        let claims = self.claims(schema, name, None);
         if !claims.is_empty() {
             return claimed(&claims);
         }
@@ -468,7 +532,7 @@ impl<'a> WorkspaceEnv<'a> {
         };
         self.resolve_uri(DocKind::Cls, &crate::sql_key("proc", schema, name));
         match iris.find_sql_proc(schema, name) {
-            Ok(Some(cls)) => claimed(&called(self.claims_in(&cls, name))),
+            Ok(Some(cls)) => claimed(&self.claims_in(&cls, name)),
             Ok(None) => Lookup::Missing,
             Err(_) => Lookup::Unconfirmed,
         }
@@ -477,7 +541,7 @@ impl<'a> WorkspaceEnv<'a> {
     // Every declaration that may take the stored procedure name `schema.name`, by class name: a
     // workspace class's `SqlName`, or `Class_Member` of the class before the first underscore,
     // in the workspace or on IRIS. Not those of the class `but`, which the caller has.
-    fn claims(&self, schema: &str, name: &str, but: Option<&str>) -> Vec<SqlMember> {
+    fn claims(&self, schema: &str, name: &str, but: Option<&str>) -> Vec<Entry<Member>> {
         let mut classes = self.with_index(|index| {
             let declaring = index.procedures.get(&key(schema, name));
             let mut classes = declaring.cloned().unwrap_or_default();
@@ -497,17 +561,16 @@ impl<'a> WorkspaceEnv<'a> {
             .collect()
     }
 
-    fn claims_in(&self, cls: &str, name: &str) -> Vec<SqlMember> {
+    fn claims_in(&self, cls: &str, name: &str) -> Vec<Entry<Member>> {
         let mut members = self.sql_members(cls);
-        members.retain(|member| member.sql_name.eq_ignore_ascii_case(name));
+        members.retain(|member| member.name.eq_ignore_ascii_case(name));
         members
     }
 
-    // The methods `cls` has that may be stored procedures and its class queries, whose names
-    // IRIS 2026.2 lets no other declaration take, its own in source order, then each
-    // ancestor's. A `SqlName` applies to the class declaring it; a subclass
-    // projects the member as `Subclass_Member` again.
-    fn sql_members(&self, cls: &str) -> Vec<SqlMember> {
+    // The methods `cls` has that may be stored procedures and its class queries, each
+    // ancestor's, then its own in source order. A `SqlName` applies to the class declaring it; a
+    // subclass projects the member as `Subclass_Member` again.
+    fn sql_members(&self, cls: &str) -> Vec<Entry<Member>> {
         // IRIS 2026.2 projects no stored procedure of a datatype class.
         let class_type = self.class_type(cls);
         if class_type == Some(Some(bindings::ClassType::Datatype)) {
@@ -531,7 +594,7 @@ impl<'a> WorkspaceEnv<'a> {
         // inherits, the implementation of the class kept here until that is met.
         let mut awaited: HashMap<(bool, &str), Option<String>> = HashMap::new();
         let mut has = |key, origin: &str, is_abstract| match awaited.entry(key) {
-            Entry::Vacant(first) => {
+            Slot::Vacant(first) => {
                 let other = (is_abstract && origin != cls)
                     .then(|| self.implemented(cls, key.1))
                     .flatten();
@@ -540,11 +603,11 @@ impl<'a> WorkspaceEnv<'a> {
                 }
                 first.insert(other.flatten()).is_none()
             }
-            Entry::Occupied(mut from) => {
+            Slot::Occupied(mut from) => {
                 from.get().as_deref() == Some(origin) && from.insert(None).is_some()
             }
         };
-        let mut members = vec![];
+        let (mut members, mut own) = (vec![], 0);
         for (origin, class) in &classes {
             match class {
                 Some(Class::Workspace(uri, details)) => {
@@ -605,15 +668,20 @@ impl<'a> WorkspaceEnv<'a> {
                             continue;
                         }
                         let sure = sure && !maybe && projected.is_some() && class_type.is_some();
-                        members.push(SqlMember {
+                        let name = m.name.it.clone();
+                        members.push(Entry {
                             cls: cls.to_string(),
-                            origin: origin.clone(),
-                            name: m.name.it.clone(),
-                            sql_name: sql_name(origin, &m.name.it, sql),
-                            is_query,
-                            procedure,
-                            takes: sure.then_some(takes),
-                            variadic,
+                            name: sql_name(origin, &m.name.it, sql),
+                            what: if procedure {
+                                Member::Procedure {
+                                    name,
+                                    is_query,
+                                    takes: sure.then_some(takes),
+                                    variadic,
+                                }
+                            } else {
+                                Member::Query { name }
+                            },
                             sure,
                             location: Some(Location::new(uri.clone(), m.name.range)),
                         });
@@ -647,16 +715,22 @@ impl<'a> WorkspaceEnv<'a> {
                         if projected == Some(false) {
                             continue;
                         }
-                        members.push(SqlMember {
+                        let name = m.name.clone();
+                        members.push(Entry {
                             cls: cls.to_string(),
-                            origin: origin.clone(),
-                            name: m.name.clone(),
-                            sql_name: sql_name(origin, &m.name, &sig.sql),
-                            is_query,
-                            procedure: procedure != Some(false),
-                            // Not `passed`: IRIS may reach the unseen class before this one.
-                            takes: (!unseen).then_some(sig.normal.len()),
-                            variadic: sig.variadic.is_some(),
+                            name: sql_name(origin, &m.name, &sig.sql),
+                            what: if procedure == Some(false) {
+                                Member::Query { name }
+                            } else {
+                                Member::Procedure {
+                                    name,
+                                    is_query,
+                                    // Not `passed`: IRIS may reach the unseen class before this
+                                    // one.
+                                    takes: (!unseen).then_some(sig.normal.len()),
+                                    variadic: sig.variadic.is_some(),
+                                }
+                            },
                             // IRIS's declarations do not tell an abstract or generated method.
                             sure: declared
                                 && is_query
@@ -666,12 +740,17 @@ impl<'a> WorkspaceEnv<'a> {
                         });
                     }
                     // A live instance lists a class's members in no fixed order.
-                    members[start..]
-                        .sort_by(|a, b| (a.is_query, &a.name).cmp(&(b.is_query, &b.name)));
+                    members[start..].sort_by_key(|member| {
+                        (member.what.is_query(), member.what.name().to_string())
+                    });
                 }
                 Some(Class::Unknown(_)) | None => passed.set(true),
             }
+            if origin == cls {
+                own = members.len();
+            }
         }
+        members.rotate_left(own);
         members
     }
 
@@ -757,12 +836,11 @@ impl<'a> WorkspaceEnv<'a> {
         if self.resolve_uri(DocKind::Cls, name).as_deref() != Some(uri) {
             return vec![];
         }
-        let sure = |mut claims: Vec<SqlMember>| {
+        let sure = |mut claims: Vec<Entry<Member>>| {
             claims.retain(|claim| claim.sure);
             claims
         };
-        let mut mine = sure(self.sql_members(name));
-        mine.sort_by_key(|claim| claim.origin == *name);
+        let mine = sure(self.sql_members(name));
         let schema = sql_schema(name.rsplit_once('.').map_or("User", |(package, _)| package));
         let all = |sql_name: &str| sure(self.claims(&schema, sql_name, Some(name)));
         (self.contested(name, &mine, all).into_iter())
@@ -770,13 +848,13 @@ impl<'a> WorkspaceEnv<'a> {
                 let here = (claim.location.as_ref()).filter(|location| location.uri == uri);
                 TypeError::sql_procedure_name_duplicated(
                     here.map_or(cls.name.range, |location| location.range),
-                    format!("{schema}.{}", claim.sql_name),
-                    if other.is_query {
+                    format!("{schema}.{}", claim.name),
+                    if other.what.is_query() {
                         SqlMemberKind::Query
                     } else {
                         SqlMemberKind::Method
                     },
-                    format!("{}.{}", other.cls, other.name),
+                    format!("{}.{}", other.cls, other.what.name()),
                     other.location,
                 )
             })
