@@ -17,9 +17,7 @@ use either::Either::{Left, Right};
 use tygr::{Grammar, IntoInner, OLC, Parse, Prefix, Print, Ranged, StringOf};
 
 use crate::bindings::{self, RefMode};
-use crate::check::types::{
-    Const, FormalArg, ProcedureBlock, Ty, TyProcedure, parameter_ty, with_params,
-};
+use crate::check::types::{Const, FormalArg, Ty, TyProcedure, parameter_ty, with_params};
 use crate::cos::{self, AllowMacro, FailableKeyword, HasMemberKeyword, KeywordList};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -344,7 +342,6 @@ pub struct MethodDetails {
     pub out: WithRange<Option<Ty>>,
     pub language: Option<bindings::Language>,
     pub mode: Option<cos::CodeMode>,
-    pub procedure_block: ProcedureBlock,
     pub is_abstract: bool,
     pub is_private: bool,
     // The entries of its keyword list that are method keywords, in the order written.
@@ -833,7 +830,6 @@ impl TryFrom<&str> for ClassDetails {
                 undocumented.push(WithRange::new(what, olc.span(start, end)));
             }
         }
-        let class_procedure_block = keywords.procedure_block.unwrap_or(true);
         let mut comments = gap_comments(&cls.gap_start, 0);
         let mut at = cls.gap_start.0.as_str().len();
         for directive in &cls.directives {
@@ -859,7 +855,7 @@ impl TryFrom<&str> for ClassDetails {
             let type_names = type_names(&member, &olc);
             let final_ = is_final(&member);
             let (name, deprecated, keyword_issues) = header(&member, &olc);
-            let kind = process_member(&olc, src, member, class_procedure_block);
+            let kind = process_member(&olc, src, member);
             members.insert(WithRange {
                 it: MemberDetails {
                     name,
@@ -920,12 +916,7 @@ fn undocumented_in(member: &Ranged<cos::Member>, olc: &OLC) -> Vec<WithRange<Str
     }
 }
 
-fn process_member(
-    olc: &OLC,
-    src: &str,
-    member: Ranged<cos::Member>,
-    class_procedure_block: bool,
-) -> MemberKindSpecificDetails {
+fn process_member(olc: &OLC, src: &str, member: Ranged<cos::Member>) -> MemberKindSpecificDetails {
     let member_start = member.start;
     match member.into_inner() {
         cos::Member::ForeignKey(_) => MemberKindSpecificDetails::ForeignKey,
@@ -983,7 +974,6 @@ fn process_member(
                 member_start,
                 method,
                 is_class_method,
-                class_procedure_block,
             )
         }
         cos::Member::Parameter(parameter) => {
@@ -1077,7 +1067,6 @@ fn method_kind(
     header_start: usize,
     mut method: cos::Method,
     is_class_method: bool,
-    class_procedure_block: bool,
 ) -> MemberKindSpecificDetails {
     let body_start = method.body.wrapped.start;
     // `normal_args`/`out` stay ranged against the class's whole-document `olc`, like any other
@@ -1117,8 +1106,6 @@ fn method_kind(
     let out = olc.with_range(out);
     let mut language = None;
     let mut mode = None;
-    let mut procedure_block = None;
-    let mut public_list = Vec::new();
     let mut is_abstract = false;
     let mut is_private = false;
     let keywords = typed_entries(method.header.keywords.take(), olc);
@@ -1127,22 +1114,11 @@ fn method_kind(
         match &entry.it {
             Language(v) => language = Some((&v.value).into()),
             CodeMode(v) => mode = Some(v.value.clone()),
-            ProcedureBlock(v) => procedure_block = Some(v.value.is_set()),
-            // Each name at the keyword's own range.
-            PublicList(v) => {
-                public_list = class_list_text(&v.value.print())
-                    .into_iter()
-                    .map(|name| WithRange::new(name, entry.range))
-                    .collect()
-            }
             Abstract(flag) => is_abstract = flag.is_set(),
             Private(flag) => is_private = flag.is_set(),
             _ => {}
         }
     }
-    let procedure_block = procedure_block
-        .unwrap_or(class_procedure_block)
-        .then_some(public_list);
     let raw_body = method.body.into_inner().into_inner();
     let body = olc.with_range(raw_body).map(|x| x.print());
     MemberKindSpecificDetails::MethodOrClassMethod(Box::new(MethodDetails {
@@ -1156,7 +1132,6 @@ fn method_kind(
         brace_defaults,
         language,
         mode,
-        procedure_block,
         is_abstract,
         is_private,
         keywords,

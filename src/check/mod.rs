@@ -31,6 +31,7 @@ pub(crate) use similar::top_similar;
 use either::Either::{self, Left, Right};
 use env::*;
 use flow::*;
+use keywords::{Body, MethodKeywords};
 use std::collections::HashSet;
 use std::{iter::once, ops::Deref};
 use tygr::{IntoInner, OLC, Parse, Print, Ranged};
@@ -243,7 +244,13 @@ fn relocate_local(
 }
 
 impl MethodDetails {
-    fn check(&self, name: &str, env: &DocumentEnv, cls: &ClassDocument) -> Result<(), TypeError> {
+    fn check(
+        &self,
+        name: &str,
+        keywords: &MethodKeywords,
+        env: &DocumentEnv,
+        cls: &ClassDocument,
+    ) -> Result<(), TypeError> {
         if self.is_abstract {
             return Ok(());
         }
@@ -254,6 +261,11 @@ impl MethodDetails {
             let hint = trailing_hint(position, format!("{kind}Method {name}"));
             env.base.hint(hint);
         }
+        // What is no ObjectScript has no variables to keep private.
+        let block = match &keywords.body {
+            Body::ObjectScript { block, .. } => block,
+            _ => &Some(vec![]),
+        };
         let language = self.language.or(cls.language);
         let mode = self.mode.as_ref();
         // The body isn't ObjectScript, so argument-usage tracking (e.g. "assigned but never
@@ -353,13 +365,13 @@ impl MethodDetails {
             !self.is_class_method,
             name,
             &definitions,
-            self.procedure_block.is_some(),
+            block.is_some(),
         );
         let result = Flow::with_procedure(
             &code_env,
             body_range,
             local_args,
-            self.procedure_block.clone(),
+            block.clone(),
             local_out,
             |flow| {
                 for (name, range) in &inherited {
@@ -373,7 +385,7 @@ impl MethodDetails {
                     !self.is_class_method,
                     name,
                     &definitions,
-                    self.procedure_block.is_some(),
+                    block.is_some(),
                 );
                 for default in &self.brace_defaults {
                     let (DefaultValue::Braces(text) | DefaultValue::Unbraced(text)) =
@@ -4910,11 +4922,11 @@ pub(crate) fn check_cls(
     let style = env.base.style();
     // IRIS lays the methods out in name order, and an offset in one that is no procedure block
     // counts through the blocks behind it (measured: `Do Inner+8` ran a line two methods on).
-    let last_plain = members.iter().rposition(|member| {
-        matches!(&member.kind, MemberKindSpecificDetails::MethodOrClassMethod(method)
-            if method.procedure_block.is_none())
-    });
     let keywords = env.base.keywords(cls);
+    let last_plain = members.iter().rposition(|member| {
+        matches!(&member.kind, MemberKindSpecificDetails::MethodOrClassMethod(_)
+            if matches!(keywords.method(member).body, Body::ObjectScript { block: None, .. }))
+    });
     for (i, member) in members.into_iter().enumerate() {
         env.pinned.set(last_plain.is_some_and(|last| i < last));
         (env.base.deprecated).set(cls.keywords.deprecated || member.deprecated);
@@ -4990,7 +5002,7 @@ pub(crate) fn check_cls(
         // unexpanded in a way that breaks a method body's parse -- don't also raise the
         // resulting generic syntax error, same reasoning as `expand_rtn`'s own fallback.
         if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
-            && let Err(err) = method.check(&member.name.it, env, &doc)
+            && let Err(err) = method.check(&member.name.it, keywords.method(member), env, &doc)
             && !(has_unresolved_include && matches!(err.kind, TypeErrorKind::InvalidSyntax { .. }))
         {
             diagnostics.push(err.into());

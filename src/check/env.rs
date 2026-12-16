@@ -56,7 +56,11 @@ pub(crate) trait Namespace {
     // Where its members are declared.
     const NS: MemberNs;
     // The type of a member a workspace class declares, and whether it's instance-only.
-    fn declared(member: &WithRange<MemberDetails>, uri: &str) -> Option<(Self::Ty, bool)>;
+    fn declared(
+        member: &WithRange<MemberDetails>,
+        uri: &str,
+        keywords: &ClassKeywords,
+    ) -> Option<(Self::Ty, bool)>;
     // Likewise for one IRIS reports, corrected by the mask.
     fn reported(member: bindings::MemberInfo) -> Option<(Self::Ty, bool)>;
     // A method as this namespace sees it: the generated members, and those taken as present past
@@ -118,7 +122,11 @@ impl Namespace for Parameters {
     type Ty = Ty;
     const NS: MemberNs = MemberNs::Parameter;
 
-    fn declared(member: &WithRange<MemberDetails>, _: &str) -> Option<(Ty, bool)> {
+    fn declared(
+        member: &WithRange<MemberDetails>,
+        _: &str,
+        _: &ClassKeywords,
+    ) -> Option<(Ty, bool)> {
         let MemberKindSpecificDetails::Parameter { ty, .. } = &member.kind else {
             return None;
         };
@@ -137,7 +145,11 @@ impl<A: Access> Namespace for Properties<A> {
     type Ty = PropertyTy;
     const NS: MemberNs = MemberNs::Property;
 
-    fn declared(member: &WithRange<MemberDetails>, _: &str) -> Option<(PropertyTy, bool)> {
+    fn declared(
+        member: &WithRange<MemberDetails>,
+        _: &str,
+        _: &ClassKeywords,
+    ) -> Option<(PropertyTy, bool)> {
         let MemberKindSpecificDetails::Property {
             ty,
             collection,
@@ -234,7 +246,11 @@ impl Namespace for Methods {
         })))
     }
 
-    fn declared(member: &WithRange<MemberDetails>, uri: &str) -> Option<(TyProcedureOrAny, bool)> {
+    fn declared(
+        member: &WithRange<MemberDetails>,
+        uri: &str,
+        keywords: &ClassKeywords,
+    ) -> Option<(TyProcedureOrAny, bool)> {
         let MemberKindSpecificDetails::MethodOrClassMethod(m) = &member.kind else {
             return None;
         };
@@ -246,11 +262,7 @@ impl Namespace for Methods {
                 .collect(),
             variadic_arg: m.variadic_arg.as_ref().map(|arg| arg.it.clone()),
             out: m.out.it.clone(),
-            procedure_block: Some(
-                m.procedure_block
-                    .as_ref()
-                    .map_or(vec![], |x| x.iter().map(|x| x.to_string()).collect()),
-            ),
+            procedure_block: Some(keywords.method(member).public_list()),
             formal_list: true,
             uri: Some(uri.to_string()),
             declared_at: Some(member.range),
@@ -1275,7 +1287,7 @@ impl<'a> WorkspaceEnv<'a> {
         match resolved {
             Some(Class::Workspace(uri, details)) => {
                 let member = details.member(N::NS, mem)?;
-                let (mut ty, is_instance_only) = N::declared(member, uri)?;
+                let (mut ty, is_instance_only) = N::declared(member, uri, &self.keywords(details))?;
                 // A member's declared type names are written relative to the declaring class.
                 ty.class_names(&mut |t| self.qualify_ty(t, &details.name.it));
                 let location = bindings::Location::new(uri.to_string(), member.it.name.range);

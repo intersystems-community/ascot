@@ -24,6 +24,16 @@ pub(crate) struct MethodKeywords {
 }
 
 impl MethodKeywords {
+    // The names the method's procedure block makes public.
+    pub(crate) fn public_list(&self) -> Vec<String> {
+        match &self.body {
+            Body::ObjectScript {
+                block: Some(names), ..
+            } => names.iter().map(|name| name.to_string()).collect(),
+            _ => vec![],
+        }
+    }
+
     pub(crate) fn procedure(&self) -> Option<&Procedure> {
         match &self.body {
             Body::Abstract => None,
