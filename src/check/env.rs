@@ -24,7 +24,7 @@ use tygr::OLC;
 use crate::bindings::{InlayHint, MemberKind, RefMode};
 use crate::check::errors::*;
 use crate::check::flow::{Flow, Join, OutputCell};
-use crate::check::keywords::{self, MemberKeywords};
+use crate::check::keywords::ClassKeywords;
 use crate::check::types::*;
 pub use crate::details::Positions;
 use crate::details::{
@@ -671,7 +671,7 @@ impl<'a> WorkspaceEnv<'a> {
                     .map(|member| bindings::MemberInfo {
                         uri: Some(uri.clone()),
                         origin: Some(cls.clone()),
-                        ..member.into()
+                        ..bindings::MemberInfo::of(details, member)
                     })
                     .collect(),
                 Some(Class::Iris(info)) => info.members.clone(),
@@ -699,15 +699,12 @@ impl<'a> WorkspaceEnv<'a> {
             .collect()
     }
 
-    // What the keyword list of each method and query of `cls` means, by the member's name range.
-    pub(crate) fn keywords(
-        &self,
-        cls: &ClassDetails,
-    ) -> Rc<HashMap<bindings::Range, MemberKeywords>> {
+    // By the parse itself: two documents may declare a class of one name.
+    pub(crate) fn keywords(&self, cls: &ClassDetails) -> Rc<ClassKeywords> {
         let mut cache = self.keywords.borrow_mut();
-        let evaluated = cache.entry(cls.name.it.clone());
+        let evaluated = cache.entry(std::ptr::from_ref(cls));
         evaluated
-            .or_insert_with(|| Rc::new(keywords::of_class(cls)))
+            .or_insert_with(|| Rc::new(ClassKeywords::of(cls)))
             .clone()
     }
 
@@ -2046,7 +2043,7 @@ pub struct WorkspaceEnv<'a> {
     touched: RefCell<HashSet<Name>>,
     outputs: RefCell<Outputs>,
     generated: RefCell<HashMap<String, Rc<HashMap<String, Generated>>>>,
-    keywords: RefCell<HashMap<String, Rc<HashMap<bindings::Range, MemberKeywords>>>>,
+    keywords: RefCell<HashMap<*const ClassDetails, Rc<ClassKeywords>>>,
     // IRIS's description of each class asked about, or `None` for one it hasn't got.
     iris_classes: RefCell<HashMap<String, Option<Arc<bindings::ClassInfo>>>>,
     // Set during a quiet pass (see `quietly`).

@@ -4940,11 +4940,7 @@ pub(crate) fn check_cls(
         for issue in &member.keyword_issues {
             diagnostics.push(member_keyword_issue(member, issue).into());
         }
-        for report in keywords
-            .get(&member.name.range)
-            .iter()
-            .flat_map(|k| k.reports())
-        {
+        for report in keywords.reports(member) {
             diagnostics.push(TypeError::keyword_report(report, env.uri()).into());
         }
         for written in &member.type_names {

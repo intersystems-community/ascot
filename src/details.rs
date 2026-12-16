@@ -333,7 +333,6 @@ pub enum MemberKindSpecificDetails {
         normal_args: Vec<WithRange<FormalArg>>,
         variadic_arg: Option<WithRange<FormalArg>>,
         ty: Option<Ty>,
-        sql: Option<bindings::SqlProjection>,
         keywords: Vec<WithRange<cos::QueryKeyword>>,
     },
 }
@@ -348,7 +347,6 @@ pub struct MethodDetails {
     pub procedure_block: ProcedureBlock,
     pub is_abstract: bool,
     pub is_private: bool,
-    pub sql: Option<bindings::SqlProjection>,
     // The entries of its keyword list that are method keywords, in the order written.
     pub keywords: Vec<WithRange<cos::MethodKeyword>>,
     pub body: WithRange<String>,
@@ -1064,19 +1062,6 @@ fn process_member(
                 normal_args,
                 variadic_arg,
                 ty: query.return_type.as_deref().map(Ty::from),
-                sql: {
-                    let mut sql = bindings::SqlProjection::default();
-                    for keyword in &keywords {
-                        match &keyword.it {
-                            cos::QueryKeyword::SqlProc(flag) => sql.procedure = flag.is_set(),
-                            cos::QueryKeyword::SqlName(v) => sql.name = sql_name(&v.value),
-                            cos::QueryKeyword::SqlView(flag) => sql.view = flag.is_set(),
-                            cos::QueryKeyword::SqlViewName(v) => sql.view_name = sql_name(&v.value),
-                            _ => {}
-                        }
-                    }
-                    Some(sql).filter(|sql| *sql != bindings::SqlProjection::default())
-                },
                 keywords,
             }
         }
@@ -1136,7 +1121,6 @@ fn method_kind(
     let mut public_list = Vec::new();
     let mut is_abstract = false;
     let mut is_private = false;
-    let mut sql = bindings::SqlProjection::default();
     let keywords = typed_entries(method.header.keywords.take(), olc);
     for entry in &keywords {
         use cos::MethodKeyword::*;
@@ -1153,8 +1137,6 @@ fn method_kind(
             }
             Abstract(flag) => is_abstract = flag.is_set(),
             Private(flag) => is_private = flag.is_set(),
-            SqlProc(flag) => sql.procedure = flag.is_set(),
-            SqlName(v) => sql.name = sql_name(&v.value),
             _ => {}
         }
     }
@@ -1177,7 +1159,6 @@ fn method_kind(
         procedure_block,
         is_abstract,
         is_private,
-        sql: Some(sql).filter(|sql| *sql != bindings::SqlProjection::default()),
         keywords,
     }))
 }

@@ -716,7 +716,14 @@ mod tests {
                         ..signature.clone()
                     }),
                 ),
-                member("Run", "Does it.", MemberKind::Method(signature.clone())),
+                member(
+                    "Run",
+                    "Does it.",
+                    MemberKind::Method(Signature {
+                        sql: None,
+                        ..signature.clone()
+                    }),
+                ),
                 member("Make", "", MemberKind::ClassMethod(signature)),
             ],
         };

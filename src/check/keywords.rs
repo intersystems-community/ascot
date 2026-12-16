@@ -14,12 +14,25 @@ use super::types::ProcedureBlock;
 use crate::bindings::{self, Language};
 use crate::cos;
 use crate::details::{
-    ClassDetails, MemberKindSpecificDetails, WithRange, class_list_text, sql_name,
+    ClassDetails, MemberDetails, MemberKindSpecificDetails, MethodDetails, WithRange,
+    class_list_text, sql_name,
 };
 
 pub(crate) struct MethodKeywords {
     pub body: Body,
     pub is_private: bool,
+}
+
+impl MethodKeywords {
+    pub(crate) fn procedure(&self) -> Option<&Procedure> {
+        match &self.body {
+            Body::Abstract => None,
+            Body::ObjectScript { procedure, .. } | Body::Other { procedure, .. } => {
+                procedure.as_ref()
+            }
+            Body::Sql { procedure, .. } => Some(procedure),
+        }
+    }
 }
 
 pub(crate) enum Body {
@@ -184,10 +197,7 @@ pub(crate) trait Keyword: Print {
 
 // What the list `entries` means from `start`, with one report for each entry that restates,
 // contradicts or adds nothing.
-pub(crate) fn evaluate<K: Keyword>(
-    mut start: K::State,
-    entries: &[WithRange<K>],
-) -> Evaluated<K::Value> {
+fn evaluate<K: Keyword>(mut start: K::State, entries: &[WithRange<K>]) -> Evaluated<K::Value> {
     let mut reports = Vec::new();
     for entry in entries {
         let written = WithRange::new(entry.it.print(), entry.range);
@@ -415,21 +425,52 @@ impl Keyword for cos::QueryKeyword {
     }
 }
 
-// What the keyword list of each method and query of `cls` means, by the member's name range.
-pub(crate) fn of_class(cls: &ClassDetails) -> HashMap<bindings::Range, MemberKeywords> {
-    (cls.members.all())
-        .filter_map(|member| {
+// What the keyword list of `method` means in `cls`.
+pub(crate) fn of_method(cls: &ClassDetails, method: &MethodDetails) -> Evaluated<MethodKeywords> {
+    let start = MethodState::new(cls, method.is_class_method);
+    evaluate(start, &method.keywords)
+}
+
+// What a class query's keyword list means.
+pub(crate) fn of_query(entries: &[WithRange<cos::QueryKeyword>]) -> Evaluated<QueryKeywords> {
+    evaluate(QueryState::default(), entries)
+}
+
+// What the keyword list of each method and query of a class means.
+pub(crate) struct ClassKeywords(HashMap<bindings::Range, MemberKeywords>);
+
+impl ClassKeywords {
+    pub(crate) fn of(cls: &ClassDetails) -> Self {
+        let evaluated = cls.members.all().filter_map(|member| {
             let keywords = match &member.kind {
                 MemberKindSpecificDetails::MethodOrClassMethod(method) => {
-                    let start = MethodState::new(cls, method.is_class_method);
-                    MemberKeywords::Method(evaluate(start, &method.keywords))
+                    MemberKeywords::Method(of_method(cls, method))
                 }
                 MemberKindSpecificDetails::Query { keywords, .. } => {
-                    MemberKeywords::Query(evaluate(QueryState::default(), keywords))
+                    MemberKeywords::Query(of_query(keywords))
                 }
                 _ => return None,
             };
             Some((member.name.range, keywords))
-        })
-        .collect()
+        });
+        Self(evaluated.collect())
+    }
+
+    pub(crate) fn method(&self, member: &MemberDetails) -> &MethodKeywords {
+        match self.0.get(&member.name.range) {
+            Some(MemberKeywords::Method(evaluated)) => &evaluated.value,
+            _ => panic!("{} is no method of the class", member.name.it),
+        }
+    }
+
+    pub(crate) fn query(&self, member: &MemberDetails) -> &QueryKeywords {
+        match self.0.get(&member.name.range) {
+            Some(MemberKeywords::Query(evaluated)) => &evaluated.value,
+            _ => panic!("{} is no query of the class", member.name.it),
+        }
+    }
+
+    pub(crate) fn reports(&self, member: &MemberDetails) -> &[Report] {
+        (self.0.get(&member.name.range)).map_or(&[], MemberKeywords::reports)
+    }
 }

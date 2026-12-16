@@ -839,7 +839,8 @@ impl WorkspaceStruct {
             selection_range: details.name.range,
         };
         let members = details.members.in_order().into_iter();
-        Some((root, members.map(member_symbol).collect()))
+        let symbols = members.map(|member| member_symbol(&details, member));
+        Some((root, symbols.collect()))
     }
 
     // The routine declared in `uri` and its labels, as a `textDocument/documentSymbol` outline.
@@ -1649,13 +1650,13 @@ impl Workspace {
                     .declared_at(location.range)
                     .map(|m| MemberInfo {
                         uri: Some(location.uri.clone()),
-                        ..MemberInfo::from(m)
+                        ..MemberInfo::of(&target, m)
                     });
             }
         }
         Some(MemberInfo {
             uri: Some(uri),
-            ..MemberInfo::from(member)
+            ..MemberInfo::of(&details, member)
         })
     }
 
@@ -1698,8 +1699,8 @@ fn include_names(names: &HashSet<String>) -> HashSet<Name> {
 // A member as a `documentSymbol` entry, with the keyword it is declared with.
 type MemberSymbol = (bindings::SymbolInfo, &'static str);
 
-fn member_symbol(member: &WithRange<MemberDetails>) -> MemberSymbol {
-    let kind = bindings::MemberKind::from(&member.it.kind);
+fn member_symbol(cls: &ClassDetails, member: &WithRange<MemberDetails>) -> MemberSymbol {
+    let kind = bindings::MemberKind::of(cls, member);
     let symbol = bindings::SymbolInfo {
         name: member.it.name.to_string(),
         kind: bindings::member_kind_to_symbol_kind(&kind),
@@ -3197,9 +3198,11 @@ SELECT 1
             "Class T.I Extends %Persistent\n{\nProperty Name As %String;\nProperty Age As %Integer;\nProperty Tags As list Of %String;\nIndex Full On (Name As Exact, Tags(ELEMENTS)) [ Data = (Name, Age), Condition = {Age > 5}, SqlName = FULL_IDX, Internal, Unique, Type = bitslice ];\nIndex Ext [ Extent ];\n}\n",
         )
         .unwrap();
-        let bindings::MemberKind::Index(full) =
-            bindings::MemberInfo::from(details.member(details::MemberNs::Index, "Full").unwrap())
-                .kind
+        let bindings::MemberKind::Index(full) = bindings::MemberInfo::of(
+            &details,
+            details.member(details::MemberNs::Index, "Full").unwrap(),
+        )
+        .kind
         else {
             panic!()
         };
@@ -3222,9 +3225,11 @@ SELECT 1
         assert_eq!(full.sql_name.as_deref(), Some("FULL_IDX"));
         assert_eq!(full.type_, Some(bindings::IndexType::Bitslice));
         assert!(full.internal && full.unique && !full.primary_key && !full.id_key && !full.extent);
-        let bindings::MemberKind::Index(ext) =
-            bindings::MemberInfo::from(details.member(details::MemberNs::Index, "Ext").unwrap())
-                .kind
+        let bindings::MemberKind::Index(ext) = bindings::MemberInfo::of(
+            &details,
+            details.member(details::MemberNs::Index, "Ext").unwrap(),
+        )
+        .kind
         else {
             panic!()
         };

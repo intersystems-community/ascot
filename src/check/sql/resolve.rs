@@ -151,7 +151,7 @@ fn default_procedure_name(class: &str, member: &str) -> String {
 fn properties(class: &Option<Class>) -> Vec<(String, MemberKind)> {
     match class {
         Some(Class::Workspace(_, details)) => (details.members.property.iter())
-            .map(|(name, m)| (name.clone(), MemberKind::from(&m.it.kind)))
+            .map(|(name, m)| (name.clone(), MemberKind::of(details, m)))
             .collect(),
         Some(Class::Iris(info)) => (info.members.iter())
             .filter(|m| MemberNs::of_info(&m.kind) == MemberNs::Property)
@@ -502,8 +502,8 @@ impl<'a> WorkspaceEnv<'a> {
             return vec![];
         }
         let declared = self.sql_names_declared();
-        let sql_name = |origin: &str, name: &str, sql: &Option<bindings::SqlProjection>| {
-            (sql.as_ref().and_then(|sql| sql.name.as_deref()))
+        let sql_name = |origin: &str, name: &str, declared: Option<&str>| {
+            declared
                 .filter(|_| origin == cls)
                 .map_or_else(|| default_procedure_name(cls, name), str::to_string)
         };
@@ -536,8 +536,9 @@ impl<'a> WorkspaceEnv<'a> {
         for (origin, class) in &classes {
             match class {
                 Some(Class::Workspace(uri, details)) => {
+                    let keywords = self.keywords(details);
                     for m in details.members.in_order() {
-                        let (is_query, takes, variadic, sql, sure, ty) = match &m.kind {
+                        let (is_query, takes, variadic, procedure, sure, ty) = match &m.kind {
                             // IRIS 2026.2 refuses `SqlProc` on an instance method (ERROR #5310)
                             // and projects nothing for an abstract method.
                             MemberKindSpecificDetails::MethodOrClassMethod(method)
@@ -550,7 +551,7 @@ impl<'a> WorkspaceEnv<'a> {
                                 false,
                                 method.normal_args.len(),
                                 method.variadic_arg.is_some(),
-                                &method.sql,
+                                keywords.method(m).procedure(),
                                 // IRIS projects nothing where a generator writes no code.
                                 !matches!(
                                     method.mode,
@@ -562,13 +563,12 @@ impl<'a> WorkspaceEnv<'a> {
                                 normal_args,
                                 variadic_arg,
                                 ty,
-                                sql,
                                 ..
                             } => (
                                 true,
                                 normal_args.len(),
                                 variadic_arg.is_some(),
-                                sql,
+                                keywords.query(m).procedure.as_ref(),
                                 true,
                                 ty.as_ref(),
                             ),
@@ -585,9 +585,9 @@ impl<'a> WorkspaceEnv<'a> {
                         let key = (is_query, m.name.it.as_str());
                         let had = has(key, origin, false);
                         let maybe = open.borrow().contains(&key);
-                        if !(had || maybe) || !sql.as_ref().is_some_and(|sql| sql.procedure) {
+                        let Some(procedure) = procedure.filter(|_| had || maybe) else {
                             continue;
-                        }
+                        };
                         let projected = self.projects_query(cls, ty, origin);
                         if projected == Some(false) {
                             continue;
@@ -597,7 +597,7 @@ impl<'a> WorkspaceEnv<'a> {
                             cls: cls.to_string(),
                             origin: origin.clone(),
                             name: m.name.it.clone(),
-                            sql_name: sql_name(origin, &m.name.it, sql),
+                            sql_name: sql_name(origin, &m.name.it, procedure.name.as_deref()),
                             is_query,
                             takes: sure.then_some(takes),
                             variadic,
@@ -638,7 +638,11 @@ impl<'a> WorkspaceEnv<'a> {
                             cls: cls.to_string(),
                             origin: origin.clone(),
                             name: m.name.clone(),
-                            sql_name: sql_name(origin, &m.name, &sig.sql),
+                            sql_name: sql_name(
+                                origin,
+                                &m.name,
+                                sig.sql.as_ref().and_then(|sql| sql.name.as_deref()),
+                            ),
                             is_query,
                             // Not `passed`: IRIS may reach the unseen class before this one.
                             takes: (!unseen).then_some(sig.normal.len()),
