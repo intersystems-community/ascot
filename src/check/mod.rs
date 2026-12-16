@@ -3304,7 +3304,11 @@ impl<T: Print> CheckExprInner for ExprOps<T> {
                 if let Some(cls) = system_class(env, self) {
                     return Ok(Ty::OREF(cls).into());
                 }
-                let ty = base_property(base, env, flow)?;
+                let ty = if op.mem.is_parameter() {
+                    PropertyTy::Value(parameter_receiver(base, env, flow)?)
+                } else {
+                    base_property(base, env, flow)?
+                };
                 let result = check_member_ref(ty, &op.mem, op.args.as_ref(), env, flow)?;
                 match narrow_is_a(base, op, env, flow)? {
                     Some(narrowing) => Ok(narrowing),
@@ -3352,6 +3356,36 @@ fn narrow_is_a<'a, T: Print>(
         return Ok(Some(PowerTy::bind(var)));
     }
     Ok(None)
+}
+
+// The receiver of `base.#NAME`. Measured on IRIS 2026.2: a string there names the class, in
+// package `User` when it gives none, as in `$Parameter(base, "NAME")`.
+fn parameter_receiver<'a, T: Print>(
+    base: &Ranged<ExprOps<T>>,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<Ty, QuasiTypeError> {
+    let range = env.range(base);
+    let value = CheckExprInner::to_power_ty(base.deref(), env, flow)?;
+    match value.as_const() {
+        Some(types::Const::String(name)) => {
+            env.add_soft_error(TypeErrorKind::ParameterOfString.into(), range);
+            let package = match name.contains('.') || name.starts_with('%') {
+                true => "",
+                false => "User.",
+            };
+            let cls = ClassTy::from(format!("{package}{name}"));
+            if env.class_exists(&cls.name) {
+                env.named_class(&cls.name, range);
+                Ok(Ty::OREF(ClsOrIns::Cls(cls)))
+            } else {
+                let cls = cls.name;
+                env.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
+                Ok(Ty::Any)
+            }
+        }
+        _ => flow.with_range(range, |flow| flow.value(&value, || base.print())),
+    }
 }
 
 // The base of a member operation, keeping a collection property a collection (rather than its

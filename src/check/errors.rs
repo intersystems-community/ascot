@@ -2240,6 +2240,28 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Parameter '{name}' is a constant: it takes no arguments"]
     ParameterIsConstant { name: String },
+    /// The code reads a class parameter with `.#` on a string, as in `name.#LIMIT`. IRIS takes the
+    /// string as the name of the class to read from, and raises `<CLASS DOES NOT EXIST>` when no
+    /// class has that name. `$Parameter` says the same in the open: write
+    /// `$Parameter(name, "LIMIT")`, or `##class(Demo.Config).#LIMIT` when the class is fixed.
+    ///
+    /// ```objectscript
+    /// Class Demo.ParameterOfString
+    /// {
+    ///
+    /// Parameter LIMIT = 10;
+    ///
+    /// ClassMethod Read(name As %String) As %String
+    /// {
+    ///     Return name.#LIMIT //! A4172
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A4172"]
+    #[severity = Information]
+    #[message = "'.#' on a string reads a parameter of the class the string names: write $Parameter(class, \"NAME\")"]
+    ParameterOfString,
     /// The call passes no argument for a formal argument that has no default value and is not
     /// `Output`. IRIS compiles the call, but the formal argument is undefined in the callee.
     /// Reading it there raises `<UNDEFINED>` unless the callee tests `$Data` or reads it with
