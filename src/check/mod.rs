@@ -892,11 +892,11 @@ impl CheckCommandInner for cos::EntryRefAndArgs {
                 cos::MethodOrFuncCallExpr::Method { obj, mem, args } => {
                     let ty = base_property(obj, env, flow)?;
                     diverges = matches!(&ty, PropertyTy::Value(ty) if never_returns(ty, &mem.id()));
-                    check_member_of(ty, mem.deref(), Some(args), env, flow)?
+                    check_member_ref(ty, mem.deref(), Some(args), env, flow)?
                 }
                 cos::MethodOrFuncCallExpr::SelfMethod { member, args } => {
-                    let obj = env.this_ty(flow);
-                    check_member(obj, member.deref(), Some(args), env, flow)?
+                    let obj = PropertyTy::Value(env.this_ty(flow));
+                    check_member_ref(obj, member.deref(), Some(args), env, flow)?
                 }
                 cos::MethodOrFuncCallExpr::Super(sup) => {
                     check_super_call(env, flow, &sup.prefixed)?
@@ -2546,9 +2546,6 @@ impl CheckCommandInner for cos::MergeArgument {
                 if let SetTarget::Member { member, args: None } = target {
                     require_multidimensional(env, flow, member.deref())?;
                 }
-                if let Some(AtomicExpr::Member { member, args: None }) = source.as_atomic() {
-                    require_multidimensional(env, flow, member.deref())?;
-                }
                 let ty = source.to_ranged_power_ty(env, flow)?;
                 // The target carries no range of its own; anchor on the source instead.
                 let range = env.range(&ty);
@@ -2751,12 +2748,12 @@ fn check_target<'a>(
         SetTarget::Sub { obj, op } => {
             let obj = obj.to_ty(env, flow)?;
             let declared = check_set_member(env, flow, obj, op.mem.deref(), op.args.as_ref())?;
-            return Ok(declared.map(|ty| Right((op.mem.id(), ty))));
+            return Ok(declared.map(|ty| Right((op.mem.name(), ty))));
         }
         SetTarget::Member { member, args } => {
             let obj = env.this_ty(flow);
             let declared = check_set_member(env, flow, obj, member.deref(), args.as_ref())?;
-            return Ok(declared.map(|ty| Right((member.id(), ty))));
+            return Ok(declared.map(|ty| Right((member.name(), ty))));
         }
         SetTarget::Var(variable) => {
             return match variable.as_local(env, flow)? {
@@ -3302,7 +3299,7 @@ impl<T: Print> CheckExprInner for ExprOps<T> {
                     return Ok(Ty::OREF(cls).into());
                 }
                 let ty = base_property(base, env, flow)?;
-                let result = check_member_of(ty, &op.mem, op.args.as_ref(), env, flow)?;
+                let result = check_member_ref(ty, &op.mem, op.args.as_ref(), env, flow)?;
                 match narrow_is_a(base, op, env, flow)? {
                     Some(narrowing) => Ok(narrowing),
                     None => defined(result),
@@ -3393,9 +3390,30 @@ fn read_member(
     }
 }
 
-fn check_member_of<'a>(
+// `base.mem` or `base.#mem`, read or called.
+fn check_member_ref<'a>(
     base: PropertyTy,
     mem: &Ranged<MemberRef>,
+    args: Option<&Ranged<MthArgList>>,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<Option<Ty>, QuasiTypeError> {
+    let (name, range) = (mem.id(), env.range(mem));
+    match (mem.deref(), args) {
+        (MemberRef::Normal { id }, _) => check_member_of(base, id, args, env, flow),
+        (MemberRef::Parameter { .. }, None) => {
+            let parameter = read_member(env, &env.value_ty(&base), true, name, range)?;
+            Ok(Some(env.value_ty(&parameter)))
+        }
+        (MemberRef::Parameter { .. }, Some(_)) => {
+            parameter_is_constant(env, &env.value_ty(&base), name, range)
+        }
+    }
+}
+
+fn check_member_of<'a>(
+    base: PropertyTy,
+    mem: &cos::QuotableClassMemberName,
     args: Option<&Ranged<MthArgList>>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
@@ -3404,7 +3422,7 @@ fn check_member_of<'a>(
         && let Some(args) = args
     {
         let datatype = env.collection_datatype(element);
-        if let Some(proc) = collection_method(*kind, element, &mem.id(), datatype) {
+        if let Some(proc) = collection_method(*kind, element, &mem.name(), datatype) {
             let proc = TyProcedureOrAny::Procedure(proc);
             return check_call(env, flow, proc, args.items(env), env.range(mem));
         }
@@ -3509,22 +3527,21 @@ fn is_system_var<T>(base: &ExprOps<T>) -> bool {
 
 fn check_member<'a>(
     ty: Ty,
-    mem: &Ranged<MemberRef>,
+    mem: &cos::QuotableClassMemberName,
     args: Option<&Ranged<MthArgList>>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<Option<Ty>, QuasiTypeError> {
     let range = env.range(mem);
-    let name = mem.id();
-    match (mem.is_parameter(), args) {
-        (is_parameter, None) => {
-            let member = read_member(env, &ty, is_parameter, name, range)?;
+    let name = mem.name();
+    match args {
+        None => {
+            let member = read_member(env, &ty, false, name, range)?;
             Ok(Some(env.value_ty(&member)))
         }
-        (true, Some(_)) => parameter_is_constant(env, &ty, name, range),
         // A method anywhere in the chain before a property anywhere, as IRIS resolves it, and the
         // `%DispatchMethod` hook once neither has the name.
-        (false, Some(args)) => {
+        Some(args) => {
             let method = match env.find_mem::<Methods>(&ty, &name, range)? {
                 Some(method) => Some(method),
                 // `..Prop(subs)`: a property, which IRIS requires to be multidimensional, its node
@@ -3560,12 +3577,9 @@ fn defined(ty: Option<Ty>) -> Result<PowerTy, QuasiTypeError> {
 fn require_multidimensional<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-    member: &Ranged<MemberRef>,
+    member: &cos::QuotableClassMemberName,
 ) -> Result<(), QuasiTypeError> {
-    if member.is_parameter() {
-        return Ok(());
-    }
-    let name = member.id();
+    let name = member.name();
     let property =
         env.lookup_mem::<Properties<Read>>(&env.this_ty(flow), &name, env.range(member))?;
     match property.map(|property| property.ty.node_ty(name.clone(), true)) {
@@ -3625,7 +3639,7 @@ fn referenced<T>(
     Ok(member.ty)
 }
 
-// `..#NAME = v` or `..#NAME(..)`: a parameter is a constant, recorded as a reference all the same.
+// `..#NAME(..)`: a parameter is a constant, recorded as a reference all the same.
 fn parameter_is_constant<T>(
     env: &CodeEnv<'_>,
     ty: &Ty,
@@ -3642,14 +3656,11 @@ fn check_set_member<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
     obj: Ty,
-    mem: &Ranged<MemberRef>,
+    mem: &cos::QuotableClassMemberName,
     subs: Option<&Ranged<MthArgList>>,
 ) -> Result<Option<Ty>, QuasiTypeError> {
     let range = env.range(mem);
-    let name = mem.id();
-    if mem.is_parameter() {
-        return parameter_is_constant(env, &obj, name, range);
-    }
+    let name = mem.name();
     let property = match subs {
         Some(subs) => {
             builtins::check_args_any(env, flow, subs.items(env))?;
@@ -4167,8 +4178,9 @@ impl CheckExprInner for AtomicExpr {
                 Ok(PowerTy::plain(Ty::OREF(obj)))
             }
             AtomicExpr::Member { member, args } => {
-                let obj = env.this_ty(flow);
-                defined(check_member(obj, member.deref(), args.as_ref(), env, flow)?)
+                let obj = PropertyTy::Value(env.this_ty(flow));
+                let member = check_member_ref(obj, member.deref(), args.as_ref(), env, flow)?;
+                defined(member)
             }
             AtomicExpr::BeginQuoteEndQuote(..) => Ok(PowerTy::from("%String")),
             AtomicExpr::Indirection(x) => Ok(x.to_power_ty(env, flow)?),
@@ -4795,6 +4807,16 @@ pub(crate) fn check_cls(
             );
         }
     }
+    let persistent = Some(Some(bindings::ClassType::Persistent));
+    let persistent = env.base.class_type(&cls.name.it) == persistent;
+    if persistent && !cls.keywords.no_extent {
+        let short = cls.name.it.rsplit('.').next().unwrap_or_default();
+        let mut range = cls.name.range;
+        range.start.character = range.end.character - short.len() as u32;
+        let short = WithRange::new(short.to_string(), range);
+        let table = &cls.keywords.sql_table_name;
+        diagnostics.extend(sql_reserved_name("Class", "SqlTableName", &short, table));
+    }
     // Available to every class without an explicit `Include` (see `CLASS_IMPLICIT_INCLUDES`) --
     // resolved silently (no diagnostic on failure, unlike an explicit `Include`).
     let mut macro_definitions = env.base.implicit_class_definitions();
@@ -4958,6 +4980,16 @@ pub(crate) fn check_cls(
             MemberKindSpecificDetails::Query { normal_args, .. } => {
                 check_argument_order(style, normal_args, &mut diagnostics)
             }
+            MemberKindSpecificDetails::Property {
+                multidimensional: false,
+                transient: false,
+                sql_field_name,
+                cardinality: None | Some(bindings::Cardinality::One | bindings::Cardinality::Parent),
+                ..
+            } if persistent => {
+                let (name, field) = (&member.name, sql_field_name);
+                diagnostics.extend(sql_reserved_name("Property", "SqlFieldName", name, field));
+            }
             _ => {}
         }
         // A missing `Include` (already reported once above) commonly leaves some macro
@@ -5045,6 +5077,25 @@ fn check_argument_order(
             );
         }
     }
+}
+
+// The warning for the name SQL gets, `given` by `keyword` or else `own`, when SQL reserves it.
+fn sql_reserved_name(
+    what: &str,
+    keyword: &str,
+    own: &WithRange<String>,
+    given: &Option<WithRange<String>>,
+) -> Option<bindings::Diagnostic> {
+    let (what, name, advice) = match given {
+        Some(given) => (keyword, given, String::new()),
+        None => (what, own, format!("; set {keyword} to avoid that")),
+    };
+    let reserved = tygr_objectscript::sql::is_sql_reserved_keyword(&name.it.to_uppercase());
+    reserved.then(|| {
+        let (what, range, name) = (what.to_string(), name.range, name.it.clone());
+        let kind = TypeErrorKind::SqlReservedName { what, name, advice };
+        kind.at(range).into()
+    })
 }
 
 fn check_property_or_parameter_declaration(
