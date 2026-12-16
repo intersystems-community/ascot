@@ -3,14 +3,14 @@
 //! entries before it fixed is reported. The quoted sentences are the keyword's page in the Class
 //! Definition Syntax and Keyword Reference (docs.intersystems.com).
 
-use std::any::TypeId;
 use std::collections::HashMap;
+use std::mem::discriminant;
 
-use tygr::{Grammar, Print};
+use tygr::Print;
 
 use super::types::ProcedureBlock;
-use crate::bindings::{Language, Range};
-use crate::cos::{self, Flag, MemberKeyword, Valued};
+use crate::bindings::{self, Language, Range};
+use crate::cos::{self, HasMemberKeyword, Valued};
 use crate::details::{
     ClassDetails, MemberDetails, MemberKindSpecificDetails, WithRange, class_list_text, sql_name,
 };
@@ -111,20 +111,10 @@ impl<T> Default for Slot<T> {
     }
 }
 
-impl<T: PartialEq> Slot<T> {
-    // Fixes the slot when it is open, and reports the entry when it is not. Measured on IRIS
-    // 2026.2: the first of a repeated keyword is the one in force.
+impl<T> Slot<T> {
     fn fix(&mut self, value: T, entry: Entry) -> Option<Report> {
-        let Some((first, by)) = &self.0 else {
-            self.0 = Some((value, entry));
-            return None;
-        };
-        let finding = if *first == value {
-            Finding::Repeated(by.clone())
-        } else {
-            Finding::Conflict(By::Entry(by.clone()))
-        };
-        Some(Report { entry, finding })
+        self.0 = Some((value, entry));
+        None
     }
 }
 
@@ -150,37 +140,60 @@ impl<T> Slot<T> {
     }
 }
 
-// A keyword the value has no part for, by the type of its name: what an entry sets it to, as
-// written, when it sets it.
-type Others = HashMap<TypeId, Slot<Option<String>>>;
-
-trait Other {
-    fn fix(&self, entry: Entry, others: &mut Others) -> Option<Report>;
-}
-
-impl<Name: Grammar> Other for Flag<Name> {
-    fn fix(&self, entry: Entry, others: &mut Others) -> Option<Report> {
-        let slot = others.entry(TypeId::of::<Name>()).or_default();
-        slot.fix(self.is_set().then(String::new), entry)
-    }
-}
-
-impl<Name: Grammar, Value: Grammar> Other for Valued<Name, Value> {
-    fn fix(&self, entry: Entry, others: &mut Others) -> Option<Report> {
-        let slot = others.entry(TypeId::of::<Name>()).or_default();
-        slot.fix(Some(self.value.print()), entry)
-    }
-}
-
-pub(crate) trait Keyword: Print {
+pub(crate) trait Keyword: Print + HasMemberKeyword {
     type State;
     type Value;
 
-    // Fixes what the entry says in `state`, or reports the entry when that is fixed already.
+    // What the entry says in a form two entries of the keyword share when they say the same, when
+    // the entry as written is not that form.
+    fn normal(&self) -> Option<String>;
+
+    // Fixes what the entry says in `state`.
     fn fix(&self, entry: Entry, state: &mut Self::State) -> Option<Report>;
 
     // The value of a state no entry is left to change, with a report for each entry of no use.
     fn close(state: Self::State, reports: &mut Vec<Report>) -> Self::Value;
+}
+
+fn written<K: Keyword>(entry: &WithRange<K>) -> Entry {
+    WithRange::new(entry.it.print(), entry.range)
+}
+
+// What `entry` says of its keyword: nothing for `Not Name`, the value for `Name = value`.
+fn said<K: Keyword>(entry: &K) -> Option<String> {
+    let written = entry.print();
+    entry.normal().or_else(|| match written.split_once('=') {
+        Some((_, value)) => Some(value.trim_start().to_string()),
+        None => (written.split_whitespace().count() == 1).then(String::new),
+    })
+}
+
+// The list as IRIS reads it. Measured on IRIS 2026.2: the first of a repeated keyword is the one
+// in force.
+struct Firsts<'a, K>(Vec<&'a WithRange<K>>);
+
+// The first entry of each keyword in `entries`, with a report for each later one.
+fn first_of_each<'a, K: Keyword>(
+    entries: &'a [WithRange<K>],
+    reports: &mut Vec<Report>,
+) -> Firsts<'a, K> {
+    let keyword = |k: &K| (discriminant(k), k.member().map(discriminant));
+    let mut firsts: Vec<&WithRange<K>> = vec![];
+    for entry in entries {
+        match (firsts.iter()).find(|first| keyword(&first.it) == keyword(&entry.it)) {
+            None => firsts.push(entry),
+            Some(first) => {
+                let finding = if said(&first.it) == said(&entry.it) {
+                    Finding::Repeated(written(first))
+                } else {
+                    Finding::Conflict(By::Entry(written(first)))
+                };
+                let entry = written(entry);
+                reports.push(Report { entry, finding });
+            }
+        }
+    }
+    Firsts(firsts)
 }
 
 // What the list `entries` means from `start`, with one report for each entry that restates,
@@ -190,19 +203,10 @@ fn evaluate<K: Keyword>(
     entries: &[WithRange<K>],
     reports: &mut Vec<Report>,
 ) -> K::Value {
-    for entry in entries {
-        let written = WithRange::new(entry.it.print(), entry.range);
-        reports.extend(entry.it.fix(written, &mut start));
+    for entry in first_of_each(entries, reports).0 {
+        reports.extend(entry.it.fix(written(entry), &mut start));
     }
     K::close(start, reports)
-}
-
-struct Mode(cos::CodeMode);
-
-impl PartialEq for Mode {
-    fn eq(&self, other: &Self) -> bool {
-        std::mem::discriminant(&self.0) == std::mem::discriminant(&other.0)
-    }
 }
 
 #[derive(Default)]
@@ -213,27 +217,36 @@ pub(crate) struct MethodState {
     language: Slot<Language>,
     abstract_: Slot<bool>,
     private: Slot<bool>,
-    mode: Slot<Mode>,
+    mode: Slot<cos::CodeMode>,
     block: Slot<bool>,
     public_list: Slot<Vec<String>>,
     sql_proc: Slot<bool>,
     sql_name: Slot<Option<String>>,
     external_proc_name: Slot<String>,
-    others: Others,
 }
 
 impl Keyword for cos::MethodKeyword {
     type State = MethodState;
     type Value = MethodKeywords;
 
+    fn normal(&self) -> Option<String> {
+        use cos::MethodKeyword::*;
+        match self {
+            Language(v) => Some(format!("{:?}", bindings::Language::from(&v.value))),
+            CodeMode(v) => Some(v.value.print().to_lowercase()),
+            PublicList(v) => Some(class_list_text(&v.value.print()).join(",")),
+            SqlName(v) => Some(sql_name(&v.value).unwrap_or_default()),
+            _ => None,
+        }
+    }
+
     fn fix(&self, entry: Entry, state: &mut MethodState) -> Option<Report> {
         use cos::MethodKeyword::*;
-        let others = &mut state.others;
         match self {
             Language(v) => state.language.fix((&v.value).into(), entry),
             Abstract(flag) => state.abstract_.fix(flag.is_set(), entry),
             Private(flag) => state.private.fix(flag.is_set(), entry),
-            CodeMode(v) => state.mode.fix(Mode(v.value.clone()), entry),
+            CodeMode(v) => state.mode.fix(v.value.clone(), entry),
             ProcedureBlock(v) => state.block.fix(v.value.is_set(), entry),
             PublicList(v) => state
                 .public_list
@@ -241,27 +254,7 @@ impl Keyword for cos::MethodKeyword {
             SqlProc(flag) => state.sql_proc.fix(flag.is_set(), entry),
             SqlName(v) => state.sql_name.fix(sql_name(&v.value), entry),
             ExternalProcName(v) => state.external_proc_name.fix(v.value.print(), entry),
-            Member(MemberKeyword::Deprecated(k)) => k.fix(entry, others),
-            Member(MemberKeyword::Internal(k)) => k.fix(entry, others),
-            ClientName(k) => k.fix(entry, others),
-            Final(k) => k.fix(entry, others),
-            ForceGenerate(k) => k.fix(entry, others),
-            GenerateAfter(k) => k.fix(entry, others),
-            NotInheritable(k) => k.fix(entry, others),
-            PlaceAfter(k) => k.fix(entry, others),
-            Requires(k) => k.fix(entry, others),
-            ReturnResultsets(k) => k.fix(entry, others),
-            ServerOnly(k) => k.fix(entry, others),
-            SoapAction(k) => k.fix(entry, others),
-            SoapBindingStyle(k) => k.fix(entry, others),
-            SoapBodyUse(k) => k.fix(entry, others),
-            SoapMessageName(k) => k.fix(entry, others),
-            SoapNameSpace(k) => k.fix(entry, others),
-            SoapRequestMessage(k) => k.fix(entry, others),
-            SoapTypeNameSpace(k) => k.fix(entry, others),
-            SqlRoutine(k) => k.fix(entry, others),
-            WebMethod(k) => k.fix(entry, others),
-            ZenMethod(k) => k.fix(entry, others),
+            _ => None,
         }
     }
 
@@ -352,7 +345,7 @@ fn concrete(state: MethodState, asked: bool, reports: &mut Vec<Report>) -> Body 
                 names.map(move |name| WithRange::new(name, entry.range))
             });
             Body::ObjectScript {
-                mode: state.mode.0.map(|(mode, _)| mode.0),
+                mode: state.mode.0.map(|(mode, _)| mode),
                 block: is_block.then(|| names.collect()),
                 procedure,
             }
@@ -371,31 +364,30 @@ pub(crate) struct QueryState {
     sql_name: Slot<Option<String>>,
     sql_view: Slot<bool>,
     sql_view_name: Slot<Option<String>>,
-    others: Others,
 }
 
 impl Keyword for cos::QueryKeyword {
     type State = QueryState;
     type Value = QueryKeywords;
 
+    fn normal(&self) -> Option<String> {
+        use cos::QueryKeyword::*;
+        match self {
+            SqlName(Valued { value, .. }) | SqlViewName(Valued { value, .. }) => {
+                Some(sql_name(value).unwrap_or_default())
+            }
+            _ => None,
+        }
+    }
+
     fn fix(&self, entry: Entry, state: &mut QueryState) -> Option<Report> {
         use cos::QueryKeyword::*;
-        let others = &mut state.others;
         match self {
             SqlProc(flag) => state.sql_proc.fix(flag.is_set(), entry),
             SqlName(v) => state.sql_name.fix(sql_name(&v.value), entry),
             SqlView(flag) => state.sql_view.fix(flag.is_set(), entry),
             SqlViewName(v) => state.sql_view_name.fix(sql_name(&v.value), entry),
-            Member(MemberKeyword::Deprecated(k)) => k.fix(entry, others),
-            Member(MemberKeyword::Internal(k)) => k.fix(entry, others),
-            ClientName(k) => k.fix(entry, others),
-            Final(k) => k.fix(entry, others),
-            Private(k) => k.fix(entry, others),
-            Requires(k) => k.fix(entry, others),
-            SoapBindingStyle(k) => k.fix(entry, others),
-            SoapBodyUse(k) => k.fix(entry, others),
-            SoapNameSpace(k) => k.fix(entry, others),
-            WebMethod(k) => k.fix(entry, others),
+            _ => None,
         }
     }
 
