@@ -45,7 +45,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A5967](A5967.md) | {source} is incompatible with {target} |
 | [A6071](A6071.md) | Wrong number of arguments: '{name}' takes {takes}; the statement fails when it runs |
 | [A6127](A6127.md) | Not enough arguments to the macro '{name}', which takes {expected} |
-| [A6319](A6319.md) | Parameter '{name}' is a constant: it takes no arguments and can't be assigned |
+| [A6319](A6319.md) | Parameter '{name}' is a constant: it takes no arguments |
 | [A6418](A6418.md) | '{name}' is a {actual}, which cannot serve as a {used}; the statement fails when it runs |
 | [A6442](A6442.md) | Method '{name}' has the name of a label in include file '{include}', which IRIS refuses (`<LABELREDEF>`) |
 | [A6587](A6587.md) | Invalid macro argument: {reason} |
@@ -93,6 +93,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A4344](A4344.md) | An error here re-enters the handler {var} still names |
 | [A4418](A4418.md) | {call} is a legacy $ZUTIL call{replacement} |
 | [A4476](A4476.md) | Output formal argument '{name}' is never assigned |
+| [A4608](A4608.md) | {what} '{name}' is an SQL reserved word: SQL must quote it{advice} |
 | [A4718](A4718.md) | Cannot find member '{mem}' in {cls}, an abstract class whose subclass here may have it{suggestions} |
 | [A5156](A5156.md) | ${function} is documented to take at most {documented} argument(s), but was given {given}; IRIS tolerates the extra |
 | [A5579](A5579.md) | Passing {actual} argument to '{name}', which is {wanted} formal argument |
@@ -105,6 +106,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A6705](A6705.md) | Too few arguments: '{next_arg}' may be required |
 | [A6826](A6826.md) | This '{ty}' value may be undefined{expr} |
 | [A7155](A7155.md) | ObjectScript evaluates operators strictly left to right, without precedence; this may not compute what you expect |
+| [A7318](A7318.md) | {what} is deprecated |
 | [A7408](A7408.md) | Label '{label}' is inside braces, where ascot does not follow labels, so the checks after it may be incomplete |
 | [A7548](A7548.md) | No QUIT or RETURN at the end of the body |
 | [A7731](A7731.md) | {value} doesn't match the pattern of {what} |

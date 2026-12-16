@@ -417,6 +417,46 @@ type_error_kinds! {
         name: String,
         cls: String,
     },
+    /// The code refers to a class, method, property or class parameter that is declared
+    /// `[ Deprecated ]`: its author asks that new code not use it, and may remove it. IRIS compiles
+    /// and runs the reference like any other. Use what the documentation of the class or member
+    /// names instead. A reference that stands in a deprecated class or member is not reported. A
+    /// member stays deprecated in a subclass that inherits it. An override without the keyword is
+    /// not deprecated, though its `##super` calls the deprecated method, and neither are the
+    /// members or the subclasses of a deprecated class.
+    ///
+    /// ```objectscript
+    /// Class Demo.Mailer Extends %RegisteredObject
+    /// {
+    ///
+    /// ClassMethod Send(address As %String) As %Boolean [ Deprecated ]
+    /// {
+    ///     Quit ..Deliver(address)
+    /// }
+    ///
+    /// ClassMethod Deliver(address As %String) As %Boolean
+    /// {
+    ///     Quit address [ "@"
+    /// }
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Welcome Extends %RegisteredObject
+    /// {
+    ///
+    /// ClassMethod Greet(address As %String) As %Boolean
+    /// {
+    ///     Quit ##class(Demo.Mailer).Send(address) //! A7318
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A7318"]
+    #[severity = Warning]
+    #[message = "{what} is deprecated"]
+    Deprecated { what: String },
     /// The method overrides one a superclass declares, but its formal arguments differ. It drops
     /// one, adds one without a default, or takes one differently (by value, `ByRef`, `Output`).
     /// IRIS compiles and runs the override. A caller that knows only the superclass passes the
@@ -1273,6 +1313,38 @@ type_error_kinds! {
         tables: String,
         suggestions: Suggestions,
     },
+    /// A persistent class gives its table or a column a name that is an SQL reserved word, such as
+    /// `Check`, `Date`, `Group` or `User`. The table takes the class's short name, or its
+    /// `SqlTableName` instead, and a column takes the property's name, or its `SqlFieldName`
+    /// instead. IRIS compiles the class, but a statement that writes the name as it is fails to
+    /// prepare, with SQLCODE -1 or -12: `SELECT Date FROM Demo."Check"` fails where
+    /// `SELECT "Date" FROM Demo."Check"` works. A property without a column gets no warning: a
+    /// multidimensional one, a `Transient` or `Calculated` one that is not `SqlComputed`, and the
+    /// `many` or `children` side of a relationship. Give the table or column another name with
+    /// `SqlTableName` or `SqlFieldName`, or quote the name in every statement.
+    ///
+    /// ```objectscript
+    /// Class Demo.Check Extends %Persistent //! A4608
+    /// {
+    ///
+    /// Property Date As %Date; //! A4608
+    ///
+    /// Property Payee As %String [ SqlFieldName = To ]; //! A4608
+    ///
+    /// Property Amount As %Numeric;
+    ///
+    /// Property Signed As %Date [ SqlFieldName = SignedOn ];
+    ///
+    /// }
+    /// ```
+    #[code = "A4608"]
+    #[severity = Warning]
+    #[message = "{what} '{name}' is an SQL reserved word: SQL must quote it{advice}"]
+    SqlReservedName {
+        what: String,
+        name: String,
+        advice: String,
+    },
     /// The label in `label.column` or `label.*` is neither a table of the statement nor an alias of
     /// one. A table given an alias goes by the alias alone. IRIS compiles the class or routine, and
     /// the statement gets SQLCODE -23 when it runs. In a cursor's `SELECT`, the class fails to
@@ -2105,11 +2177,10 @@ type_error_kinds! {
     #[severity = Information]
     #[message = "${name} is not documented for IRIS, so the call is not checked"]
     UndocumentedFunction { name: String },
-    /// The code calls a class parameter with arguments, as in `..#NAME(args)`, or assigns one, as
-    /// in `Set ..#NAME = v`. A class parameter is a constant set at compile time, so it takes no
-    /// arguments and cannot be assigned. IRIS refuses to compile the class (`ERROR #1025` for the
-    /// call, `ERROR #1011` for the assignment). Read the class parameter bare, as `..#NAME`, and
-    /// put a value that varies in a property or a method.
+    /// The code calls a class parameter with arguments, as in `..#NAME(args)`. A class parameter is
+    /// a constant set at compile time, so it takes no arguments. IRIS refuses to compile the class
+    /// (`ERROR #1025`). Read the class parameter bare, as `..#NAME`, and put a value that varies in
+    /// a property or a method.
     ///
     /// ```objectscript
     /// Class Demo.ParameterIsConstant
@@ -2117,16 +2188,16 @@ type_error_kinds! {
     ///
     /// Parameter LIMIT = 10;
     ///
-    /// ClassMethod Call(limit As %Integer)
+    /// ClassMethod Call(limit As %Integer) As %Integer
     /// {
-    ///     Set ..#LIMIT = limit //! A6319
+    ///     Return ..#LIMIT(limit) //! A6319
     /// }
     ///
     /// }
     /// ```
     #[code = "A6319"]
     #[severity = Error]
-    #[message = "Parameter '{name}' is a constant: it takes no arguments and can't be assigned"]
+    #[message = "Parameter '{name}' is a constant: it takes no arguments"]
     ParameterIsConstant { name: String },
     /// The call passes no argument for a formal argument that has no default value and is not
     /// `Output`. IRIS compiles the call, but the formal argument is undefined in the callee.
