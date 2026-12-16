@@ -557,6 +557,14 @@ pub fn normalize_class_name(name: &mut String) {
     }
 }
 
+// The name a class header declares. Measured: IRIS saves `Class Orders` as `User.Orders`.
+pub fn declared_class_name(name: &mut String) {
+    normalize_class_name(name);
+    if !name.contains('.') {
+        name.insert_str(0, "User.");
+    }
+}
+
 impl From<String> for ClassTy {
     fn from(mut name: String) -> Self {
         // `%String(MAXLEN=50)`, as a declaration read from IRIS writes it.

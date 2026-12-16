@@ -758,7 +758,8 @@ impl TryFrom<&str> for ClassDetails {
         let gaps = std::iter::once(&cls.gap_start).chain(cls.directives.iter().map(|d| d.gap()));
         let doc = extract_document_comments(&gaps.map(|gap| gap.0.as_str()).collect::<String>());
         let mut name = with_range_name(&cls.name, &olc);
-        crate::check::types::normalize_class_name(&mut name.it);
+        let unpackaged = !name.it.contains('.');
+        crate::check::types::declared_class_name(&mut name.it);
         let extends_list = cls.extends.as_ref().map(|e| &e.class_list);
         let import_list = cls.import().map(|i| &i.packages);
         let include_list = cls.include().map(|i| &*i.files);
@@ -816,6 +817,10 @@ impl TryFrom<&str> for ClassDetails {
                 let what = format!("An empty entry in {clause}");
                 undocumented.push(WithRange::new(what, olc.span(start, end)));
             }
+        }
+        if unpackaged {
+            let what = "A class name without a package".to_string();
+            undocumented.push(WithRange::new(what, name.range));
         }
         let class_procedure_block = keywords.procedure_block.unwrap_or(true);
         let mut comments = gap_comments(&cls.gap_start, 0);

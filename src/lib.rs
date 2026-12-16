@@ -415,7 +415,7 @@ impl WorkspaceStruct {
             .map_err(|err| tygr_error_to_diagnostics(err, &text, kind.syntax_scope()))
             .map(|(mut name, generated)| {
                 if kind == DocKind::Cls {
-                    check::types::normalize_class_name(&mut name.it);
+                    check::types::declared_class_name(&mut name.it);
                 }
                 DocCache {
                     kind,
