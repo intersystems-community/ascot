@@ -715,10 +715,14 @@ impl<'a> WorkspaceEnv<'a> {
     // may declare a class of one name.
     pub(crate) fn keywords(&self, uri: &str, cls: &ClassDetails) -> Rc<ClassKeywords> {
         let mut cache = self.keywords.borrow_mut();
-        let evaluated = cache.entry(uri.to_string());
-        evaluated
-            .or_insert_with(|| Rc::new(ClassKeywords::of(cls)))
-            .clone()
+        match cache.get(uri) {
+            Some(evaluated) => evaluated.clone(),
+            None => {
+                let evaluated = Rc::new(ClassKeywords::of(cls));
+                cache.insert(uri.to_string(), evaluated.clone());
+                evaluated
+            }
+        }
     }
 
     // The methods IRIS generates for `cls`'s own properties, indices and queries, built on the

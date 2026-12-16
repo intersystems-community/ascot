@@ -4257,24 +4257,30 @@ impl TypeError {
         use keywords::{By, Finding};
         let entry = report.entry.it.clone();
         let at = |entry: &WithRange<String>| Location::new(uri.to_string(), entry.range);
-        let (kind, by) = match &report.finding {
+        let first = |first| related(at(first), "First given here");
+        let implied = |by| related(at(by), "Implied here");
+        let (kind, related_information) = match &report.finding {
+            Finding::Repeated(by) => {
+                let reason = "already given";
+                (
+                    TypeErrorKind::KeywordWithoutEffect { entry, reason },
+                    first(by),
+                )
+            }
             Finding::NoEffect(reason, by) => (
                 TypeErrorKind::KeywordWithoutEffect { entry, reason },
-                by.as_ref(),
+                by.as_ref().map(implied).unwrap_or_default(),
             ),
             Finding::Conflict(by) => {
-                let with = match by {
-                    By::Entry(first) => format!("'{}'", first.it),
-                    By::Implied(by, makes) => format!("'{}', which makes {makes}", by.it),
-                    By::Context(context) => context.to_string(),
+                let (with, related) = match by {
+                    By::Entry(by) => (format!("'{}'", by.it), first(by)),
+                    By::Implied(by, makes) => {
+                        (format!("'{}', which makes {makes}", by.it), implied(by))
+                    }
+                    By::Context(context) => (context.to_string(), vec![]),
                 };
-                (TypeErrorKind::KeywordConflict { entry, with }, Some(by))
+                (TypeErrorKind::KeywordConflict { entry, with }, related)
             }
-        };
-        let related_information = match by {
-            Some(By::Entry(first)) => related(at(first), "First given here"),
-            Some(By::Implied(by, _)) => related(at(by), "Implied here"),
-            Some(By::Context(_)) | None => vec![],
         };
         Self::new(kind, report.entry.range, related_information)
     }

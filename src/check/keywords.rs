@@ -21,7 +21,6 @@ pub(crate) struct MethodKeywords {
 }
 
 impl MethodKeywords {
-    // The names the method's procedure block makes public.
     pub(crate) fn public_list(&self) -> Vec<String> {
         match &self.body {
             Body::ObjectScript {
@@ -43,7 +42,6 @@ impl MethodKeywords {
 }
 
 pub(crate) enum Body {
-    // No code and no projection.
     Abstract,
     ObjectScript {
         mode: Option<cos::CodeMode>,
@@ -81,8 +79,9 @@ pub(crate) struct View {
     pub name: Option<String>,
 }
 
-// An entry as written, at its range.
 type Entry = WithRange<String>;
+
+const UNNAMED: &str = "without SqlProc, IRIS projects no stored procedure to name";
 
 pub(crate) struct Report {
     pub entry: Entry,
@@ -90,14 +89,13 @@ pub(crate) struct Report {
 }
 
 pub(crate) enum Finding {
-    // Why the entry changes nothing, and what makes it so when that is in the source.
-    NoEffect(&'static str, Option<By>),
+    Repeated(Entry),
+    // Why the entry changes nothing, and the entry that makes it so when there is one.
+    NoEffect(&'static str, Option<Entry>),
     Conflict(By),
 }
 
-// What already decided the part an entry speaks about.
 pub(crate) enum By {
-    // An earlier entry of the same keyword.
     Entry(Entry),
     // Another keyword's entry, and what it makes the member.
     Implied(Entry, &'static str),
@@ -121,11 +119,10 @@ impl<T: PartialEq> Slot<T> {
             self.0 = Some((value, entry));
             return None;
         };
-        let by = By::Entry(by.clone());
         let finding = if *first == value {
-            Finding::NoEffect("already given", Some(by))
+            Finding::Repeated(by.clone())
         } else {
-            Finding::Conflict(by)
+            Finding::Conflict(By::Entry(by.clone()))
         };
         Some(Report { entry, finding })
     }
@@ -136,13 +133,10 @@ impl<T> Slot<T> {
         self.0.as_ref().map(|(value, _)| value)
     }
 
-    // The entry that fixed the slot, as what makes the member `makes`.
-    fn implies(&self, makes: &'static str) -> Option<By> {
-        let (_, entry) = self.0.as_ref()?;
-        Some(By::Implied(entry.clone(), makes))
+    fn entry(&self) -> Option<Entry> {
+        self.0.as_ref().map(|(_, entry)| entry.clone())
     }
 
-    // `finding` about the entry that fixed the slot.
     fn report(&self, finding: Finding) -> Option<Report> {
         let (_, entry) = self.0.as_ref()?;
         Some(Report {
@@ -151,14 +145,14 @@ impl<T> Slot<T> {
         })
     }
 
-    fn unused(&self, reason: &'static str, because: Option<By>) -> Option<Report> {
+    fn unused(&self, reason: &'static str, because: Option<Entry>) -> Option<Report> {
         self.report(Finding::NoEffect(reason, because))
     }
 }
 
-// A keyword the value has no part for, by the type of its name: whether an entry sets it, and to
-// what, as written.
-type Others = HashMap<TypeId, Slot<(bool, String)>>;
+// A keyword the value has no part for, by the type of its name: what an entry sets it to, as
+// written, when it sets it.
+type Others = HashMap<TypeId, Slot<Option<String>>>;
 
 trait Other {
     fn fix(&self, entry: Entry, others: &mut Others) -> Option<Report>;
@@ -167,14 +161,14 @@ trait Other {
 impl<Name: Grammar> Other for Flag<Name> {
     fn fix(&self, entry: Entry, others: &mut Others) -> Option<Report> {
         let slot = others.entry(TypeId::of::<Name>()).or_default();
-        slot.fix((self.is_set(), String::new()), entry)
+        slot.fix(self.is_set().then(String::new), entry)
     }
 }
 
 impl<Name: Grammar, Value: Grammar> Other for Valued<Name, Value> {
     fn fix(&self, entry: Entry, others: &mut Others) -> Option<Report> {
         let slot = others.entry(TypeId::of::<Name>()).or_default();
-        slot.fix((true, self.value.print()), entry)
+        slot.fix(Some(self.value.print()), entry)
     }
 }
 
@@ -286,7 +280,7 @@ impl Keyword for cos::MethodKeyword {
             // generated for it." Measured on IRIS 2026.2: none is generated for a method
             // generator either, `[ Abstract, SqlProc ]` projects no stored procedure, and an
             // override takes no `ProcedureBlock` from it.
-            let by = || state.abstract_.implies("the method abstract");
+            let by = || state.abstract_.entry();
             let unprojected = "an abstract method is not projected";
             let no_code = "an abstract method has no code";
             let unused = [
@@ -320,19 +314,21 @@ fn concrete(state: MethodState, asked: bool, reports: &mut Vec<Report>) -> Body 
         if state.sql_proc.value() == Some(&false) {
             let makes = "the method a stored procedure";
             let class = "the class's Language keyword, which makes the method a stored procedure";
-            let by = state.language.implies(makes).unwrap_or(By::Context(class));
+            let by = (state.language.entry())
+                .map_or(By::Context(class), |entry| By::Implied(entry, makes));
             reports.extend(state.sql_proc.report(Finding::Conflict(by)));
         }
     } else if !asked {
         // SqlName: "Applies only if this method is projected as an SQL stored procedure."
-        let unnamed = "without SqlProc, IRIS projects no stored procedure to name";
-        reports.extend(state.sql_name.unused(unnamed, None));
+        reports.extend(state.sql_name.unused(UNNAMED, None));
         // ExternalProcName: "Applies only if the method is projected as a stored procedure."
-        reports.extend(state.external_proc_name.unused(unnamed, None));
+        reports.extend(state.external_proc_name.unused(UNNAMED, None));
     }
     if language != Language::Objectscript {
-        let by = || state.language.implies("the method no ObjectScript");
+        let by = || state.language.entry();
         let foreign = "the method is not written in ObjectScript";
+        // PublicList: "Applies only if the method is written in ObjectScript and is a procedure
+        // block."
         reports.extend(state.public_list.unused(foreign, by()));
         // ProcedureBlock: "Applies only if the method is written in ObjectScript."
         reports.extend(state.block.unused(foreign, by()));
@@ -347,9 +343,7 @@ fn concrete(state: MethodState, asked: bool, reports: &mut Vec<Report>) -> Body 
             // ProcedureBlock keyword is used."
             let is_block = (state.block.value().copied()).unwrap_or(state.class_procedure_block);
             if !is_block {
-                // PublicList: "Applies only if the method is written in ObjectScript and is a
-                // procedure block."
-                let by = state.block.implies("the method no procedure block");
+                let by = state.block.entry();
                 let plain = "the method is not a procedure block";
                 reports.extend(state.public_list.unused(plain, by));
             }
@@ -411,8 +405,7 @@ impl Keyword for cos::QueryKeyword {
         });
         if procedure.is_none() {
             // SqlName: "Applies only if this query is projected as an SQL stored procedure."
-            let unnamed = "without SqlProc, IRIS projects no stored procedure to name";
-            reports.extend(state.sql_name.unused(unnamed, None));
+            reports.extend(state.sql_name.unused(UNNAMED, None));
         }
         let view = (state.sql_view.value() == Some(&true)).then(|| View {
             name: state.sql_view_name.value().cloned().flatten(),

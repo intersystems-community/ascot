@@ -183,7 +183,6 @@ impl From<&check::types::FormalArg> for wit_bind::VariadicArg {
     }
 }
 
-// How SQL reaches a member projected as `procedure` and `view`, when it does.
 fn sql_projection(procedure: Option<&Procedure>, view: Option<&View>) -> Option<SqlProjection> {
     (procedure.is_some() || view.is_some()).then(|| SqlProjection {
         procedure: procedure.is_some(),
@@ -214,7 +213,6 @@ impl wit_bind::Signature {
 }
 
 impl wit_bind::MemberKind {
-    // `member` as IRIS tells one, its class's keyword lists meaning `keywords`.
     pub(crate) fn of(member: &details::MemberDetails, keywords: &ClassKeywords) -> Self {
         use crate::details::MemberKindSpecificDetails;
         match &member.kind {
@@ -349,7 +347,6 @@ pub(crate) fn member_kind_to_symbol_kind(kind: &wit_bind::MemberKind) -> wit_bin
 }
 
 impl wit_bind::MemberInfo {
-    // `member` as IRIS tells one, its class's keyword lists meaning `keywords`.
     pub(crate) fn of(member: &details::MemberDetails, keywords: &ClassKeywords) -> Self {
         MemberInfo {
             doc: member.doc.clone(),
