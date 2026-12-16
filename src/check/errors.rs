@@ -1048,7 +1048,7 @@ type_error_kinds! {
     ///
     /// Property Colors As %Collection.ListOfDT; //! A1431
     ///
-    /// Property Names As list Of %String;
+    /// Property Shades As list Of %String;
     ///
     /// }
     /// ```
