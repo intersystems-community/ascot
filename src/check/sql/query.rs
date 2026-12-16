@@ -35,7 +35,6 @@ impl Walk for WithListElementCore {
             let columns = super::Columns {
                 names,
                 complete: true,
-                class: None,
             };
             w.subqueries.insert(at.start, Some(columns));
         }

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::bindings::{self, Cardinality, CollectionKind, Location, MemberKind};
-use crate::check::env::{Class, CodeEnv, Methods, Namespace, Properties, Read, WorkspaceEnv};
+use crate::check::env::{Class, CodeEnv, Methods, WorkspaceEnv};
 use crate::check::errors::{
     ArgCount, SqlMemberKind, SqlProcedureUse, Suggestions, TypeError, TypeErrorKind,
 };
@@ -49,8 +49,6 @@ pub(crate) struct Columns {
     // False when a property's `SqlFieldName` may be missing: an IRIS ancestor's, from
     // declarations without SQL names, or a class nobody can see.
     pub complete: bool,
-    // The class whose table they are of; `None` for a query's.
-    pub class: Option<String>,
 }
 
 #[derive(Clone)]
@@ -59,7 +57,7 @@ pub(crate) struct ProcInfo {
     pub takes: usize,
     pub variadic: bool,
     // The class declaring it and its name there.
-    pub method: (String, String),
+    pub member: (String, String),
 }
 
 // What the workspace's classes project, by upper-cased schema and name.
@@ -133,7 +131,7 @@ fn claimed(claims: &[SqlMember]) -> Lookup<Option<ProcInfo>> {
             is_query: only.is_query,
             takes,
             variadic: only.variadic,
-            method: (only.origin.clone(), only.name.clone()),
+            member: (only.origin.clone(), only.name.clone()),
         })),
         _ => Lookup::Found(None),
     }
@@ -267,7 +265,6 @@ impl<'a> WorkspaceEnv<'a> {
                 return Lookup::Found(Some(Columns {
                     names: names.to_vec(),
                     complete: true,
-                    class: Some(cls),
                 }));
             }
         }
@@ -326,21 +323,6 @@ impl<'a> WorkspaceEnv<'a> {
         }
     }
 
-    // The property projected as `column` and the class declaring it, among `cls` and its ancestors.
-    fn column_property(&self, cls: &str, column: &str) -> Option<(String, String)> {
-        self.ancestry(cls).find_map(|(origin, class)| {
-            (properties(&class).into_iter()).find_map(|(name, kind)| {
-                let sql_field_name = match kind {
-                    MemberKind::Property(p) => p.sql_field_name,
-                    MemberKind::Relationship(r) => r.sql_field_name,
-                    _ => None,
-                };
-                let own = sql_field_name.as_ref().unwrap_or(&name);
-                (own.eq_ignore_ascii_case(column)).then(|| (origin.clone(), name))
-            })
-        })
-    }
-
     // The column name of the `array Of` property of `cls` projected as `column`.
     fn array_property(&self, cls: &str, column: &str) -> Option<String> {
         self.ancestry(cls).find_map(|(_, class)| {
@@ -369,7 +351,6 @@ impl<'a> WorkspaceEnv<'a> {
         let mut columns = Columns {
             names: vec![],
             complete: true,
-            class: Some(cls.to_string()),
         };
         let mut row_id = None;
         for (name, class) in self.ancestry(cls) {
@@ -859,14 +840,6 @@ struct Checker<'c, 'a> {
     flow: &'c Flow<'a>,
 }
 
-impl Checker<'_, '_> {
-    // The member of the class declaring it, as named at the range.
-    fn named<N: Namespace>(&self, (cls, member): &(String, String), at: &Range<usize>) {
-        let declaring = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.clone())));
-        let _ = (self.code).find_mem::<N>(&declaring, member, self.code.span(at.start, at.end));
-    }
-}
-
 impl Resolver for Checker<'_, '_> {
     // IRIS 2026.2 searches a `#sqlcompile path`'s schemas, then the class's package's with those
     // of its `Import`s and `#import`s: not `SQLUser` after them, nor a parent package's schema,
@@ -888,13 +861,10 @@ impl Resolver for Checker<'_, '_> {
     }
 
     fn table(&self, schema: &str, table: &str, at: &Range<usize>) -> Lookup<Option<Columns>> {
-        let found = self.code.sql_table(schema, table);
-        if let Lookup::Found(Some(columns)) = &found
-            && let Some(cls) = &columns.class
-        {
-            (self.code).named_class(cls, self.code.span(at.start, at.end));
+        if let Lookup::Found(Table::Class(cls)) = self.code.table_class(schema, table) {
+            (self.code).named_class(&cls, self.code.span(at.start, at.end));
         }
-        found
+        self.code.sql_table(schema, table)
     }
 
     fn procedure(&self, schema: &str, name: &str, at: &Range<usize>) -> Lookup<Option<ProcInfo>> {
@@ -902,27 +872,29 @@ impl Resolver for Checker<'_, '_> {
         if let Lookup::Found(Some(procedure)) = &found
             && !procedure.is_query
         {
-            self.named::<Methods>(&procedure.method, at);
+            let (cls, method) = &procedure.member;
+            let declaring = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.clone())));
+            let range = self.code.span(at.start, at.end);
+            let _ = self.code.find_mem::<Methods>(&declaring, method, range);
         }
         found
-    }
-
-    fn column(&self, cls: &str, column: &str, at: &Range<usize>) {
-        if let Some(property) = self.code.column_property(cls, column) {
-            self.named::<Properties<Read>>(&property, at);
-        }
     }
 
     fn names(&self, procedures: bool) -> Vec<(String, String)> {
         self.code.sql_names(procedures)
     }
 
-    fn report(&self, kind: TypeErrorKind, range: &Range<usize>) {
+    fn report(&self, kind: TypeErrorKind, range: &std::ops::Range<usize>) {
         self.report_at(kind, range, &[])
     }
 
-    fn report_at(&self, kind: TypeErrorKind, range: &Range<usize>, subqueries: &[Subquery]) {
-        let span = |at: &Range<usize>| self.code.span(at.start, at.end);
+    fn report_at(
+        &self,
+        kind: TypeErrorKind,
+        range: &std::ops::Range<usize>,
+        subqueries: &[Subquery],
+    ) {
+        let span = |at: &std::ops::Range<usize>| self.code.span(at.start, at.end);
         let mut error = kind.at(span(range));
         let related = |(at, label): &Subquery| bindings::DiagnosticRelatedInformation {
             location: Location::new(self.code.uri().to_string(), span(at)),
@@ -1032,13 +1004,13 @@ pub(super) fn call(check: &dyn Resolver, name: &Name, args: usize, used: SqlProc
     check.report(kind, &name.range);
 }
 
-// The class of the table that has a column, when that is known, or the issue with the column and
-// the subqueries its message names: a label naming no table in scope, or a field that no table it
-// may be of has, the innermost frame's tables first, where every table's columns are known.
-pub(super) fn column_class<'f>(
-    frames: &'f [Frame],
+// The issue with a column and the subqueries its message names: a label naming no table in
+// scope, or a field that no table it may be of has, the innermost frame's tables first, where
+// every table's columns are known.
+pub(super) fn column_issue(
+    frames: &[Frame],
     column: &ColumnRef,
-) -> Result<Option<&'f str>, (TypeErrorKind, Vec<Subquery>)> {
+) -> Option<(TypeErrorKind, Vec<Subquery>)> {
     // A statement's frame holds its first branch's names for the trailing `ORDER BY`, which is
     // checked in it; a branch under it does not see them.
     let frames: Vec<&Frame> = (frames.iter().rev().enumerate())
@@ -1046,7 +1018,7 @@ pub(super) fn column_class<'f>(
         .map(|(_, frame)| frame)
         .collect();
     if frames.iter().all(|frame| frame.tables.is_empty()) {
-        return Ok(None);
+        return None;
     }
     let label = column.qualifier.join(".");
     // The tables it may be of, the nearest first: the labelled one, else each frame's, which
@@ -1059,12 +1031,10 @@ pub(super) fn column_class<'f>(
         let labeled = |(table, _): &&FromItem| labeled(table, &column.qualifier);
         match frames.iter().flat_map(|frame| &frame.tables).find(labeled) {
             Some(table) => vec![(std::slice::from_ref(table), &[])],
-            None => return Err((TypeErrorKind::SqlLabelNotFound { label }, vec![])),
+            None => return Some((TypeErrorKind::SqlLabelNotFound { label }, vec![])),
         }
     };
-    let Some(name) = column.name.as_ref().filter(|name| !pseudo_column(name)) else {
-        return Ok(None);
-    };
+    let name = column.name.as_ref().filter(|name| !pseudo_column(name))?;
     let text = |tables: &[FromItem]| match column.qualifier.is_empty() {
         true => tables_text(tables),
         false => label.clone(),
@@ -1074,16 +1044,15 @@ pub(super) fn column_class<'f>(
             Source::Subquery(at) => Some((at.clone(), table.alias.clone())),
             _ => None,
         };
-        Err((kind, tables.iter().filter_map(subquery).collect()))
+        Some((kind, tables.iter().filter_map(subquery).collect()))
     };
     for &(tables, aliases) in &scopes {
         let columns = || tables.iter().map(|(_, columns)| columns.as_ref());
         let has = |columns: &Columns| (columns.names.iter()).any(|c| c.eq_ignore_ascii_case(name));
-        if aliases.iter().any(|alias| alias.eq_ignore_ascii_case(name)) {
-            return Ok(None);
-        }
-        if let Some(columns) = columns().find(|columns| columns.is_none_or(has)) {
-            return Ok(columns.and_then(|columns| columns.class.as_deref()));
+        if aliases.iter().any(|alias| alias.eq_ignore_ascii_case(name))
+            || columns().any(|columns| columns.is_none_or(has))
+        {
+            return None;
         }
         if columns().flatten().any(|columns| !columns.complete) {
             let what = format!("the field '{name}' in {}", text(tables));

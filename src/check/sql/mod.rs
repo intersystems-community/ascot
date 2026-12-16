@@ -87,10 +87,9 @@ pub(crate) trait Resolver {
     fn schemas(&self, _: usize) -> Vec<String> {
         vec!["SQLUser".to_string()]
     }
-    // Each as named at the range, and so the column of the class's table.
+    // Each as named at the range.
     fn table(&self, schema: &str, table: &str, at: &Range<usize>) -> Lookup<Option<Columns>>;
     fn procedure(&self, schema: &str, name: &str, at: &Range<usize>) -> Lookup<Option<ProcInfo>>;
-    fn column(&self, _cls: &str, _column: &str, _at: &Range<usize>) {}
     // The tables, or the stored procedures, the workspace projects, each with its schema.
     fn names(&self, _procedures: bool) -> Vec<(String, String)> {
         vec![]
@@ -333,7 +332,6 @@ impl<'r> Walker<'r> {
         self.selected = names.map(|names| Columns {
             names: names.concat(),
             complete: true,
-            class: None,
         });
     }
 
@@ -377,10 +375,8 @@ impl<'r> Walker<'r> {
                 &column.range,
             );
         }
-        match (resolve::column_class(&self.frames, &column), &column.name) {
-            (Err((kind, subqueries)), _) => check.report_at(kind, &column.range, &subqueries),
-            (Ok(Some(cls)), Some(name)) => check.column(cls, name, &column.range),
-            (Ok(_), _) => {}
+        if let Some((kind, subqueries)) = resolve::column_issue(&self.frames, &column) {
+            check.report_at(kind, &column.range, &subqueries);
         }
     }
 
@@ -741,7 +737,6 @@ mod tests {
                 Some(Columns {
                     names: names.iter().map(|n| n.to_string()).collect(),
                     complete: true,
-                    class: None,
                 })
             };
             match (schema, table.to_ascii_uppercase().as_str()) {
@@ -758,13 +753,13 @@ mod tests {
                     is_query: false,
                     takes: 0,
                     variadic: false,
-                    method: Default::default(),
+                    member: Default::default(),
                 })),
                 "T_BYNAME" => Lookup::Found(Some(ProcInfo {
                     is_query: true,
                     takes: 1,
                     variadic: false,
-                    method: Default::default(),
+                    member: Default::default(),
                 })),
                 _ => Lookup::Missing,
             }
