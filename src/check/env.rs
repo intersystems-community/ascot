@@ -1563,11 +1563,11 @@ impl<'a> WorkspaceEnv<'a> {
     }
 
     // A class name written in a declaration: a reference to the class, or a report that there is
-    // no such class.
-    pub(crate) fn check_declared_class(&self, cls: &str, range: bindings::Range) {
+    // no such class. Returns whether the class is known.
+    pub(crate) fn check_declared_class(&self, cls: &str, range: bindings::Range) -> bool {
         let has_iris = self.workspace.iris.is_some();
         let diagnostic = match self.named_class(cls, range) {
-            Some(Class::Workspace(..) | Class::Iris(_)) => return,
+            Some(Class::Workspace(..) | Class::Iris(_)) => return true,
             Some(Class::Unknown(Some(reason))) => TypeErrorKind::IrisLookupFailed {
                 lookup: IrisLookup {
                     kind: DocKind::Cls,
@@ -1576,7 +1576,7 @@ impl<'a> WorkspaceEnv<'a> {
                 reason,
             },
             // Its file is in the workspace; the parse error is reported there.
-            Some(Class::Unknown(None)) => return,
+            Some(Class::Unknown(None)) => return false,
             None if !has_iris => TypeErrorKind::CannotFindClass {
                 cls: cls.to_string(),
             },
@@ -1585,6 +1585,7 @@ impl<'a> WorkspaceEnv<'a> {
             },
         };
         self.add_soft_diagnostic(diagnostic.at(range).into());
+        false
     }
 
     pub(crate) fn resolve_class_includes(
