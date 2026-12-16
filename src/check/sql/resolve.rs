@@ -60,10 +60,9 @@ pub(crate) struct ProcInfo {
 // What the workspace's classes project, by upper-cased schema and name.
 #[derive(Default)]
 pub(crate) struct Index {
-    // Several classes may claim one name; the one with a table wins at lookup.
-    tables: HashMap<(String, String), Vec<Table>>,
-    // Every table or view, as declared, with its schema.
-    table_names: Vec<(String, String)>,
+    // Tables and views: IRIS 2026.2, measured, refuses a table named like another class's table
+    // or view (ERROR #5523) and a view named like a table (SQLCODE -201).
+    tables: Names<Table>,
     // Stored procedures and class queries.
     procedures: Names<Member>,
 }
@@ -130,7 +129,9 @@ enum Member {
     },
     // IRIS 2026.2, measured: a class query without `SqlProc` takes its name, which no other
     // declaration may then have (ERROR #5083), though SQL cannot call it.
-    Query { name: String },
+    Query {
+        name: String,
+    },
 }
 
 impl Member {
@@ -140,15 +141,20 @@ impl Member {
     }
 
     fn is_query(&self) -> bool {
-        !matches!(self, Member::Procedure { is_query: false, .. })
+        !matches!(
+            self,
+            Member::Procedure {
+                is_query: false,
+                ..
+            }
+        )
     }
 }
 
-// The class behind a table or a view.
-#[derive(Clone)]
+#[derive(PartialEq)]
 enum Table {
-    Class(String),
-    View(String),
+    Class,
+    View,
 }
 
 #[derive(Default)]
@@ -258,9 +264,24 @@ impl<'a> WorkspaceEnv<'a> {
         let info = bindings::ClassInfo::from(&*details);
         let schema = sql_schema(cls.rsplit_once('.').map_or("User", |(package, _)| package));
         for (name, is_view) in super::projected_names(&info) {
-            let table = if is_view { Table::View } else { Table::Class };
-            (index.tables.entry(key(&schema, name)).or_default()).push(table(info.name.clone()));
-            index.table_names.push((schema.clone(), name.to_string()));
+            let (what, sure) = match (is_view, self.projects_table(cls)) {
+                // IRIS 2026.2, measured: a view takes its name whatever the type of its class.
+                (true, _) => (Table::View, true),
+                (false, Some(false)) => continue,
+                (false, table) => (Table::Class, table.is_some()),
+            };
+            // IRIS 2026.2, measured: a class compiles with two views of one name.
+            let again = |held: &Entry<Table>| is_view && held.what == what && held.cls == cls;
+            if !(index.tables.held.get(&key(&schema, name))).is_some_and(again) {
+                let entry = Entry {
+                    cls: cls.to_string(),
+                    name: name.to_string(),
+                    what,
+                    sure,
+                    location: None,
+                };
+                index.tables.insert(&schema, entry);
+            }
         }
         for member in self.sql_members(cls) {
             let name = member.name.clone();
@@ -300,14 +321,15 @@ impl<'a> WorkspaceEnv<'a> {
     fn resolve_table(&self, schema: &str, table: &str) -> Lookup<Option<Columns>> {
         // A dependency on the class so named, should one open.
         self.resolve_uri(DocKind::Cls, &format!("{}.{table}", package_of(schema)));
+        let columns = |cls: Option<String>| cls.map(|cls| self.sql_columns(&cls));
         if let Some(found) = self.workspace_table(schema, table) {
-            return Lookup::Found(self.table_columns(&found));
+            return Lookup::Found(columns(found));
         }
         // `Table_Column`, the child table of an `array Of` property: IRIS lists it as a class of
         // its own, with none of its columns.
         for (i, _) in table.match_indices('_') {
             let (parent, column) = (&table[..i], &table[i + 1..]);
-            if let Lookup::Found(Table::Class(cls)) = self.table_class(schema, parent)
+            if let Lookup::Found(Some(cls)) = self.table_class(schema, parent)
                 && let Some(column) = self.array_property(&cls, column)
             {
                 let names = ["ID", parent, "element_key", &column].map(str::to_string);
@@ -317,37 +339,26 @@ impl<'a> WorkspaceEnv<'a> {
                 }));
             }
         }
-        self.iris_table(schema, table)
-            .map(|found| self.table_columns(&found))
+        self.iris_table(schema, table).map(columns)
     }
 
-    fn table_columns(&self, table: &Table) -> Option<Columns> {
-        match table {
-            Table::View(_) => None,
-            Table::Class(cls) => Some(self.sql_columns(cls)),
-        }
-    }
-
-    // The class projected as the table or view, in the workspace or on IRIS.
-    fn table_class(&self, schema: &str, table: &str) -> Lookup<Table> {
+    // The class projected as the table, `None` for a view, in the workspace or on IRIS.
+    fn table_class(&self, schema: &str, table: &str) -> Lookup<Option<String>> {
         match self.workspace_table(schema, table) {
             Some(found) => Lookup::Found(found),
             None => self.iris_table(schema, table),
         }
     }
 
-    fn workspace_table(&self, schema: &str, table: &str) -> Option<Table> {
-        let candidates = self.with_index(|index| index.tables.get(&key(schema, table)).cloned());
-        candidates
-            .unwrap_or_default()
-            .into_iter()
-            .find(|candidate| match candidate {
-                Table::View(cls) => self.resolve(cls).is_some(),
-                Table::Class(cls) => self.projects_table(cls) != Some(false),
-            })
+    fn workspace_table(&self, schema: &str, table: &str) -> Option<Option<String>> {
+        self.resolve_uri(DocKind::Cls, crate::SQL_NAMES);
+        self.with_index(|index| {
+            let held = index.tables.held.get(&key(schema, table))?;
+            Some((held.what == Table::Class).then(|| held.cls.clone()))
+        })
     }
 
-    fn iris_table(&self, schema: &str, table: &str) -> Lookup<Table> {
+    fn iris_table(&self, schema: &str, table: &str) -> Lookup<Option<String>> {
         let Some(iris) = self.workspace.iris.as_ref() else {
             return Lookup::Missing;
         };
@@ -360,9 +371,9 @@ impl<'a> WorkspaceEnv<'a> {
                     _ => false,
                 };
                 if is_view {
-                    Lookup::Found(Table::View(cls))
+                    Lookup::Found(None)
                 } else if self.projects_table(&cls) != Some(false) {
-                    Lookup::Found(Table::Class(cls))
+                    Lookup::Found(Some(cls))
                 } else {
                     Lookup::Missing
                 }
@@ -478,7 +489,7 @@ impl<'a> WorkspaceEnv<'a> {
         self.resolve_uri(DocKind::Cls, crate::SQL_NAMES);
         let names = self.with_index(|index| match procedures {
             true => index.procedures.order.clone(),
-            false => index.table_names.clone(),
+            false => index.tables.order.clone(),
         });
         let found = |(schema, name): &(String, String)| match procedures {
             true => matches!(self.sql_procedure(schema, name), Lookup::Found(_)),
@@ -537,7 +548,6 @@ impl<'a> WorkspaceEnv<'a> {
             members
         }
     }
-
 
     // The methods `cls` has that may be stored procedures and its class queries, each
     // ancestor's, then its own in source order. A `SqlName` applies to the class declaring it; a
