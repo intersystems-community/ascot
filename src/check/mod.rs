@@ -4954,7 +4954,32 @@ pub(crate) fn check_cls(
                 )
                 && name.starts_with("%Collection.")
             {
-                let kind = TypeErrorKind::CollectionClassAsPropertyType { cls: name };
+                let kind = TypeErrorKind::CollectionClassAsPropertyType { cls: name.clone() };
+                diagnostics.push(kind.at(written.range).into());
+            }
+            use bindings::ClassType::{Dynamic, Index, Persistent, View};
+            if let MemberKindSpecificDetails::Property {
+                cardinality: Some(_),
+                ..
+            } = &member.kind
+                && let Some(class_type) = env.base.class_type(&name)
+                && class_type != Some(Persistent)
+            {
+                let cls = name.clone();
+                // "Relationships can only be defined for persistent classes." (IRIS
+                // documentation, Defining and Using Relationships, KEY=GOBJ_relationships)
+                // IRIS 2026.2 refuses only the class types below, with these errors.
+                let kind = match class_type {
+                    None => TypeErrorKind::RelationshipClassNoClassType { cls },
+                    Some(class_type) => TypeErrorKind::RelationshipClassNotPersistent {
+                        cls,
+                        error: match class_type {
+                            Dynamic | Index | View => 5002,
+                            _ => 5491,
+                        },
+                        class_type: crate::declared::spelled(&class_type),
+                    },
+                };
                 diagnostics.push(kind.at(written.range).into());
             }
         }
