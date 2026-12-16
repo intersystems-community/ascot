@@ -14,6 +14,7 @@ use crate::check::errors::{
     ArgCount, SqlMemberKind, SqlProcedureUse, Suggestions, TypeError, TypeErrorKind,
 };
 use crate::check::flow::Flow;
+use crate::check::keywords::Body;
 use crate::check::top_similar;
 use crate::check::types::{ClsOrIns, Ty};
 use crate::details::{ClassDetails, MemberKindSpecificDetails, MemberNs, Positions};
@@ -542,9 +543,10 @@ impl<'a> WorkspaceEnv<'a> {
                             // IRIS 2026.2 refuses `SqlProc` on an instance method (ERROR #5310)
                             // and projects nothing for an abstract method.
                             MemberKindSpecificDetails::MethodOrClassMethod(method)
-                                if method.is_abstract || !method.is_class_method =>
+                                if keywords.method(m).is_abstract() || !method.is_class_method =>
                             {
-                                has((false, m.name.it.as_str()), origin, method.is_abstract);
+                                let is_abstract = keywords.method(m).is_abstract();
+                                has((false, m.name.it.as_str()), origin, is_abstract);
                                 continue;
                             }
                             MemberKindSpecificDetails::MethodOrClassMethod(method) => (
@@ -554,8 +556,13 @@ impl<'a> WorkspaceEnv<'a> {
                                 keywords.method(m).procedure(),
                                 // IRIS projects nothing where a generator writes no code.
                                 !matches!(
-                                    method.mode,
-                                    Some(CodeMode::ObjectGenerator(_) | CodeMode::Generator(_))
+                                    keywords.method(m).body,
+                                    Body::ObjectScript {
+                                        mode: Some(
+                                            CodeMode::ObjectGenerator(_) | CodeMode::Generator(_)
+                                        ),
+                                        ..
+                                    }
                                 ),
                                 None,
                             ),
@@ -693,11 +700,12 @@ impl<'a> WorkspaceEnv<'a> {
     fn implemented(&self, cls: &str, method: &str) -> Option<Option<String>> {
         let is_abstract = |class: &Option<Class>| match class {
             Some(Class::Workspace(_, details)) => {
-                match details.members.method.get(method).map(|m| &m.kind) {
-                    Some(MemberKindSpecificDetails::MethodOrClassMethod(m)) => {
-                        Some(Some(m.is_abstract))
+                let m = details.members.method.get(method)?;
+                match &m.kind {
+                    MemberKindSpecificDetails::MethodOrClassMethod(_) => {
+                        Some(Some(self.keywords(details).method(m).is_abstract()))
                     }
-                    Some(MemberKindSpecificDetails::ClientMethod) => Some(None),
+                    MemberKindSpecificDetails::ClientMethod => Some(None),
                     _ => None,
                 }
             }

@@ -3,9 +3,6 @@
 //! entries before it fixed is reported. The quoted sentences are the keyword's page in the Class
 //! Definition Syntax and Keyword Reference (docs.intersystems.com).
 
-// Until the value's readers move onto it.
-#![expect(dead_code)]
-
 use std::collections::HashMap;
 
 use tygr::Print;
@@ -24,6 +21,10 @@ pub(crate) struct MethodKeywords {
 }
 
 impl MethodKeywords {
+    pub(crate) fn is_abstract(&self) -> bool {
+        matches!(self.body, Body::Abstract)
+    }
+
     // The names the method's procedure block makes public.
     pub(crate) fn public_list(&self) -> Vec<String> {
         match &self.body {

@@ -340,10 +340,6 @@ pub struct MethodDetails {
     pub normal_args: Vec<WithRange<FormalArg>>,
     pub variadic_arg: Option<WithRange<FormalArg>>,
     pub out: WithRange<Option<Ty>>,
-    pub language: Option<bindings::Language>,
-    pub mode: Option<cos::CodeMode>,
-    pub is_abstract: bool,
-    pub is_private: bool,
     // The entries of its keyword list that are method keywords, in the order written.
     pub keywords: Vec<WithRange<cos::MethodKeyword>>,
     pub body: WithRange<String>,
@@ -1104,21 +1100,7 @@ fn method_kind(
         .as_ref()
         .map(|x| x.as_deref().map(Ty::from));
     let out = olc.with_range(out);
-    let mut language = None;
-    let mut mode = None;
-    let mut is_abstract = false;
-    let mut is_private = false;
     let keywords = typed_entries(method.header.keywords.take(), olc);
-    for entry in &keywords {
-        use cos::MethodKeyword::*;
-        match &entry.it {
-            Language(v) => language = Some((&v.value).into()),
-            CodeMode(v) => mode = Some(v.value.clone()),
-            Abstract(flag) => is_abstract = flag.is_set(),
-            Private(flag) => is_private = flag.is_set(),
-            _ => {}
-        }
-    }
     let raw_body = method.body.into_inner().into_inner();
     let body = olc.with_range(raw_body).map(|x| x.print());
     MemberKindSpecificDetails::MethodOrClassMethod(Box::new(MethodDetails {
@@ -1130,10 +1112,6 @@ fn method_kind(
         header_start,
         header_text: header_text.to_string(),
         brace_defaults,
-        language,
-        mode,
-        is_abstract,
-        is_private,
         keywords,
     }))
 }

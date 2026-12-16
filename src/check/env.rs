@@ -3,7 +3,7 @@
 //!   (and IRIS, when connected), records cross-file references, and raises "soft" diagnostics
 //!   for anything it couldn't confirm.
 //! - `DocumentEnv`/`ClassDocument`: the file being checked, with its macros and `#include`s
-//!   and, for a class, its name and language.
+//!   and, for a class, its name.
 //! - `CodeEnv`: one method body or routine block, with `this` and local labels.
 //!
 //! Reads `details.rs` and `lib.rs`'s `WorkspaceStruct`; produces `types.rs` values for
@@ -2072,8 +2072,6 @@ pub struct WorkspaceEnv<'a> {
 
 pub struct ClassDocument {
     pub class: ClassTy,
-    // `[ Language = ... ]`: what its methods are written in unless they say otherwise.
-    pub language: Option<bindings::Language>,
     pub macro_definitions: MacroDefinitions,
     pub body_macros: RefCell<crate::macro_expand::BodyMacros>,
     // The labels its include files define, which every method body may call.
@@ -2083,7 +2081,6 @@ pub struct ClassDocument {
 impl ClassDocument {
     pub fn new(
         class: ClassTy,
-        language: Option<bindings::Language>,
         macro_definitions: MacroDefinitions,
         include_labels: Labels,
     ) -> Self {
@@ -2107,7 +2104,6 @@ impl ClassDocument {
         Self {
             include_labels,
             class,
-            language,
             macro_definitions,
             body_macros: Default::default(),
         }
