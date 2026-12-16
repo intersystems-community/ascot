@@ -3505,6 +3505,15 @@ pub struct Storage {
     close: Raw<(Space, StringEq!("}"))>,
 }
 
+impl Storage {
+    // The text of the block's first `<name>` element.
+    pub fn element(&self, name: &str) -> Option<String> {
+        let content = self.content.print();
+        let (_, text) = content.split_once(&format!("<{name}>"))?;
+        Some(text.split_once("</")?.0.trim().to_string())
+    }
+}
+
 #[derive(Grammar)]
 pub struct Trigger {
     keyword: Raw<(StringEqCI!("Trigger"), Space1)>,

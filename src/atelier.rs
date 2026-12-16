@@ -600,8 +600,9 @@ pub(crate) fn class_infos(
 ) -> Result<HashMap<String, ClassInfo>, String> {
     let sql = format!(
         "SELECT Name, Description, Super, IncludeCode, Import, ClassType, Deprecated, Abstract, Final, \
-         Inheritance, _Language, ProcedureBlock, PropertyClass, SqlTableName, SqlRowIdName FROM \
-         %Dictionary.CompiledClass WHERE Name {filter}"
+         Inheritance, _Language, ProcedureBlock, PropertyClass, SqlTableName, (SELECT SqlRowIdName \
+         FROM %Dictionary.CompiledStorage WHERE parent = c.Name AND Name = c.StorageStrategy) AS \
+         SqlRowIdName FROM %Dictionary.CompiledClass c WHERE Name {filter}"
     );
     let rows = conn.rows(&sql, params)?;
     if rows.is_empty() {
