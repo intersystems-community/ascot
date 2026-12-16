@@ -3304,6 +3304,12 @@ type_error_kinds! {
     /// In two classes, both are marked. A member that may project no procedure is not counted, such
     /// as a method generator or a member of a class that is not in the workspace.
     ///
+    /// Tables and views share names of their own, apart from those above. A persistent class takes
+    /// its `SqlTableName`, else its own name, for its table; a class query marked `SqlView` takes
+    /// its `SqlViewName`, else its own name. IRIS refuses the class it compiles second
+    /// (`ERROR #5523` for its table, `ERROR #5521` for its view as in the third example), though
+    /// not two views of one name in one class. The class's name is marked for its table.
+    ///
     /// ```objectscript
     /// Class Demo.Invoice
     /// {
@@ -3333,6 +3339,20 @@ type_error_kinds! {
     /// ClassMethod Waiting() As %Integer [ SqlName = Shipment_Pending, SqlProc ] //! A8823
     /// {
     ///     Quit 1
+    /// }
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Parcel Extends %Persistent
+    /// {
+    ///
+    /// Property Weight As %Integer;
+    ///
+    /// Query Parcel() As %SQLQuery [ SqlView ] //! A8823
+    /// {
+    /// SELECT 1 AS Weight
     /// }
     ///
     /// }
@@ -3884,6 +3904,7 @@ impl std::fmt::Display for SqlProcedureUse {
 pub enum SqlMemberKind {
     Method,
     Query,
+    Class,
 }
 
 impl std::fmt::Display for SqlMemberKind {
@@ -3891,6 +3912,7 @@ impl std::fmt::Display for SqlMemberKind {
         f.write_str(match self {
             SqlMemberKind::Method => "method",
             SqlMemberKind::Query => "class query",
+            SqlMemberKind::Class => "class",
         })
     }
 }
