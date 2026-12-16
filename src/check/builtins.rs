@@ -110,7 +110,7 @@ fn check_zf_callout<'a, const N: usize>(
     Ok(check_args_any(env, flow, each_arg(args))?.into())
 }
 
-fn each_arg<'b, M, W, T: 'b>(args: &'b [M]) -> impl Iterator<Item = &'b Ranged<T>>
+fn each_arg<'b, M, W, T: 'b>(args: &'b [M]) -> impl Iterator<Item = &'b Ranged<T>> + Clone
 where
     M: Deref<Target = W>,
     W: Deref<Target = Ranged<T>> + 'b,
@@ -549,11 +549,18 @@ impl CheckExprInner for cos::FunctionCall {
                     },
                 ..
             } => {
-                classname.check(env, flow)?;
-                let _ = method.to_ty(env, flow)?;
-                let ty = check_args_any(env, flow, each_arg(args))?;
-                flow.read_write_publics(false)?;
-                Ok(ty.into())
+                let class = matches!(self, FunctionCall::ClassMethod { .. });
+                match named_member(env, flow, classname, method, class)? {
+                    Some((obj, name)) => {
+                        let (range, args) = (env.range(method), Some(each_arg(args)));
+                        super::defined(super::check_member(obj, name, range, args, env, flow)?)
+                    }
+                    None => {
+                        let ty = check_args_any(env, flow, each_arg(args))?;
+                        flow.read_write_publics(false)?;
+                        Ok(ty.into())
+                    }
+                }
             }
             FunctionCall::Name {
                 args: NameArgs {
@@ -814,7 +821,7 @@ pub(super) fn check_settarget_fun<'a>(
     fun: &cos::SetTargetFun,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-) -> Result<(), QuasiTypeError> {
+) -> Result<Option<(String, Ty)>, QuasiTypeError> {
     super::report_style(env, fun.name(), &[]);
     use cos::SetTargetFun::*;
     match fun {
@@ -855,7 +862,7 @@ pub(super) fn check_settarget_fun<'a>(
         WExtract(c) => check_set_expr_fun(env, flow, &c.name, c, |env, flow, c| {
             check_extract_positions(env, flow, &c.from, &c.to)
         })?,
-        Property(c) => check_property_call(env, flow, c).map(drop)?,
+        Property(c) => return check_property_target(env, flow, c),
         Sequence(c) => check_sequence_call(env, flow, c).map(drop)?,
         ListBuild(c) => check_set_var_list(env, flow, &c.first, &c.rest, true)?,
         MV(c) => {
@@ -873,7 +880,7 @@ pub(super) fn check_settarget_fun<'a>(
             let _ = check_simple_function(env, flow, c)?;
         }
     };
-    Ok(())
+    Ok(None)
 }
 
 fn check_unknown_call<'a>(
@@ -1072,12 +1079,78 @@ fn check_property_call<'a>(
     flow: &mut Flow<'a>,
     c: &PropertyCall,
 ) -> Result<PowerTy, QuasiTypeError> {
-    c.instance.check(env, flow)?;
-    let _ = c.property.to_ty(env, flow)?;
+    let member = named_member(env, flow, &c.instance, &c.property, false)?;
     for index in each_arg(&c.indexes) {
         let _ = index.to_ty(env, flow)?;
     }
-    Ok(PowerTy::from(Ty::Any))
+    Ok(PowerTy::from(match member {
+        Some((obj, name)) => {
+            let range = env.range(c.property.deref());
+            let property = super::read_member(env, &obj, false, name.clone(), range)?;
+            if c.indexes.is_empty() {
+                env.value_ty(&property)
+            } else {
+                property.node_ty(name, true)?
+            }
+        }
+        None => Ty::Any,
+    }))
+}
+
+// `Set $PROPERTY(obj, "name") = v` as `Set obj.name = v`: the property and its declared type.
+fn check_property_target<'a>(
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+    c: &PropertyCall,
+) -> Result<Option<(String, Ty)>, QuasiTypeError> {
+    let member = named_member(env, flow, &c.instance, &c.property, false)?;
+    for index in each_arg(&c.indexes) {
+        let _ = index.to_ty(env, flow)?;
+    }
+    let range = env.range(c.property.deref());
+    let subscripted = (!c.indexes.is_empty()).then_some(true);
+    Ok(match member {
+        Some((obj, name)) => super::assigned_member(env, &obj, name.clone(), range, subscripted)?
+            .map(|ty| (name, ty)),
+        None => None,
+    })
+}
+
+// The receiver and member that `$METHOD(obj, "name")`, `$PROPERTY(obj, "name")` or, as `class`
+// says, `$CLASSMETHOD("C", "name")` names in string literals, an omitted receiver being the
+// current one; `None` for an object whose class is unknown or a data type, which holds any object.
+// Measured: `$CLASSMETHOD` takes no object, omitted calls no instance method even from one, and
+// finds a class named without a package in `User` alone.
+fn named_member<'a>(
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+    receiver: &Ranged<Option<Expr>>,
+    name: &Ranged<Expr>,
+    class: bool,
+) -> Result<Option<(Ty, String)>, QuasiTypeError> {
+    let literal = |expr: &Expr| match Const::from_literal(&expr.print()) {
+        Some(Const::String(name)) => Some(name),
+        _ => None,
+    };
+    let as_class = |name: &str| ClsOrIns::Cls(ClassTy::from(name.to_string()));
+    let obj = match (receiver.deref(), class) {
+        (Some(expr), true) => {
+            expr.to_ty(env, flow)?;
+            let cls = literal(expr).map(|cls| (**env).qualify_class_name(&cls, None));
+            let cls = cls.filter(|cls| env.named_class(cls, env.range(receiver)).is_some());
+            cls.map(|cls| as_class(&cls))
+        }
+        (Some(expr), false) => match expr.to_ty(env, flow)? {
+            Ty::OREF(obj) if env.is_datatype(obj.name()) == Some(false) => Some(obj),
+            _ => None,
+        },
+        (None, true) => env.this().ok().map(|this| as_class(this.name())),
+        (None, false) => env.this().ok(),
+    };
+    let _ = name.to_ty(env, flow)?;
+    Ok(obj
+        .zip(literal(name))
+        .map(|(obj, name)| (Ty::OREF(obj), name)))
 }
 
 impl CheckExprInner for cos::BitLogicExpr {
