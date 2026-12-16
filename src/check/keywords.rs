@@ -117,9 +117,9 @@ pub(crate) trait Keyword: Print + HasMemberKeyword + Sized {
     type Context;
     type Value;
 
-    // What the entry says in a form two entries of the keyword share when they say the same, when
-    // the entry as written is not that form.
-    fn normal(&self) -> Option<String>;
+    // What the entry says of its keyword, the same for two entries that say the same: nothing for
+    // `Not Name`, the value for `Name = value`.
+    fn said(&self) -> Option<String>;
 
     // The entry's place among those of other keywords: after each one its meaning depends on.
     fn rank(&self) -> u8;
@@ -147,13 +147,13 @@ fn written<K: Keyword>(entry: &WithRange<K>) -> Entry {
     WithRange::new(entry.it.print(), entry.range)
 }
 
-// What `entry` says of its keyword: nothing for `Not Name`, the value for `Name = value`.
-fn said<K: Keyword>(entry: &K) -> Option<String> {
+// What `entry` says of its keyword when its value is compared as written.
+fn said_as_written(entry: &impl Print) -> Option<String> {
     let written = entry.print();
-    entry.normal().or_else(|| match written.split_once('=') {
+    match written.split_once('=') {
         Some((_, value)) => Some(value.trim_start().to_string()),
         None => (written.split_whitespace().count() == 1).then(String::new),
-    })
+    }
 }
 
 // The list as IRIS reads it. Measured on IRIS 2026.2: the first of a repeated keyword is the one
@@ -177,7 +177,7 @@ fn first_of_each<'a, K: Keyword>(
         match (firsts.iter()).find(|first| keyword(&first.it) == keyword(&entry.it)) {
             None => firsts.push(entry),
             Some(first) => {
-                let finding = if said(&first.it) == said(&entry.it) {
+                let finding = if first.it.said() == entry.it.said() {
                     Finding::Repeated(written(first))
                 } else {
                     Finding::Conflict(By::Entry(written(first)))
@@ -212,12 +212,13 @@ fn evaluate<K: Keyword>(
 }
 
 impl Body {
-    // The body of a method written in `language` whose keyword list says nothing more.
-    fn of(language: Language, context: &MethodContext) -> Self {
+    // The body of a method written in `language`, a procedure block or not, whose keyword list
+    // says nothing more.
+    fn of(language: Language, procedure_block: bool) -> Self {
         match language {
             Language::Objectscript => Body::ObjectScript {
                 mode: None,
-                block: context.procedure_block.then(Vec::new),
+                block: procedure_block.then(Vec::new),
                 procedure: None,
             },
             Language::Tsql => Body::Sql(Dialect::Tsql, Procedure { name: None }),
@@ -233,14 +234,14 @@ impl Keyword for cos::MethodKeyword {
     type Context = MethodContext;
     type Value = MethodKeywords;
 
-    fn normal(&self) -> Option<String> {
+    fn said(&self) -> Option<String> {
         use cos::MethodKeyword::*;
         match self {
             Language(v) => Some(format!("{:?}", bindings::Language::from(&v.value))),
             CodeMode(v) => Some(v.value.print().to_lowercase()),
             PublicList(v) => Some(class_list_text(&v.value.print()).join(",")),
             SqlName(v) => Some(sql_name(&v.value).unwrap_or_default()),
-            _ => None,
+            _ => said_as_written(self),
         }
     }
 
@@ -257,7 +258,7 @@ impl Keyword for cos::MethodKeyword {
 
     fn start(context: &MethodContext) -> MethodKeywords {
         MethodKeywords {
-            body: Body::of(context.language, context),
+            body: Body::of(context.language, context.procedure_block),
             is_private: false,
         }
     }
@@ -296,7 +297,7 @@ impl Keyword for cos::MethodKeyword {
                 abstract_("an abstract method has no code")
             }
             (_, Body::Abstract) => None,
-            (Language(v), body) => put(body, Body::of((&v.value).into(), context)),
+            (Language(v), body) => put(body, Body::of((&v.value).into(), context.procedure_block)),
             (CodeMode(v), Body::ObjectScript { mode, .. }) => put(mode, Some(v.value.clone())),
             (ProcedureBlock(v), Body::ObjectScript { block, .. }) => {
                 put(block, v.value.is_set().then(Vec::new))
@@ -342,11 +343,13 @@ impl Keyword for cos::MethodKeyword {
             // SqlName: "Applies only if this method is projected as an SQL stored procedure."
             // ExternalProcName: "Applies only if the method is projected as a stored procedure."
             // An `SqlProc` that is itself reported leaves them unreported.
-            (SqlName(_) | ExternalProcName(_), body)
-                if !matches!(body, Body::Sql(..)) && firsts.entry(asked).is_none() =>
-            {
-                unused(UNNAMED, None)
-            }
+            (
+                SqlName(_) | ExternalProcName(_),
+                Body::ObjectScript {
+                    procedure: None, ..
+                }
+                | Body::Foreign(_, None),
+            ) if firsts.entry(asked).is_none() => unused(UNNAMED, None),
             _ => None,
         }
     }
@@ -356,13 +359,13 @@ impl Keyword for cos::QueryKeyword {
     type Context = ();
     type Value = QueryKeywords;
 
-    fn normal(&self) -> Option<String> {
+    fn said(&self) -> Option<String> {
         use cos::QueryKeyword::*;
         match self {
             SqlName(Valued { value, .. }) | SqlViewName(Valued { value, .. }) => {
                 Some(sql_name(value).unwrap_or_default())
             }
-            _ => None,
+            _ => said_as_written(self),
         }
     }
 
