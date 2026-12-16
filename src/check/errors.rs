@@ -1082,10 +1082,13 @@ type_error_kinds! {
     #[message = "'{entry}' is not a class keyword as written, though IRIS compiles it"]
     UnrecognizedClassKeyword { entry: String },
     /// An entry in the keyword list of a method or class query changes nothing. IRIS compiles the
-    /// class. Delete the entry, or add the keyword it depends on.
+    /// class as if the entry were not there. Delete the entry, or add the keyword it depends on.
     ///
-    /// `SqlName` names the stored procedure that `SqlProc` projects, so without `SqlProc` it has
-    /// no effect: `CALL Demo.SayHello('Ann')` fails with SQLCODE -428, as no such procedure exists.
+    /// `SqlName` renames the stored procedure that `SqlProc` projects. Of
+    /// [SqlName](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROBJ_method_sqlname)
+    /// the Class Definition Syntax and Keyword Reference says: "Applies only if this method is
+    /// projected as an SQL stored procedure." Here nothing is projected, so
+    /// `CALL Demo.SayHello('Ann')` fails with SQLCODE -428.
     ///
     /// ```objectscript
     /// Class Demo.Greeting
@@ -1099,9 +1102,24 @@ type_error_kinds! {
     /// }
     /// ```
     ///
-    /// Other entries that change nothing: a keyword given a second time with the same value, as
-    /// IRIS keeps the first; `SqlProc` on an abstract method, which is not projected; `PublicList`
-    /// on a method that is not a procedure block; `SqlViewName` on a query without `SqlView`.
+    /// The other entries that change nothing:
+    ///
+    /// - `SqlName` on a class query without `SqlProc`, and
+    ///   [ExternalProcName](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROBJ_method_externalprocname)
+    ///   on a method without it: "Applies only if the method is projected as a stored procedure."
+    /// - [SqlViewName](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROBJ_query_sqlviewname)
+    ///   on a class query without `SqlView`: "Applies only if this query is projected as an SQL
+    ///   view."
+    /// - [PublicList](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROBJ_method_publiclist)
+    ///   on a method that is no procedure block: "Applies only if the method is written in
+    ///   ObjectScript and is a procedure block."
+    /// - [ProcedureBlock](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROBJ_method_procedureblock)
+    ///   on a method in another language: "Applies only if the method is written in ObjectScript."
+    /// - `SqlProc`, `SqlName`, `ExternalProcName`, `CodeMode` or `PublicList` on an
+    ///   [abstract](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROBJ_method_abstract)
+    ///   method: "An abstract method has no implementation and has no executable code generated for
+    ///   it." IRIS projects no stored procedure for it either.
+    /// - A keyword given a second time with the same value. IRIS keeps the first.
     ///
     /// ```objectscript
     /// Class Demo.Counter [ Not ProcedureBlock ]
@@ -1120,7 +1138,9 @@ type_error_kinds! {
     #[message = "'{entry}' has no effect: {reason}"]
     KeywordWithoutEffect { entry: String, reason: &'static str },
     /// Two entries in the keyword list of a method or class query say opposite things, or an entry
-    /// says what the member cannot be. Keep the entry you mean and delete the other.
+    /// says what the member cannot be. IRIS compiles most such lists without a message and follows
+    /// one of the two, so the class may not do what its author, or its next reader, takes the list
+    /// to say. Keep the entry you mean and delete the other.
     ///
     /// IRIS keeps the first of a repeated keyword, so here the method is private, whatever
     /// `Not Private` says after it:
@@ -1152,8 +1172,11 @@ type_error_kinds! {
     /// }
     /// ```
     ///
-    /// Only a class method can be a stored procedure: IRIS refuses to compile `SqlProc` on an
-    /// instance method (ERROR #5310).
+    /// `SqlProc` on an instance method contradicts the kind of method. Of
+    /// [SqlProc](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROBJ_method_sqlproc)
+    /// the Class Definition Syntax and Keyword Reference says: "Only class methods (not instance
+    /// methods) can be called as SQL stored procedures." IRIS refuses to compile the class
+    /// (ERROR #5310).
     #[code = "A3963"]
     #[severity = Error]
     #[message = "'{entry}' contradicts {with}"]
