@@ -24,7 +24,7 @@ use tygr::OLC;
 use crate::bindings::{InlayHint, MemberKind, RefMode};
 use crate::check::errors::*;
 use crate::check::flow::{Flow, Join, OutputCell};
-use crate::check::keywords::ClassKeywords;
+use crate::check::keywords::MethodKeywords;
 use crate::check::types::*;
 pub use crate::details::Positions;
 use crate::details::{
@@ -59,7 +59,7 @@ pub(crate) trait Namespace {
     fn declared(
         member: &WithRange<MemberDetails>,
         uri: &str,
-        keywords: &ClassKeywords,
+        cls: &ClassDetails,
     ) -> Option<(Self::Ty, bool)>;
     // Likewise for one IRIS reports, corrected by the mask.
     fn reported(member: bindings::MemberInfo) -> Option<(Self::Ty, bool)>;
@@ -125,7 +125,7 @@ impl Namespace for Parameters {
     fn declared(
         member: &WithRange<MemberDetails>,
         _: &str,
-        _: &ClassKeywords,
+        _: &ClassDetails,
     ) -> Option<(Ty, bool)> {
         let MemberKindSpecificDetails::Parameter { ty, .. } = &member.kind else {
             return None;
@@ -148,7 +148,7 @@ impl<A: Access> Namespace for Properties<A> {
     fn declared(
         member: &WithRange<MemberDetails>,
         _: &str,
-        _: &ClassKeywords,
+        _: &ClassDetails,
     ) -> Option<(PropertyTy, bool)> {
         let MemberKindSpecificDetails::Property {
             ty,
@@ -249,7 +249,7 @@ impl Namespace for Methods {
     fn declared(
         member: &WithRange<MemberDetails>,
         uri: &str,
-        keywords: &ClassKeywords,
+        cls: &ClassDetails,
     ) -> Option<(TyProcedureOrAny, bool)> {
         let MemberKindSpecificDetails::MethodOrClassMethod(m) = &member.kind else {
             return None;
@@ -262,7 +262,7 @@ impl Namespace for Methods {
                 .collect(),
             variadic_arg: m.variadic_arg.as_ref().map(|arg| arg.it.clone()),
             out: m.out.it.clone(),
-            procedure_block: Some(keywords.method(member).public_list()),
+            procedure_block: Some(MethodKeywords::of(cls, m, &mut vec![]).public_list()),
             formal_list: true,
             uri: Some(uri.to_string()),
             declared_at: Some(member.range),
@@ -683,7 +683,7 @@ impl<'a> WorkspaceEnv<'a> {
                     .map(|member| bindings::MemberInfo {
                         uri: Some(uri.clone()),
                         origin: Some(cls.clone()),
-                        ..bindings::MemberInfo::of(member, &self.keywords(uri, details))
+                        ..bindings::MemberInfo::of(member, details)
                     })
                     .collect(),
                 Some(Class::Iris(info)) => info.members.clone(),
@@ -709,20 +709,6 @@ impl<'a> WorkspaceEnv<'a> {
                 Some(Class::Unknown(_)) | None => vec![],
             })
             .collect()
-    }
-
-    // What the keyword lists of `cls`, the class of the document `uri`, mean. By document: two
-    // may declare a class of one name.
-    pub(crate) fn keywords(&self, uri: &str, cls: &ClassDetails) -> Rc<ClassKeywords> {
-        let mut cache = self.keywords.borrow_mut();
-        match cache.get(uri) {
-            Some(evaluated) => evaluated.clone(),
-            None => {
-                let evaluated = Rc::new(ClassKeywords::of(cls));
-                cache.insert(uri.to_string(), evaluated.clone());
-                evaluated
-            }
-        }
     }
 
     // The methods IRIS generates for `cls`'s own properties, indices and queries, built on the
@@ -1292,8 +1278,7 @@ impl<'a> WorkspaceEnv<'a> {
         match resolved {
             Some(Class::Workspace(uri, details)) => {
                 let member = details.member(N::NS, mem)?;
-                let (mut ty, is_instance_only) =
-                    N::declared(member, uri, &self.keywords(uri, details))?;
+                let (mut ty, is_instance_only) = N::declared(member, uri, details)?;
                 // A member's declared type names are written relative to the declaring class.
                 ty.class_names(&mut |t| self.qualify_ty(t, &details.name.it));
                 let location = bindings::Location::new(uri.to_string(), member.it.name.range);
@@ -1851,7 +1836,6 @@ impl<'a> WorkspaceEnv<'a> {
             touched: RefCell::new(HashSet::new()),
             outputs: RefCell::default(),
             generated: RefCell::new(HashMap::new()),
-            keywords: RefCell::new(HashMap::new()),
             iris_classes: RefCell::new(HashMap::new()),
             quiet: Cell::new(false),
             deprecated: Cell::new(false),
@@ -2062,7 +2046,6 @@ pub struct WorkspaceEnv<'a> {
     touched: RefCell<HashSet<Name>>,
     outputs: RefCell<Outputs>,
     generated: RefCell<HashMap<String, Rc<HashMap<String, Generated>>>>,
-    keywords: RefCell<HashMap<String, Rc<ClassKeywords>>>,
     // IRIS's description of each class asked about, or `None` for one it hasn't got.
     iris_classes: RefCell<HashMap<String, Option<Arc<bindings::ClassInfo>>>>,
     // Set during a quiet pass (see `quietly`).

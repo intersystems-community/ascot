@@ -14,7 +14,7 @@ use crate::check::errors::{
     ArgCount, SqlMemberKind, SqlProcedureUse, Suggestions, TypeError, TypeErrorKind,
 };
 use crate::check::flow::Flow;
-use crate::check::keywords::Body;
+use crate::check::keywords::{Body, MethodKeywords, evaluate};
 use crate::check::top_similar;
 use crate::check::types::{ClsOrIns, Ty};
 use crate::details::{ClassDetails, MemberKindSpecificDetails, MemberNs, Positions};
@@ -149,10 +149,10 @@ fn default_procedure_name(class: &str, member: &str) -> String {
 
 // The properties and relationships a class declares that SQL may see, each as IRIS tells one: none
 // for a class nobody can see.
-fn properties(env: &WorkspaceEnv, class: &Option<Class>) -> Vec<(String, MemberKind)> {
+fn properties(class: &Option<Class>) -> Vec<(String, MemberKind)> {
     match class {
-        Some(Class::Workspace(uri, details)) => (details.members.property.iter())
-            .map(|(name, m)| (name.clone(), MemberKind::of(m, &env.keywords(uri, details))))
+        Some(Class::Workspace(_, details)) => (details.members.property.iter())
+            .map(|(name, m)| (name.clone(), MemberKind::of(m, details)))
             .collect(),
         Some(Class::Iris(info)) => (info.members.iter())
             .filter(|m| MemberNs::of_info(&m.kind) == MemberNs::Property)
@@ -323,7 +323,7 @@ impl<'a> WorkspaceEnv<'a> {
     // The column name of the `array Of` property of `cls` projected as `column`.
     fn array_property(&self, cls: &str, column: &str) -> Option<String> {
         self.ancestry(cls).find_map(|(_, class)| {
-            (properties(self, &class).into_iter()).find_map(|(name, kind)| match kind {
+            (properties(&class).into_iter()).find_map(|(name, kind)| match kind {
                 MemberKind::Property(p) if p.collection == Some(CollectionKind::Array) => {
                     let own = p.sql_field_name.unwrap_or(name);
                     own.eq_ignore_ascii_case(column).then_some(own)
@@ -362,7 +362,7 @@ impl<'a> WorkspaceEnv<'a> {
             };
             row_id = row_id.or(own_row_id.clone());
             let declared = in_workspace || self.sql_names_declared();
-            for (property, kind) in properties(self, &class) {
+            for (property, kind) in properties(&class) {
                 let (sql_field_name, embedded) = match kind {
                     MemberKind::Property(p)
                         if !p.multidimensional && p.collection != Some(CollectionKind::Array) =>
@@ -537,43 +537,38 @@ impl<'a> WorkspaceEnv<'a> {
         for (origin, class) in &classes {
             match class {
                 Some(Class::Workspace(uri, details)) => {
-                    let keywords = self.keywords(uri, details);
                     for m in details.members.in_order() {
                         let (is_query, takes, variadic, procedure, sure, ty) = match &m.kind {
-                            // IRIS 2026.2 projects nothing for an abstract method.
-                            MemberKindSpecificDetails::MethodOrClassMethod(_)
-                                if matches!(keywords.method(m).body, Body::Abstract) =>
-                            {
-                                has((false, m.name.it.as_str()), origin, true);
-                                continue;
-                            }
-                            MemberKindSpecificDetails::MethodOrClassMethod(method) => (
-                                false,
-                                method.normal_args.len(),
-                                method.variadic_arg.is_some(),
-                                keywords.method(m).procedure(),
+                            MemberKindSpecificDetails::MethodOrClassMethod(method) => {
+                                let keywords = MethodKeywords::of(details, method, &mut vec![]);
+                                // IRIS 2026.2 projects nothing for an abstract method.
+                                if let Body::Abstract = keywords.body {
+                                    has((false, m.name.it.as_str()), origin, true);
+                                    continue;
+                                }
                                 // IRIS projects nothing where a generator writes no code.
-                                !matches!(
-                                    keywords.method(m).body,
-                                    Body::ObjectScript {
-                                        mode: Some(
-                                            CodeMode::ObjectGenerator(_) | CodeMode::Generator(_)
-                                        ),
-                                        ..
-                                    }
-                                ),
-                                None,
-                            ),
+                                let generator = matches!(&keywords.body,
+                                    Body::ObjectScript { mode: Some(mode), .. } if matches!(mode,
+                                        CodeMode::ObjectGenerator(_) | CodeMode::Generator(_)));
+                                (
+                                    false,
+                                    method.normal_args.len(),
+                                    method.variadic_arg.is_some(),
+                                    keywords.procedure().cloned(),
+                                    !generator,
+                                    None,
+                                )
+                            }
                             MemberKindSpecificDetails::Query {
                                 normal_args,
                                 variadic_arg,
                                 ty,
-                                ..
+                                keywords,
                             } => (
                                 true,
                                 normal_args.len(),
                                 variadic_arg.is_some(),
-                                keywords.query(m).procedure.as_ref(),
+                                evaluate(&(), keywords, &mut vec![]).procedure,
                                 true,
                                 ty.as_ref(),
                             ),
@@ -697,14 +692,13 @@ impl<'a> WorkspaceEnv<'a> {
     // that declares the method. The class of that first one, `Some(None)` where it is not known.
     fn implemented(&self, cls: &str, method: &str) -> Option<Option<String>> {
         let is_abstract = |class: &Option<Class>| match class {
-            Some(Class::Workspace(uri, details)) => {
-                let m = details.members.method.get(method)?;
-                match &m.kind {
-                    MemberKindSpecificDetails::MethodOrClassMethod(_) => {
-                        let keywords = self.keywords(uri, details);
-                        Some(Some(matches!(keywords.method(m).body, Body::Abstract)))
+            Some(Class::Workspace(_, details)) => {
+                match details.members.method.get(method).map(|m| &m.kind) {
+                    Some(MemberKindSpecificDetails::MethodOrClassMethod(m)) => {
+                        let keywords = MethodKeywords::of(details, m, &mut vec![]);
+                        Some(Some(matches!(keywords.body, Body::Abstract)))
                     }
-                    MemberKindSpecificDetails::ClientMethod => Some(None),
+                    Some(MemberKindSpecificDetails::ClientMethod) => Some(None),
                     _ => None,
                 }
             }

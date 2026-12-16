@@ -8,7 +8,6 @@
 use crate::{
     bindings::{DiagnosticRelatedInformation, DiagnosticSeverity, Location, Range, RefMode},
     check::{keywords, types::*},
-    details::WithRange,
 };
 
 #[derive(Debug)]
@@ -4209,38 +4208,11 @@ impl TypeError {
         )
     }
 
-    // `report` on a keyword list in the document `uri`, with the entry behind it as related
-    // information.
-    pub(crate) fn keyword_report(report: &keywords::Report, uri: &str) -> Self {
-        use keywords::{By, Finding};
-        let entry = report.entry.it.clone();
-        let at = |entry: &WithRange<String>| Location::new(uri.to_string(), entry.range);
-        let first = |first| related(at(first), "First given here");
-        let implied = |by| related(at(by), "Implied here");
-        let (kind, related_information) = match &report.finding {
-            Finding::Repeated(by) => {
-                let reason = "already given";
-                (
-                    TypeErrorKind::KeywordWithoutEffect { entry, reason },
-                    first(by),
-                )
-            }
-            Finding::NoEffect(reason, by) => (
-                TypeErrorKind::KeywordWithoutEffect { entry, reason },
-                by.as_ref().map(implied).unwrap_or_default(),
-            ),
-            Finding::Conflict(by) => {
-                let (with, related) = match by {
-                    By::Entry(by) => (format!("'{}'", by.it), first(by)),
-                    By::Implied(by, makes) => {
-                        (format!("'{}', which makes {makes}", by.it), implied(by))
-                    }
-                    By::Context(context) => (context.to_string(), vec![]),
-                };
-                (TypeErrorKind::KeywordConflict { entry, with }, related)
-            }
-        };
-        Self::new(kind, report.entry.range, related_information)
+    // `report` on a keyword list in the document `uri`.
+    pub(crate) fn keyword_report(report: keywords::Report, uri: &str) -> Self {
+        let because = (report.because.into_iter())
+            .flat_map(|(at, what)| related(Location::new(uri.to_string(), at), what));
+        Self::new(report.kind, report.at, because.collect())
     }
 
     pub fn method_named_like_included_label(

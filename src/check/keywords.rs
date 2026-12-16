@@ -3,17 +3,15 @@
 //! meaning or adds nothing to it is reported. The quoted sentences are the keyword's page in the Class
 //! Definition Syntax and Keyword Reference (docs.intersystems.com).
 
-use std::collections::HashMap;
 use std::mem::discriminant;
 
 use tygr::Print;
 
-use super::types::ProcedureBlock;
+use super::errors::TypeErrorKind;
+use super::types::{ProcedureBlock, unquoted};
 use crate::bindings::{self, Language, Range};
-use crate::cos::{self, HasMemberKeyword, Valued};
-use crate::details::{
-    ClassDetails, MemberDetails, MemberKindSpecificDetails, WithRange, class_list_text, sql_name,
-};
+use crate::cos::{self, HasMemberKeyword};
+use crate::details::{ClassDetails, MethodDetails, WithRange, class_list_text, sql_name};
 
 pub(crate) struct MethodKeywords {
     pub body: Body,
@@ -21,7 +19,18 @@ pub(crate) struct MethodKeywords {
 }
 
 impl MethodKeywords {
-    pub(crate) fn public_list(&self) -> Vec<String> {
+    // What the keyword list of `method`, declared in `cls`, means. `reports` takes what
+    // `evaluate` finds in it.
+    pub fn of(cls: &ClassDetails, method: &MethodDetails, reports: &mut Vec<Report>) -> Self {
+        let context = MethodContext {
+            is_class_method: method.is_class_method,
+            language: cls.keywords.language.unwrap_or(Language::Objectscript),
+            procedure_block: cls.keywords.procedure_block.unwrap_or(true),
+        };
+        evaluate(&context, &method.keywords, reports)
+    }
+
+    pub fn public_list(&self) -> Vec<String> {
         match &self.body {
             Body::ObjectScript {
                 block: Some(names), ..
@@ -30,7 +39,7 @@ impl MethodKeywords {
         }
     }
 
-    pub(crate) fn procedure(&self) -> Option<&Procedure> {
+    pub fn procedure(&self) -> Option<&Procedure> {
         match &self.body {
             Body::Abstract => None,
             Body::ObjectScript { procedure, .. } | Body::Foreign(_, procedure) => {
@@ -72,6 +81,7 @@ pub(crate) struct QueryKeywords {
 }
 
 // A projected stored procedure, under `name` when it is not the default.
+#[derive(Clone)]
 pub(crate) struct Procedure {
     pub name: Option<String>,
 }
@@ -84,24 +94,16 @@ type Entry = WithRange<String>;
 
 const UNNAMED: &str = "without SqlProc, IRIS projects no stored procedure to name";
 
+// A diagnostic at an entry, with where the entry behind it is and what that entry does there.
 pub(crate) struct Report {
-    pub entry: Entry,
-    pub finding: Finding,
+    pub at: Range,
+    pub kind: TypeErrorKind,
+    pub because: Option<(Range, &'static str)>,
 }
 
-pub(crate) enum Finding {
-    Repeated(Entry),
-    // Why the entry changes nothing, and the entry that makes it so when there is one.
-    NoEffect(&'static str, Option<Entry>),
-    Conflict(By),
-}
-
-pub(crate) enum By {
-    Entry(Entry),
-    // Another keyword's entry, and what it makes the member.
-    Implied(Entry, &'static str),
-    Context(&'static str),
-}
+// A diagnostic on the entry applied, and the entry of another keyword that implies it when there
+// is one.
+type Found = Option<(TypeErrorKind, Option<Entry>)>;
 
 pub(crate) struct MethodContext {
     is_class_method: bool,
@@ -119,7 +121,9 @@ pub(crate) trait Keyword: Print + HasMemberKeyword + Sized {
 
     // What the entry says of its keyword, the same for two entries that say the same: nothing for
     // `Not Name`, the value for `Name = value`.
-    fn said(&self) -> Option<String>;
+    fn said(&self) -> Option<String> {
+        said_as_written(self)
+    }
 
     // The entry's place among those of other keywords: after each one its meaning depends on.
     fn rank(&self) -> u8;
@@ -135,23 +139,30 @@ pub(crate) trait Keyword: Print + HasMemberKeyword + Sized {
         firsts: &Firsts<Self>,
         context: &Self::Context,
         value: &mut Self::Value,
-    ) -> Option<Finding>;
+    ) -> Found;
 }
 
-fn put<T>(place: &mut T, it: T) -> Option<Finding> {
+fn put<T>(place: &mut T, it: T) -> Found {
     *place = it;
     None
 }
 
-fn written<K: Keyword>(entry: &WithRange<K>) -> Entry {
-    WithRange::new(entry.it.print(), entry.range)
+fn unused(entry: &impl Print, reason: &'static str) -> TypeErrorKind {
+    let entry = entry.print();
+    TypeErrorKind::KeywordWithoutEffect { entry, reason }
 }
 
-// What `entry` says of its keyword when its value is compared as written.
+fn conflict(entry: &impl Print, with: String) -> TypeErrorKind {
+    let entry = entry.print();
+    TypeErrorKind::KeywordConflict { entry, with }
+}
+
+// What `entry` says of its keyword when its value is compared as written, a string literal as
+// its text.
 fn said_as_written(entry: &impl Print) -> Option<String> {
     let written = entry.print();
     match written.split_once('=') {
-        Some((_, value)) => Some(value.trim_start().to_string()),
+        Some((_, value)) => Some(unquoted(value.trim_start())),
         None => (written.split_whitespace().count() == 1).then(String::new),
     }
 }
@@ -162,7 +173,8 @@ pub(crate) struct Firsts<'a, K>(Vec<&'a WithRange<K>>);
 
 impl<K: Keyword> Firsts<'_, K> {
     fn entry(&self, is: impl Fn(&K) -> bool) -> Option<Entry> {
-        (self.0.iter()).find_map(|entry| is(&entry.it).then(|| written(entry)))
+        let found = self.0.iter().find(|entry| is(&entry.it))?;
+        Some(WithRange::new(found.it.print(), found.range))
     }
 }
 
@@ -177,13 +189,14 @@ fn first_of_each<'a, K: Keyword>(
         match (firsts.iter()).find(|first| keyword(&first.it) == keyword(&entry.it)) {
             None => firsts.push(entry),
             Some(first) => {
-                let finding = if first.it.said() == entry.it.said() {
-                    Finding::Repeated(written(first))
+                let kind = if first.it.said() == entry.it.said() {
+                    unused(&entry.it, "already given")
                 } else {
-                    Finding::Conflict(By::Entry(written(first)))
+                    conflict(&entry.it, format!("'{}'", first.it.print()))
                 };
-                let entry = written(entry);
-                reports.push(Report { entry, finding });
+                let at = entry.range;
+                let because = Some((first.range, "First given here"));
+                reports.push(Report { at, kind, because });
             }
         }
     }
@@ -192,22 +205,23 @@ fn first_of_each<'a, K: Keyword>(
 
 // What the list `entries` means in `context`, with one report for each entry that restates,
 // contradicts or adds nothing.
-fn evaluate<K: Keyword>(
+pub(crate) fn evaluate<K: Keyword>(
     context: &K::Context,
     entries: &[WithRange<K>],
     reports: &mut Vec<Report>,
 ) -> K::Value {
-    let mark = reports.len();
     let firsts = first_of_each(entries, reports);
     let mut ordered = firsts.0.clone();
     ordered.sort_by_key(|entry| entry.it.rank());
     let mut value = K::start(context);
     for entry in ordered {
-        let finding = (entry.it).apply(entry.range, &firsts, context, &mut value);
-        let entry = written(entry);
-        reports.extend(finding.map(|finding| Report { entry, finding }));
+        let found = (entry.it).apply(entry.range, &firsts, context, &mut value);
+        reports.extend(found.map(|(kind, by)| Report {
+            at: entry.range,
+            kind,
+            because: by.map(|by| (by.range, "Implied here")),
+        }));
     }
-    reports[mark..].sort_by_key(|report| report.entry.range);
     value
 }
 
@@ -240,7 +254,6 @@ impl Keyword for cos::MethodKeyword {
             Language(v) => Some(format!("{:?}", bindings::Language::from(&v.value))),
             CodeMode(v) => Some(v.value.print().to_lowercase()),
             PublicList(v) => Some(class_list_text(&v.value.print()).join(",")),
-            SqlName(v) => Some(sql_name(&v.value).unwrap_or_default()),
             _ => said_as_written(self),
         }
     }
@@ -269,9 +282,10 @@ impl Keyword for cos::MethodKeyword {
         firsts: &Firsts<Self>,
         context: &MethodContext,
         value: &mut MethodKeywords,
-    ) -> Option<Finding> {
+    ) -> Found {
         use cos::MethodKeyword::*;
-        let unused = |reason, because| Some(Finding::NoEffect(reason, because));
+        let unused = |reason, because| Some((unused(self, reason), because));
+        let conflict = |with, because| Some((conflict(self, with), because));
         let abstract_ = |reason| unused(reason, firsts.entry(|k| matches!(k, Abstract(_))));
         let by_language = || firsts.entry(|k| matches!(k, Language(_)));
         let foreign = || unused("the method is not written in ObjectScript", by_language());
@@ -284,7 +298,7 @@ impl Keyword for cos::MethodKeyword {
             // procedures." IRIS 2026.2 refuses to compile the class (ERROR #5310), an abstract or
             // tsql method too.
             (SqlProc(flag), _) if flag.is_set() && !context.is_class_method => {
-                Some(Finding::Conflict(By::Context("an instance method")))
+                conflict("an instance method".to_string(), None)
             }
             // Abstract: "An abstract method has no implementation and has no executable code
             // generated for it." Measured on IRIS 2026.2: none is generated for a method
@@ -320,11 +334,13 @@ impl Keyword for cos::MethodKeyword {
             // Measured on IRIS 2026.2: a tsql or ispl method is a stored procedure with or without
             // `SqlProc`, and with `Not SqlProc`.
             (SqlProc(flag), Body::Sql(..)) if !flag.is_set() => {
-                let makes = "the method a stored procedure";
-                let class =
-                    "the class's Language keyword, which makes the method a stored procedure";
-                let by = by_language().map_or(By::Context(class), |by| By::Implied(by, makes));
-                Some(Finding::Conflict(by))
+                let by = by_language();
+                let language = by.as_ref().map(|by| format!("'{}'", by.it));
+                let language = language
+                    .as_deref()
+                    .unwrap_or("the class's Language keyword");
+                let with = format!("{language}, which makes the method a stored procedure");
+                conflict(with, by)
             }
             (SqlProc(flag), Body::ObjectScript { procedure, .. } | Body::Foreign(_, procedure))
                 if flag.is_set() =>
@@ -359,37 +375,17 @@ impl Keyword for cos::QueryKeyword {
     type Context = ();
     type Value = QueryKeywords;
 
-    fn said(&self) -> Option<String> {
-        use cos::QueryKeyword::*;
-        match self {
-            SqlName(Valued { value, .. }) | SqlViewName(Valued { value, .. }) => {
-                Some(sql_name(value).unwrap_or_default())
-            }
-            _ => said_as_written(self),
-        }
-    }
-
     fn rank(&self) -> u8 {
-        use cos::QueryKeyword::*;
-        match self {
-            SqlProc(_) | SqlView(_) => 0,
-            _ => 1,
-        }
+        !matches!(self, Self::SqlProc(_) | Self::SqlView(_)) as u8
     }
 
     fn start(_: &()) -> QueryKeywords {
         QueryKeywords::default()
     }
 
-    fn apply(
-        &self,
-        _: Range,
-        _: &Firsts<Self>,
-        _: &(),
-        value: &mut QueryKeywords,
-    ) -> Option<Finding> {
+    fn apply(&self, _: Range, _: &Firsts<Self>, _: &(), value: &mut QueryKeywords) -> Found {
         use cos::QueryKeyword::*;
-        let unused = |reason| Some(Finding::NoEffect(reason, None));
+        let unused = |reason| Some((unused(self, reason), None));
         match (self, &mut value.procedure, &mut value.view) {
             (SqlProc(flag), procedure, _) if flag.is_set() => {
                 put(procedure, Some(Procedure { name: None }))
@@ -403,47 +399,5 @@ impl Keyword for cos::QueryKeyword {
             (SqlViewName(_), _, None) => unused("without SqlView, IRIS projects no view to name"),
             _ => None,
         }
-    }
-}
-
-// What the keyword list of each method and query of a class means, with the reports of them all.
-#[derive(Default)]
-pub(crate) struct ClassKeywords {
-    methods: HashMap<Range, MethodKeywords>,
-    queries: HashMap<Range, QueryKeywords>,
-    pub reports: Vec<Report>,
-}
-
-impl ClassKeywords {
-    pub(crate) fn of(cls: &ClassDetails) -> Self {
-        let mut class = Self::default();
-        for member in cls.members.all() {
-            let at = member.name.range;
-            match &member.kind {
-                MemberKindSpecificDetails::MethodOrClassMethod(method) => {
-                    let context = MethodContext {
-                        is_class_method: method.is_class_method,
-                        language: cls.keywords.language.unwrap_or(Language::Objectscript),
-                        procedure_block: cls.keywords.procedure_block.unwrap_or(true),
-                    };
-                    let value = evaluate(&context, &method.keywords, &mut class.reports);
-                    class.methods.insert(at, value);
-                }
-                MemberKindSpecificDetails::Query { keywords, .. } => {
-                    let value = evaluate(&(), keywords, &mut class.reports);
-                    class.queries.insert(at, value);
-                }
-                _ => {}
-            }
-        }
-        class
-    }
-
-    pub(crate) fn method(&self, member: &MemberDetails) -> &MethodKeywords {
-        &self.methods[&member.name.range]
-    }
-
-    pub(crate) fn query(&self, member: &MemberDetails) -> &QueryKeywords {
-        &self.queries[&member.name.range]
     }
 }

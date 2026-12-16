@@ -103,7 +103,7 @@ use tygr::{OLC, Parse, Print};
 
 use crate::{
     bindings::{Diagnostic, InlayHint, Location, MemberInfo, Position, Style},
-    check::{WorkspaceEnv, keywords::ClassKeywords},
+    check::WorkspaceEnv,
     cos::Routine,
     details::{ClassDetails, MemberDetails, MemberKindSpecificDetails, WithRange, with_range_name},
 };
@@ -839,8 +839,7 @@ impl WorkspaceStruct {
             selection_range: details.name.range,
         };
         let members = details.members.in_order().into_iter();
-        let keywords = ClassKeywords::of(&details);
-        let symbols = members.map(|member| member_symbol(member, &keywords));
+        let symbols = members.map(|member| member_symbol(member, &details));
         Some((root, symbols.collect()))
     }
 
@@ -1651,13 +1650,13 @@ impl Workspace {
                     .declared_at(location.range)
                     .map(|m| MemberInfo {
                         uri: Some(location.uri.clone()),
-                        ..MemberInfo::of(m, &ClassKeywords::of(&target))
+                        ..MemberInfo::of(m, &target)
                     });
             }
         }
         Some(MemberInfo {
             uri: Some(uri),
-            ..MemberInfo::of(member, &ClassKeywords::of(&details))
+            ..MemberInfo::of(member, &details)
         })
     }
 
@@ -1700,8 +1699,8 @@ fn include_names(names: &HashSet<String>) -> HashSet<Name> {
 // A member as a `documentSymbol` entry, with the keyword it is declared with.
 type MemberSymbol = (bindings::SymbolInfo, &'static str);
 
-fn member_symbol(member: &WithRange<MemberDetails>, keywords: &ClassKeywords) -> MemberSymbol {
-    let kind = bindings::MemberKind::of(member, keywords);
+fn member_symbol(member: &WithRange<MemberDetails>, cls: &ClassDetails) -> MemberSymbol {
+    let kind = bindings::MemberKind::of(member, cls);
     let symbol = bindings::SymbolInfo {
         name: member.it.name.to_string(),
         kind: bindings::member_kind_to_symbol_kind(&kind),
@@ -3199,10 +3198,9 @@ SELECT 1
             "Class T.I Extends %Persistent\n{\nProperty Name As %String;\nProperty Age As %Integer;\nProperty Tags As list Of %String;\nIndex Full On (Name As Exact, Tags(ELEMENTS)) [ Data = (Name, Age), Condition = {Age > 5}, SqlName = FULL_IDX, Internal, Unique, Type = bitslice ];\nIndex Ext [ Extent ];\n}\n",
         )
         .unwrap();
-        let keywords = ClassKeywords::of(&details);
         let index = |name| details.member(details::MemberNs::Index, name).unwrap();
         let bindings::MemberKind::Index(full) =
-            bindings::MemberInfo::of(index("Full"), &keywords).kind
+            bindings::MemberInfo::of(index("Full"), &details).kind
         else {
             panic!()
         };
@@ -3226,7 +3224,7 @@ SELECT 1
         assert_eq!(full.type_, Some(bindings::IndexType::Bitslice));
         assert!(full.internal && full.unique && !full.primary_key && !full.id_key && !full.extent);
         let bindings::MemberKind::Index(ext) =
-            bindings::MemberInfo::of(index("Ext"), &keywords).kind
+            bindings::MemberInfo::of(index("Ext"), &details).kind
         else {
             panic!()
         };
