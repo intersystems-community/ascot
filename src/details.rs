@@ -788,6 +788,7 @@ impl TryFrom<&str> for ClassDetails {
             .collect();
         let include_range = cls.include().map(|include| olc.range(&include.files));
         let mut keywords = ClassKeywords::default();
+        let mut storage_strategy = "Default".to_string();
         for keyword in typed(cls.keyword_list.as_ref()) {
             use cos::ClassKeyword::*;
             match keyword {
@@ -810,6 +811,7 @@ impl TryFrom<&str> for ClassDetails {
                     keywords.sql_table_name = name.map(|n| WithRange::new(n, olc.range(&v.value)))
                 }
                 SqlRowIdName(v) => keywords.sql_row_id_name = sql_name(&v.value),
+                StorageStrategy(v) => storage_strategy = v.value.print(),
                 _ => {}
             }
         }
@@ -851,6 +853,14 @@ impl TryFrom<&str> for ClassDetails {
             let type_names = type_names(&member, &olc);
             let final_ = is_final(&member);
             let (name, deprecated, keyword_issues) = header(&member, &olc);
+            // Measured on IRIS 2026.2: the class keyword wins over the storage definition's, and
+            // the definition `StorageStrategy` names, `Default` without it, is the one that counts.
+            if let cos::Member::Storage(storage) = &*member
+                && name.it == storage_strategy
+                && keywords.sql_row_id_name.is_none()
+            {
+                keywords.sql_row_id_name = storage.text("SqlRowIdName");
+            }
             let kind = process_member(&olc, src, member);
             members.insert(WithRange {
                 it: MemberDetails {
