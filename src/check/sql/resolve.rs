@@ -7,16 +7,17 @@
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::bindings::{self, Cardinality, CollectionKind, Location, MemberKind};
-use crate::check::env::{Class, CodeEnv, WorkspaceEnv};
+use crate::check::env::{Class, CodeEnv, Methods, WorkspaceEnv};
 use crate::check::errors::{
     ArgCount, SqlMemberKind, SqlProcedureUse, Suggestions, TypeError, TypeErrorKind,
 };
 use crate::check::flow::Flow;
 use crate::check::top_similar;
-use crate::check::types::{ClsOrIns, Ty};
+use crate::check::types::{ClassTy, ClsOrIns, Ty};
 use crate::details::{ClassDetails, MemberKindSpecificDetails, MemberNs, Positions};
 use crate::{DocKind, sql_schema};
 
@@ -56,6 +57,8 @@ pub(crate) struct ProcInfo {
     pub is_query: bool,
     pub takes: usize,
     pub variadic: bool,
+    // The class declaring it and its name there.
+    pub member: (String, String),
 }
 
 // What the workspace's classes project, by upper-cased schema and name.
@@ -145,14 +148,15 @@ fn claimed(claims: &[Projected]) -> Lookup<Option<ProcInfo>> {
     match claims {
         [only] => match &only.what {
             What::Procedure {
+                member,
                 is_query,
                 takes,
                 variadic,
-                ..
             } => Lookup::Found(takes.map(|takes| ProcInfo {
                 is_query: *is_query,
                 takes,
                 variadic: *variadic,
+                member: (only.cls.clone(), member.clone()),
             })),
             _ => Lookup::Missing,
         },
@@ -911,12 +915,24 @@ impl Resolver for Checker<'_, '_> {
         schemas
     }
 
-    fn table(&self, schema: &str, table: &str) -> Lookup<Option<Columns>> {
+    fn table(&self, schema: &str, table: &str, at: &Range<usize>) -> Lookup<Option<Columns>> {
+        if let Lookup::Found(Some(cls)) = self.code.table_class(schema, table) {
+            (self.code).named_class(&cls, self.code.span(at.start, at.end));
+        }
         self.code.sql_table(schema, table)
     }
 
-    fn procedure(&self, schema: &str, name: &str) -> Lookup<Option<ProcInfo>> {
-        self.code.sql_procedure(schema, name)
+    fn procedure(&self, schema: &str, name: &str, at: &Range<usize>) -> Lookup<Option<ProcInfo>> {
+        let found = self.code.sql_procedure(schema, name);
+        if let Lookup::Found(Some(procedure)) = &found
+            && !procedure.is_query
+        {
+            let (cls, method) = &procedure.member;
+            let declaring = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.clone())));
+            let range = self.code.span(at.start, at.end);
+            let _ = self.code.find_mem::<Methods>(&declaring, method, range);
+        }
+        found
     }
 
     fn names(&self, procedures: bool) -> Vec<(String, String)> {
@@ -976,7 +992,7 @@ fn nearest(check: &dyn Resolver, name: &Name, schemas: &[String], procedures: bo
 pub(super) fn table(check: &dyn Resolver, name: &Name) -> Option<Columns> {
     let (schemas, table) = qualified(check, &name.parts, name.range.start)?;
     let written = name.parts.join(".");
-    match search(&schemas, |schema| check.table(schema, &table)) {
+    match search(&schemas, |schema| check.table(schema, &table, &name.range)) {
         Lookup::Found(columns) => columns,
         Lookup::Missing => {
             let suggestions = nearest(check, name, &schemas, false);
@@ -1009,7 +1025,7 @@ pub(super) fn call(check: &dyn Resolver, name: &Name, args: usize, used: SqlProc
         schemas.clear();
     }
     // IRIS 2026.2 tries a `CALL` in the path's schemas and one more; here, in all of them.
-    let kind = match search(&schemas, |schema| check.procedure(schema, &procedure)) {
+    let kind = match search(&schemas, |s| check.procedure(s, &procedure, &name.range)) {
         Lookup::Missing => TypeErrorKind::SqlProcedureNotFound {
             name: written,
             used,
