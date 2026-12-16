@@ -4914,6 +4914,8 @@ pub(crate) fn check_cls(
         for written in &member.type_names {
             let name = env.base.qualify_class_name(&written.it, Some(&cls.name.it));
             let known = env.base.check_declared_class(&name, written.range);
+            // "Do not use the %Collection classes directly as the type of a property." (IRIS
+            // documentation, Defining Collection Properties, KEY=GOBJ_propcoll)
             if known
                 && matches!(
                     &member.kind,
