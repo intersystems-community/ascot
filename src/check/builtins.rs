@@ -1102,14 +1102,8 @@ impl CheckExprInner for cos::BitLogicOperand {
         match self {
             cos::BitLogicOperand::Paren(exp) => exp.to_power_ty(env, flow),
             cos::BitLogicOperand::Property { member, args } => {
-                let obj = super::PropertyTy::Value(env.this_ty(flow));
-                super::defined(super::check_member_ref(
-                    obj,
-                    member.deref(),
-                    args.as_ref(),
-                    env,
-                    flow,
-                )?)
+                let member = super::check_own_member(member.deref(), args.as_ref(), env, flow)?;
+                super::defined(member)
             }
             // An undefined operand is an empty bit string.
             cos::BitLogicOperand::Variable(var) => match var.as_local(env, flow)? {
