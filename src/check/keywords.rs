@@ -186,7 +186,7 @@ impl Slot<bool> {
 }
 
 // The keywords the value has no part for, by name in lowercase: whether the entry negates the
-// keyword, and its value without blanks.
+// keyword, and its value.
 #[derive(Default)]
 struct Others(HashMap<String, Slot<(bool, String)>>);
 
@@ -199,7 +199,7 @@ impl Others {
             (Some("not"), Some(keyword)) => (true, keyword),
             (keyword, _) => (false, keyword.unwrap_or_default()),
         };
-        let said = (negated, value.split_whitespace().collect());
+        let said = (negated, value.trim().to_string());
         let slot = self.0.entry(keyword.to_string()).or_default();
         slot.fix(said, entry)
     }
@@ -337,6 +337,11 @@ fn concrete(state: MethodState, reports: &mut Vec<Report>) -> Body {
         name: state.sql_name.value().cloned().flatten(),
     };
     let asked = state.sql_proc.value() == Some(&true);
+    if asked && !state.is_class_method {
+        // SqlProc: "Only class methods (not instance methods) can be called as SQL stored
+        // procedures." IRIS 2026.2 refuses to compile the class (ERROR #5310), a tsql one too.
+        reports.extend(state.sql_proc.on_instance_method());
+    }
     let procedure = if is_sql {
         // Measured on IRIS 2026.2: a tsql or ispl method is a stored procedure with or without
         // `SqlProc`, and with `Not SqlProc`.
@@ -350,15 +355,10 @@ fn concrete(state: MethodState, reports: &mut Vec<Report>) -> Body {
             });
         }
         Some(named())
-    } else if asked && !state.is_class_method {
-        // SqlProc: "Only class methods (not instance methods) can be called as SQL stored
-        // procedures." IRIS 2026.2 refuses to compile the class (ERROR #5310).
-        reports.extend(state.sql_proc.on_instance_method());
-        None
     } else {
-        asked.then(named)
+        (asked && state.is_class_method).then(named)
     };
-    if procedure.is_none() {
+    if procedure.is_none() && !asked {
         // SqlName: "Applies only if this method is projected as an SQL stored procedure."
         let unnamed = "without SqlProc, IRIS projects no stored procedure to name";
         reports.extend(state.sql_name.unused(unnamed, None));
