@@ -416,19 +416,19 @@ type_error_kinds! {
     /// relationship names it says: "This must be a persistent class." Make the class persistent.
     ///
     /// ```objectscript
-    /// Class Demo.Order Extends %Persistent
+    /// Class Demo.Invoice Extends %Persistent
     /// {
     ///
-    /// Relationship Lines As Demo.OrderLine [ Cardinality = many, Inverse = Order ]; //! A5713
+    /// Relationship Lines As Demo.InvoiceLine [ Cardinality = many, Inverse = Invoice ]; //! A5713
     ///
     /// }
     /// ```
     ///
     /// ```objectscript
-    /// Class Demo.OrderLine Extends %RegisteredObject
+    /// Class Demo.InvoiceLine Extends %RegisteredObject
     /// {
     ///
-    /// Relationship Order As Demo.Order [ Cardinality = one, Inverse = Lines ];
+    /// Relationship Invoice As Demo.Invoice [ Cardinality = one, Inverse = Lines ];
     ///
     /// }
     /// ```
