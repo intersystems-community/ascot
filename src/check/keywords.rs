@@ -158,7 +158,7 @@ fn conflict(entry: &impl Print, with: String) -> TypeErrorKind {
 }
 
 // What `entry` says of its keyword when its value is compared as written, a string literal as
-// its text.
+// its text. Measured on IRIS 2026.2: `Name = "value"` is stored as `Name = value`.
 fn said_as_written(entry: &impl Print) -> Option<String> {
     let written = entry.print();
     match written.split_once('=') {
