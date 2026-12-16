@@ -849,7 +849,7 @@ impl TryFrom<&str> for ClassDetails {
                 && name.it == storage_strategy
                 && keywords.sql_row_id_name.is_none()
             {
-                keywords.sql_row_id_name = storage.element("SqlRowIdName");
+                keywords.sql_row_id_name = storage.text("SqlRowIdName");
             }
             let kind = process_member(&olc, src, member, class_procedure_block);
             members.insert(WithRange {
