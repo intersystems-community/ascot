@@ -261,13 +261,10 @@ impl<'a> WorkspaceEnv<'a> {
                 Some(Class::Unknown(_)) | None => continue,
             };
             for (name, query) in super::projected_names(&info) {
+                // IRIS 2026.2, measured: a class compiles with two views of one name.
+                let mut twice = |q| queries.contains(q) || !views.insert(name.to_ascii_uppercase());
                 let at = match query {
-                    // IRIS 2026.2, measured: a class compiles with two views of one name.
-                    Some(query)
-                        if queries.contains(query) || !views.insert(name.to_ascii_uppercase()) =>
-                    {
-                        continue;
-                    }
+                    Some(query) if twice(query) => continue,
                     // IRIS 2026.2, measured: a view takes its name whatever the type of its class.
                     Some(query) => details.members.query.get(query).map(|m| m.name.range),
                     None if origin != cls || self.projects_table(cls) == Some(false) => continue,
@@ -789,13 +786,10 @@ impl<'a> WorkspaceEnv<'a> {
         let schema = sql_schema(name.rsplit_once('.').map_or("User", |(package, _)| package));
         let inherits = |other: &str| self.ancestry(other).any(|(ancestor, _)| ancestor == *name);
         let mut taken = vec![];
-        for (procedures, mine) in [
-            (false, self.sql_tables(name)),
-            (true, self.sql_members(name)),
-        ] {
+        let mine = [self.sql_tables(name), self.sql_members(name)];
+        for (procedures, mine) in [false, true].into_iter().zip(mine) {
             let mut seen = HashSet::new();
-            // Only a name taken for sure has the index built, which asks for every class's
-            // ancestors.
+            // Only a name taken for sure has the index built: that asks for every class's ancestors.
             let once =
                 |claim: &&Projected| claim.sure && seen.insert(key(&schema, &claim.sql_name));
             for claim in mine.iter().filter(once) {
