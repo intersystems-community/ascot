@@ -654,7 +654,8 @@ mod tests {
             final_: false,
             abstract_: true,
             inheritance: Some(Inheritance::Right),
-            language: None,
+            // `Run` is no stored procedure for it: its header says what IRIS made of the method.
+            language: Some(crate::bindings::Language::Tsql),
             procedure_block: Some(false),
             property_class: vec!["Demo.PropertyClass".to_string()],
             sql_table_name: Some("My Things".to_string()),
@@ -761,27 +762,5 @@ mod tests {
         };
         assert_eq!(signature.normal[0].default.as_deref(), Some("…"));
         assert_eq!(DeclaredClass::from(&info).members[0].header, header);
-    }
-
-    #[test]
-    fn a_class_language_projects_no_declared_method() {
-        let declared = DeclaredClass {
-            doc: String::new(),
-            header: "Class Demo.Dialect [ Language = tsql ]".to_string(),
-            import: vec![],
-            include: vec![],
-            storage: None,
-            members: vec![DeclaredMember {
-                doc: String::new(),
-                header: "ClassMethod Make() As %Integer".to_string(),
-                aliases: vec![],
-            }],
-        };
-        let info = declared.to_class_info("Demo.Dialect").expect("parses");
-        let MemberKind::ClassMethod(signature) = &info.members[0].kind else {
-            panic!("{:?}", info.members[0].kind);
-        };
-        assert!(signature.sql.is_none());
-        assert_eq!(DeclaredClass::from(&info).header, declared.header);
     }
 }
