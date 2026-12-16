@@ -1059,7 +1059,11 @@ fn process_member(
                         match keyword {
                             cos::QueryKeyword::SqlProc(flag) => sql.procedure = flag.is_set(),
                             cos::QueryKeyword::SqlName(v) => sql.name = sql_name(&v.value),
-                            cos::QueryKeyword::SqlView(flag) => sql.view = flag.is_set(),
+                            // IRIS 2026.2, measured: no view of a class query without text,
+                            // whatever its type (ERROR #5263).
+                            cos::QueryKeyword::SqlView(flag) => {
+                                sql.view = flag.is_set() && query.has_text()
+                            }
                             cos::QueryKeyword::SqlViewName(v) => sql.view_name = sql_name(&v.value),
                             _ => {}
                         }

@@ -4918,7 +4918,7 @@ pub(crate) fn check_cls(
             Location::new(env.uri().to_string(), kept.range),
         )));
     }
-    let duplicated = env.base.duplicated_procedures(cls, env.uri());
+    let duplicated = env.base.taken_sql_names(cls, env.uri());
     diagnostics.extend(duplicated.into_iter().map(Diagnostic::from));
     let style = env.base.style();
     // IRIS lays the methods out in name order, and an offset in one that is no procedure block

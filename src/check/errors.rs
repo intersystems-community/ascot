@@ -3289,8 +3289,9 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Class '{name}' is also declared in {other_uri}"]
     DuplicateClassName { name: String, other_uri: String },
-    /// Two class methods or class queries marked `SqlProc` project a stored procedure under one
-    /// name in one schema. The name is `Class_Member`, or the member's `SqlName` instead, and a
+    /// Two class methods or class queries take one SQL name in one schema: a member marked
+    /// `SqlProc`, and a class query without it too, as in the second example, although SQL cannot
+    /// call that one. The name is `Class_Member`, or the member's `SqlName` instead, and a
     /// subclass projects each member it inherits as `Subclass_Member`. SQL ignores letter case in
     /// these names. IRIS refuses to compile the class (`ERROR #5083` in the example). When the two
     /// are in different classes, IRIS refuses the one it compiles second. When two methods of one
@@ -3301,6 +3302,13 @@ type_error_kinds! {
     /// In one class, the later declaration is marked, or the class's name when both are inherited.
     /// In two classes, both are marked. A member that may project no procedure is not counted, such
     /// as a method generator or a member of a class that is not in the workspace.
+    ///
+    /// Tables and views share names of their own. A persistent class takes its `SqlTableName`, else
+    /// its own name, for its table; a class query marked `SqlView` takes its `SqlViewName`, else
+    /// its own name, and a subclass takes each view it inherits again. IRIS refuses the class that
+    /// finds the name taken (`ERROR #5523` for its table, `ERROR #5521` for its view as in the
+    /// third example); compiling two classes together, it may accept both and project one view
+    /// only. The class's name is marked for its table or a view it inherits.
     ///
     /// ```objectscript
     /// Class Demo.Invoice
@@ -3318,9 +3326,38 @@ type_error_kinds! {
     ///
     /// }
     /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Shipment
+    /// {
+    ///
+    /// Query Pending() As %SQLQuery
+    /// {
+    /// SELECT 1 AS Parcels
+    /// }
+    ///
+    /// ClassMethod Waiting() As %Integer [ SqlName = Shipment_Pending, SqlProc ] //! A8823
+    /// {
+    ///     Quit 1
+    /// }
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Parcel Extends %Persistent
+    /// {
+    ///
+    /// Query Parcel() As %SQLQuery [ SqlView ] //! A8823
+    /// {
+    /// SELECT 1 AS Weight
+    /// }
+    ///
+    /// }
+    /// ```
     #[code = "A8823"]
     #[severity = Error]
-    #[message = "Stored procedure '{name}' is also projected from {kind} '{other}'"]
+    #[message = "The SQL name '{name}' is already taken by {kind} '{other}'"]
     SqlProcedureNameDuplicated { name: String, kind: SqlMemberKind, other: String },
     /// A method body, or an argument default in `{braces}`, does not parse. When the body does not
     /// parse, ascot checks nothing in it. IRIS refuses to compile the class
@@ -3861,10 +3898,11 @@ impl std::fmt::Display for SqlProcedureUse {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SqlMemberKind {
     Method,
     Query,
+    Class,
 }
 
 impl std::fmt::Display for SqlMemberKind {
@@ -3872,6 +3910,7 @@ impl std::fmt::Display for SqlMemberKind {
         f.write_str(match self {
             SqlMemberKind::Method => "method",
             SqlMemberKind::Query => "class query",
+            SqlMemberKind::Class => "class",
         })
     }
 }
@@ -4176,7 +4215,7 @@ impl TypeError {
             TypeErrorKind::SqlProcedureNameDuplicated { name, kind, other },
             range,
             projected
-                .map(|location| related(location, "Also projected here"))
+                .map(|location| related(location, "Taken here"))
                 .unwrap_or_default(),
         )
     }
