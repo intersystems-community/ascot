@@ -237,6 +237,45 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Cannot find class '{cls}' in the workspace or on the IRIS instance"]
     CannotFindClass { cls: String },
+    /// A class name written without a package is looked for in the package of the class that
+    /// writes it and in the packages that class imports. Here more than one of them has a class
+    /// of that name. IRIS refuses to compile the class: `Class name conflict` (`MPP5070` or
+    /// `ERROR #5070`) for a `##class()`, a formal argument or a return type, and `ERROR #5373` for
+    /// a property type or a superclass. Write the name with its package.
+    ///
+    /// ```objectscript
+    /// Class Demo.Shop.Account Extends %RegisteredObject
+    /// {
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Bank.Account Extends %RegisteredObject
+    /// {
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Import (Demo.Shop, Demo.Bank)
+    ///
+    /// Class Demo.AmbiguousClassName
+    /// {
+    ///
+    /// Property Owner As Account; //! A8062
+    ///
+    /// ClassMethod Open() As %RegisteredObject
+    /// {
+    ///     Quit ##class(Account).%New() //! A8062
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A8062"]
+    #[severity = Error]
+    #[message = "Class name '{name}' is ambiguous: {classes}"]
+    AmbiguousClassName { name: String, classes: String },
     /// A property, formal argument, return type or `Extends` names a class that is neither in the
     /// workspace nor on the IRIS instance. IRIS refuses to compile the class (`ERROR #5373`). Fix
     /// the name, or open the class's file in the workspace. Without an IRIS instance
