@@ -495,8 +495,11 @@ impl DeclaredClass {
 
     /// What a live instance would report for this class, or `None` if its source doesn't parse.
     pub fn to_class_info(&self, name: &str) -> Option<ClassInfo> {
-        let details = ClassDetails::try_from(self.source().as_str()).ok()?;
+        let mut details = ClassDetails::try_from(self.source().as_str()).ok()?;
+        // A header says what IRIS made of the member's keywords, the class's language included.
+        let language = details.keywords.language.take();
         let mut info = ClassInfo::from(&details);
+        info.language = language;
         info.name = name.to_string();
         info.storage = self.storage.clone();
         for member in &mut info.members {
@@ -758,5 +761,27 @@ mod tests {
         };
         assert_eq!(signature.normal[0].default.as_deref(), Some("…"));
         assert_eq!(DeclaredClass::from(&info).members[0].header, header);
+    }
+
+    #[test]
+    fn a_class_language_projects_no_declared_method() {
+        let declared = DeclaredClass {
+            doc: String::new(),
+            header: "Class Demo.Dialect [ Language = tsql ]".to_string(),
+            import: vec![],
+            include: vec![],
+            storage: None,
+            members: vec![DeclaredMember {
+                doc: String::new(),
+                header: "ClassMethod Make() As %Integer".to_string(),
+                aliases: vec![],
+            }],
+        };
+        let info = declared.to_class_info("Demo.Dialect").expect("parses");
+        let MemberKind::ClassMethod(signature) = &info.members[0].kind else {
+            panic!("{:?}", info.members[0].kind);
+        };
+        assert!(signature.sql.is_none());
+        assert_eq!(DeclaredClass::from(&info).header, declared.header);
     }
 }
