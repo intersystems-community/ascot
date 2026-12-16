@@ -1012,6 +1012,13 @@ impl<'a> WorkspaceEnv<'a> {
             }
             return Ok(Member::undeclared(N::Ty::default()));
         };
+        // Measured on IRIS 2026.2: `string.#NAME` is `$Parameter(string, "NAME")`.
+        if N::NS == MemberNs::Parameter
+            && matches!(obj, ClsOrIns::Ins(cls) if self.is_datatype(&cls.name) == Some(true))
+        {
+            self.add_soft_error(TypeErrorKind::ParameterOfString.into(), range);
+            return Ok(Member::undeclared(N::Ty::default()));
+        }
         if let Some(found) = self.lookup_mem::<N>(ty, &mem, range)? {
             return Ok(found);
         }
