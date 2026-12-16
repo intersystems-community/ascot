@@ -1,6 +1,6 @@
 //! What the keyword list of a method or class query means. Checking a list is evaluating it:
-//! each entry fixes a part of the meaning, and one that contradicts or adds nothing to what the
-//! entries before it fixed is reported. The quoted sentences are the keyword's page in the Class
+//! each entry is put into the meaning of the entries it depends on, and one that contradicts that
+//! meaning or adds nothing to it is reported. The quoted sentences are the keyword's page in the Class
 //! Definition Syntax and Keyword Reference (docs.intersystems.com).
 
 use std::collections::HashMap;
@@ -65,6 +65,7 @@ pub(crate) enum Foreign {
     Mvbasic,
 }
 
+#[derive(Default)]
 pub(crate) struct QueryKeywords {
     pub procedure: Option<Procedure>,
     pub view: Option<View>,
@@ -102,57 +103,44 @@ pub(crate) enum By {
     Context(&'static str),
 }
 
-// A part of the meaning: open, or fixed by the entry beside its value.
-struct Slot<T>(Option<(T, Entry)>);
-
-impl<T> Default for Slot<T> {
-    fn default() -> Self {
-        Self(None)
-    }
+pub(crate) struct MethodContext {
+    is_class_method: bool,
+    // Language: "If you omit this keyword, the language specified by the class-level Language
+    // keyword is used."
+    language: Language,
+    // ProcedureBlock: "If you omit this keyword, the value of the class-level ProcedureBlock
+    // keyword is used."
+    procedure_block: bool,
 }
 
-impl<T> Slot<T> {
-    fn fix(&mut self, value: T, entry: Entry) -> Option<Report> {
-        self.0 = Some((value, entry));
-        None
-    }
-}
-
-impl<T> Slot<T> {
-    fn value(&self) -> Option<&T> {
-        self.0.as_ref().map(|(value, _)| value)
-    }
-
-    fn entry(&self) -> Option<Entry> {
-        self.0.as_ref().map(|(_, entry)| entry.clone())
-    }
-
-    fn report(&self, finding: Finding) -> Option<Report> {
-        let (_, entry) = self.0.as_ref()?;
-        Some(Report {
-            entry: entry.clone(),
-            finding,
-        })
-    }
-
-    fn unused(&self, reason: &'static str, because: Option<Entry>) -> Option<Report> {
-        self.report(Finding::NoEffect(reason, because))
-    }
-}
-
-pub(crate) trait Keyword: Print + HasMemberKeyword {
-    type State;
+pub(crate) trait Keyword: Print + HasMemberKeyword + Sized {
+    type Context;
     type Value;
 
     // What the entry says in a form two entries of the keyword share when they say the same, when
     // the entry as written is not that form.
     fn normal(&self) -> Option<String>;
 
-    // Fixes what the entry says in `state`.
-    fn fix(&self, entry: Entry, state: &mut Self::State) -> Option<Report>;
+    // The entry's place among those of other keywords: after each one its meaning depends on.
+    fn rank(&self) -> u8;
 
-    // The value of a state no entry is left to change, with a report for each entry of no use.
-    fn close(state: Self::State, reports: &mut Vec<Report>) -> Self::Value;
+    // What the empty list means.
+    fn start(context: &Self::Context) -> Self::Value;
+
+    // Puts the entry, written at `at`, into `value`, or finds that the value has no place for it
+    // or contradicts it.
+    fn apply(
+        &self,
+        at: Range,
+        firsts: &Firsts<Self>,
+        context: &Self::Context,
+        value: &mut Self::Value,
+    ) -> Option<Finding>;
+}
+
+fn put<T>(place: &mut T, it: T) -> Option<Finding> {
+    *place = it;
+    None
 }
 
 fn written<K: Keyword>(entry: &WithRange<K>) -> Entry {
@@ -170,7 +158,13 @@ fn said<K: Keyword>(entry: &K) -> Option<String> {
 
 // The list as IRIS reads it. Measured on IRIS 2026.2: the first of a repeated keyword is the one
 // in force.
-struct Firsts<'a, K>(Vec<&'a WithRange<K>>);
+pub(crate) struct Firsts<'a, K>(Vec<&'a WithRange<K>>);
+
+impl<K: Keyword> Firsts<'_, K> {
+    fn entry(&self, is: impl Fn(&K) -> bool) -> Option<Entry> {
+        (self.0.iter()).find_map(|entry| is(&entry.it).then(|| written(entry)))
+    }
+}
 
 // The first entry of each keyword in `entries`, with a report for each later one.
 fn first_of_each<'a, K: Keyword>(
@@ -196,37 +190,47 @@ fn first_of_each<'a, K: Keyword>(
     Firsts(firsts)
 }
 
-// What the list `entries` means from `start`, with one report for each entry that restates,
+// What the list `entries` means in `context`, with one report for each entry that restates,
 // contradicts or adds nothing.
 fn evaluate<K: Keyword>(
-    mut start: K::State,
+    context: &K::Context,
     entries: &[WithRange<K>],
     reports: &mut Vec<Report>,
 ) -> K::Value {
-    for entry in first_of_each(entries, reports).0 {
-        reports.extend(entry.it.fix(written(entry), &mut start));
+    let mark = reports.len();
+    let firsts = first_of_each(entries, reports);
+    let mut ordered = firsts.0.clone();
+    ordered.sort_by_key(|entry| entry.it.rank());
+    let mut value = K::start(context);
+    for entry in ordered {
+        let finding = (entry.it).apply(entry.range, &firsts, context, &mut value);
+        let entry = written(entry);
+        reports.extend(finding.map(|finding| Report { entry, finding }));
     }
-    K::close(start, reports)
+    reports[mark..].sort_by_key(|report| report.entry.range);
+    value
 }
 
-#[derive(Default)]
-pub(crate) struct MethodState {
-    is_class_method: bool,
-    class_language: Option<Language>,
-    class_procedure_block: bool,
-    language: Slot<Language>,
-    abstract_: Slot<bool>,
-    private: Slot<bool>,
-    mode: Slot<cos::CodeMode>,
-    block: Slot<bool>,
-    public_list: Slot<Vec<String>>,
-    sql_proc: Slot<bool>,
-    sql_name: Slot<Option<String>>,
-    external_proc_name: Slot<String>,
+impl Body {
+    // The body of a method written in `language` whose keyword list says nothing more.
+    fn of(language: Language, context: &MethodContext) -> Self {
+        match language {
+            Language::Objectscript => Body::ObjectScript {
+                mode: None,
+                block: context.procedure_block.then(Vec::new),
+                procedure: None,
+            },
+            Language::Tsql => Body::Sql(Dialect::Tsql, Procedure { name: None }),
+            Language::Ispl => Body::Sql(Dialect::Ispl, Procedure { name: None }),
+            Language::Python => Body::Foreign(Foreign::Python, None),
+            Language::Javascript => Body::Foreign(Foreign::Javascript, None),
+            Language::Mvbasic => Body::Foreign(Foreign::Mvbasic, None),
+        }
+    }
 }
 
 impl Keyword for cos::MethodKeyword {
-    type State = MethodState;
+    type Context = MethodContext;
     type Value = MethodKeywords;
 
     fn normal(&self) -> Option<String> {
@@ -240,134 +244,116 @@ impl Keyword for cos::MethodKeyword {
         }
     }
 
-    fn fix(&self, entry: Entry, state: &mut MethodState) -> Option<Report> {
+    fn rank(&self) -> u8 {
         use cos::MethodKeyword::*;
         match self {
-            Language(v) => state.language.fix((&v.value).into(), entry),
-            Abstract(flag) => state.abstract_.fix(flag.is_set(), entry),
-            Private(flag) => state.private.fix(flag.is_set(), entry),
-            CodeMode(v) => state.mode.fix(v.value.clone(), entry),
-            ProcedureBlock(v) => state.block.fix(v.value.is_set(), entry),
-            PublicList(v) => state
-                .public_list
-                .fix(class_list_text(&v.value.print()), entry),
-            SqlProc(flag) => state.sql_proc.fix(flag.is_set(), entry),
-            SqlName(v) => state.sql_name.fix(sql_name(&v.value), entry),
-            ExternalProcName(v) => state.external_proc_name.fix(v.value.print(), entry),
-            _ => None,
+            Abstract(_) => 0,
+            Language(_) => 1,
+            ProcedureBlock(_) => 2,
+            SqlProc(_) => 3,
+            _ => 4,
         }
     }
 
-    fn close(state: MethodState, reports: &mut Vec<Report>) -> MethodKeywords {
-        let is_private = state.private.value() == Some(&true);
-        let asked = state.sql_proc.value() == Some(&true);
-        if asked && !state.is_class_method {
+    fn start(context: &MethodContext) -> MethodKeywords {
+        MethodKeywords {
+            body: Body::of(context.language, context),
+            is_private: false,
+        }
+    }
+
+    fn apply(
+        &self,
+        at: Range,
+        firsts: &Firsts<Self>,
+        context: &MethodContext,
+        value: &mut MethodKeywords,
+    ) -> Option<Finding> {
+        use cos::MethodKeyword::*;
+        let unused = |reason, because| Some(Finding::NoEffect(reason, because));
+        let abstract_ = |reason| unused(reason, firsts.entry(|k| matches!(k, Abstract(_))));
+        let by_language = || firsts.entry(|k| matches!(k, Language(_)));
+        let foreign = || unused("the method is not written in ObjectScript", by_language());
+        let asked = |k: &Self| matches!(k, SqlProc(flag) if flag.is_set());
+        let unprojected = "an abstract method is not projected";
+        let MethodKeywords { body, is_private } = value;
+        match (self, body) {
+            (Private(flag), _) => put(is_private, flag.is_set()),
             // SqlProc: "Only class methods (not instance methods) can be called as SQL stored
             // procedures." IRIS 2026.2 refuses to compile the class (ERROR #5310), an abstract or
             // tsql method too.
-            let instance = Finding::Conflict(By::Context("an instance method"));
-            reports.extend(state.sql_proc.report(instance));
-        }
-        let body = if state.abstract_.value() == Some(&true) {
+            (SqlProc(flag), _) if flag.is_set() && !context.is_class_method => {
+                Some(Finding::Conflict(By::Context("an instance method")))
+            }
             // Abstract: "An abstract method has no implementation and has no executable code
             // generated for it." Measured on IRIS 2026.2: none is generated for a method
             // generator either, `[ Abstract, SqlProc ]` projects no stored procedure, and an
             // override takes no `ProcedureBlock` from it.
-            let by = || state.abstract_.entry();
-            let unprojected = "an abstract method is not projected";
-            let no_code = "an abstract method has no code";
-            let unused = [
-                (state.sql_proc.unused(unprojected, by()))
-                    .filter(|_| asked && state.is_class_method),
-                state.sql_name.unused(unprojected, by()),
-                state.external_proc_name.unused(unprojected, by()),
-                state.mode.unused(no_code, by()),
-                state.block.unused(no_code, by()),
-                state.public_list.unused(no_code, by()),
-            ];
-            reports.extend(unused.into_iter().flatten());
-            Body::Abstract
-        } else {
-            concrete(state, asked, reports)
-        };
-        MethodKeywords { body, is_private }
-    }
-}
-
-// The body of a method that is not abstract, and for which `SqlProc` `asked`.
-fn concrete(state: MethodState, asked: bool, reports: &mut Vec<Report>) -> Body {
-    // Language: "If you omit this keyword, the language specified by the class-level Language
-    // keyword is used."
-    let language = (state.language.value().copied())
-        .or(state.class_language)
-        .unwrap_or(Language::Objectscript);
-    if matches!(language, Language::Tsql | Language::Ispl) {
-        // Measured on IRIS 2026.2: a tsql or ispl method is a stored procedure with or without
-        // `SqlProc`, and with `Not SqlProc`.
-        if state.sql_proc.value() == Some(&false) {
-            let makes = "the method a stored procedure";
-            let class = "the class's Language keyword, which makes the method a stored procedure";
-            let by = (state.language.entry())
-                .map_or(By::Context(class), |entry| By::Implied(entry, makes));
-            reports.extend(state.sql_proc.report(Finding::Conflict(by)));
-        }
-    } else if !asked {
-        // SqlName: "Applies only if this method is projected as an SQL stored procedure."
-        reports.extend(state.sql_name.unused(UNNAMED, None));
-        // ExternalProcName: "Applies only if the method is projected as a stored procedure."
-        reports.extend(state.external_proc_name.unused(UNNAMED, None));
-    }
-    if language != Language::Objectscript {
-        let by = || state.language.entry();
-        let foreign = "the method is not written in ObjectScript";
-        // PublicList: "Applies only if the method is written in ObjectScript and is a procedure
-        // block."
-        reports.extend(state.public_list.unused(foreign, by()));
-        // ProcedureBlock: "Applies only if the method is written in ObjectScript."
-        reports.extend(state.block.unused(foreign, by()));
-    }
-    let named = || Procedure {
-        name: state.sql_name.value().cloned().flatten(),
-    };
-    let procedure = (asked && state.is_class_method).then(named);
-    match language {
-        Language::Objectscript => {
-            // ProcedureBlock: "If you omit this keyword, the value of the class-level
-            // ProcedureBlock keyword is used."
-            let is_block = (state.block.value().copied()).unwrap_or(state.class_procedure_block);
-            if !is_block {
-                let by = state.block.entry();
-                let plain = "the method is not a procedure block";
-                reports.extend(state.public_list.unused(plain, by));
+            (Abstract(flag), body) if flag.is_set() => put(body, Body::Abstract),
+            (SqlProc(flag), Body::Abstract) if flag.is_set() => abstract_(unprojected),
+            (SqlName(_) | ExternalProcName(_), Body::Abstract) => abstract_(unprojected),
+            (CodeMode(_) | ProcedureBlock(_) | PublicList(_), Body::Abstract) => {
+                abstract_("an abstract method has no code")
             }
-            let names = state.public_list.0.into_iter().flat_map(|(names, entry)| {
-                let names = names.into_iter();
-                names.map(move |name| WithRange::new(name, entry.range))
-            });
-            Body::ObjectScript {
-                mode: state.mode.0.map(|(mode, _)| mode),
-                block: is_block.then(|| names.collect()),
-                procedure,
+            (_, Body::Abstract) => None,
+            (Language(v), body) => put(body, Body::of((&v.value).into(), context)),
+            (CodeMode(v), Body::ObjectScript { mode, .. }) => put(mode, Some(v.value.clone())),
+            (ProcedureBlock(v), Body::ObjectScript { block, .. }) => {
+                put(block, v.value.is_set().then(Vec::new))
             }
+            // ProcedureBlock: "Applies only if the method is written in ObjectScript."
+            (ProcedureBlock(_), _) => foreign(),
+            (PublicList(v), Body::ObjectScript { block, .. }) => match block {
+                Some(names) => {
+                    let list = class_list_text(&v.value.print()).into_iter();
+                    put(names, list.map(|name| WithRange::new(name, at)).collect())
+                }
+                None => {
+                    let by = firsts.entry(|k| matches!(k, ProcedureBlock(_)));
+                    unused("the method is not a procedure block", by)
+                }
+            },
+            // PublicList: "Applies only if the method is written in ObjectScript and is a procedure
+            // block."
+            (PublicList(_), _) => foreign(),
+            // Measured on IRIS 2026.2: a tsql or ispl method is a stored procedure with or without
+            // `SqlProc`, and with `Not SqlProc`.
+            (SqlProc(flag), Body::Sql(..)) if !flag.is_set() => {
+                let makes = "the method a stored procedure";
+                let class =
+                    "the class's Language keyword, which makes the method a stored procedure";
+                let by = by_language().map_or(By::Context(class), |by| By::Implied(by, makes));
+                Some(Finding::Conflict(by))
+            }
+            (SqlProc(flag), Body::ObjectScript { procedure, .. } | Body::Foreign(_, procedure))
+                if flag.is_set() =>
+            {
+                put(procedure, Some(Procedure { name: None }))
+            }
+            (SqlName(v), Body::Sql(_, procedure)) => put(&mut procedure.name, sql_name(&v.value)),
+            (
+                SqlName(v),
+                Body::ObjectScript {
+                    procedure: Some(it),
+                    ..
+                }
+                | Body::Foreign(_, Some(it)),
+            ) => put(&mut it.name, sql_name(&v.value)),
+            // SqlName: "Applies only if this method is projected as an SQL stored procedure."
+            // ExternalProcName: "Applies only if the method is projected as a stored procedure."
+            // An `SqlProc` that is itself reported leaves them unreported.
+            (SqlName(_) | ExternalProcName(_), body)
+                if !matches!(body, Body::Sql(..)) && firsts.entry(asked).is_none() =>
+            {
+                unused(UNNAMED, None)
+            }
+            _ => None,
         }
-        Language::Tsql => Body::Sql(Dialect::Tsql, named()),
-        Language::Ispl => Body::Sql(Dialect::Ispl, named()),
-        Language::Python => Body::Foreign(Foreign::Python, procedure),
-        Language::Javascript => Body::Foreign(Foreign::Javascript, procedure),
-        Language::Mvbasic => Body::Foreign(Foreign::Mvbasic, procedure),
     }
-}
-
-#[derive(Default)]
-pub(crate) struct QueryState {
-    sql_proc: Slot<bool>,
-    sql_name: Slot<Option<String>>,
-    sql_view: Slot<bool>,
-    sql_view_name: Slot<Option<String>>,
 }
 
 impl Keyword for cos::QueryKeyword {
-    type State = QueryState;
+    type Context = ();
     type Value = QueryKeywords;
 
     fn normal(&self) -> Option<String> {
@@ -380,34 +366,40 @@ impl Keyword for cos::QueryKeyword {
         }
     }
 
-    fn fix(&self, entry: Entry, state: &mut QueryState) -> Option<Report> {
+    fn rank(&self) -> u8 {
         use cos::QueryKeyword::*;
         match self {
-            SqlProc(flag) => state.sql_proc.fix(flag.is_set(), entry),
-            SqlName(v) => state.sql_name.fix(sql_name(&v.value), entry),
-            SqlView(flag) => state.sql_view.fix(flag.is_set(), entry),
-            SqlViewName(v) => state.sql_view_name.fix(sql_name(&v.value), entry),
-            _ => None,
+            SqlProc(_) | SqlView(_) => 0,
+            _ => 1,
         }
     }
 
-    fn close(state: QueryState, reports: &mut Vec<Report>) -> QueryKeywords {
-        let procedure = (state.sql_proc.value() == Some(&true)).then(|| Procedure {
-            name: state.sql_name.value().cloned().flatten(),
-        });
-        if procedure.is_none() {
+    fn start(_: &()) -> QueryKeywords {
+        QueryKeywords::default()
+    }
+
+    fn apply(
+        &self,
+        _: Range,
+        _: &Firsts<Self>,
+        _: &(),
+        value: &mut QueryKeywords,
+    ) -> Option<Finding> {
+        use cos::QueryKeyword::*;
+        let unused = |reason| Some(Finding::NoEffect(reason, None));
+        match (self, &mut value.procedure, &mut value.view) {
+            (SqlProc(flag), procedure, _) if flag.is_set() => {
+                put(procedure, Some(Procedure { name: None }))
+            }
+            (SqlName(v), Some(procedure), _) => put(&mut procedure.name, sql_name(&v.value)),
             // SqlName: "Applies only if this query is projected as an SQL stored procedure."
-            reports.extend(state.sql_name.unused(UNNAMED, None));
-        }
-        let view = (state.sql_view.value() == Some(&true)).then(|| View {
-            name: state.sql_view_name.value().cloned().flatten(),
-        });
-        if view.is_none() {
+            (SqlName(_), None, _) => unused(UNNAMED),
+            (SqlView(flag), _, view) if flag.is_set() => put(view, Some(View { name: None })),
+            (SqlViewName(v), _, Some(view)) => put(&mut view.name, sql_name(&v.value)),
             // SqlViewName: "Applies only if this query is projected as an SQL view."
-            let unnamed = "without SqlView, IRIS projects no view to name";
-            reports.extend(state.sql_view_name.unused(unnamed, None));
+            (SqlViewName(_), _, None) => unused("without SqlView, IRIS projects no view to name"),
+            _ => None,
         }
-        QueryKeywords { procedure, view }
     }
 }
 
@@ -426,17 +418,16 @@ impl ClassKeywords {
             let at = member.name.range;
             match &member.kind {
                 MemberKindSpecificDetails::MethodOrClassMethod(method) => {
-                    let start = MethodState {
+                    let context = MethodContext {
                         is_class_method: method.is_class_method,
-                        class_language: cls.keywords.language,
-                        class_procedure_block: cls.keywords.procedure_block.unwrap_or(true),
-                        ..Default::default()
+                        language: cls.keywords.language.unwrap_or(Language::Objectscript),
+                        procedure_block: cls.keywords.procedure_block.unwrap_or(true),
                     };
-                    let value = evaluate(start, &method.keywords, &mut class.reports);
+                    let value = evaluate(&context, &method.keywords, &mut class.reports);
                     class.methods.insert(at, value);
                 }
                 MemberKindSpecificDetails::Query { keywords, .. } => {
-                    let value = evaluate(QueryState::default(), keywords, &mut class.reports);
+                    let value = evaluate(&(), keywords, &mut class.reports);
                     class.queries.insert(at, value);
                 }
                 _ => {}
