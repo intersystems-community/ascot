@@ -65,9 +65,8 @@ pub(crate) struct Index {
     tables: HashMap<(String, String), Vec<Table>>,
     // An explicit `SqlName` of a stored procedure or a class query: the classes declaring it.
     procedures: HashMap<(String, String), Vec<String>>,
-    // Every table or view, and every stored procedure, as declared, with its schema.
+    // Every table or view, as declared, with its schema.
     table_names: Vec<(String, String)>,
-    procedure_names: Vec<(String, String)>,
     names: Names<Member>,
 }
 
@@ -253,48 +252,59 @@ impl<'a> WorkspaceEnv<'a> {
         f(index.as_ref().expect("built above"))
     }
 
-    // The workspace keeps the result until a class document changes: read the indexed classes'
-    // parses here and nothing else.
+    // The workspace keeps the result until a class document changes: read the workspace's
+    // classes and their ancestors here and nothing else.
     fn build_index(&self) -> Index {
-        let mut index = Index::default();
-        for (_, uri) in self.workspace.class_uris() {
-            let Ok(details) = self.workspace.cls_details(&uri) else {
-                continue;
-            };
-            let info = bindings::ClassInfo::from(&*details);
-            let Some((package, short)) = info.name.rsplit_once('.') else {
-                continue;
-            };
-            let schema = sql_schema(package);
-            (index.classes.entry(key(&schema, short)).or_default()).push(info.name.clone());
-            for (name, is_view) in super::projected_names(&info) {
-                let table = if is_view { Table::View } else { Table::Class };
-                (index.tables.entry(key(&schema, name)).or_default())
-                    .push(table(info.name.clone()));
-                index.table_names.push((schema.clone(), name.to_string()));
-            }
-            for m in &info.members {
-                let is_query = matches!(m.kind, MemberKind::Query(_));
-                let taken = |sql: &&bindings::SqlProjection| sql.procedure || is_query;
-                let Some(sql) = super::projection(&m.kind).filter(taken) else {
-                    continue;
-                };
-                if let Some(sql_name) = &sql.name {
-                    (index.procedures.entry(key(&schema, sql_name)).or_default())
-                        .push(info.name.clone());
-                }
-                if !sql.procedure {
-                    continue;
-                }
-                let default = default_procedure_name(short, &m.name);
-                let procedure = sql.name.clone().unwrap_or(default);
-                index.procedure_names.push((schema.clone(), procedure));
-            }
-            for member in self.sql_members(&info.name) {
-                index.names.insert(&schema, member);
-            }
+        let (mut index, mut seen) = (Index::default(), HashSet::new());
+        for (name, _) in self.workspace.class_uris() {
+            self.index_class(&mut index, &mut seen, &name);
         }
         index
+    }
+
+    // A class goes in after its superclasses, as IRIS compiles them: of two declarations taking
+    // one name, IRIS refuses the one it compiles second.
+    fn index_class(&self, index: &mut Index, seen: &mut HashSet<String>, cls: &str) {
+        let Some(Class::Workspace(_, details)) = self.resolve(cls) else {
+            return;
+        };
+        if !seen.insert(cls.to_string()) {
+            return;
+        }
+        for sup in &details.extends {
+            self.index_class(index, seen, &self.qualify_class_name(&sup.it, Some(cls)));
+        }
+        let info = bindings::ClassInfo::from(&*details);
+        let (package, short) = cls.rsplit_once('.').unwrap_or(("User", cls));
+        let schema = sql_schema(package);
+        (index.classes.entry(key(&schema, short)).or_default()).push(info.name.clone());
+        for (name, is_view) in super::projected_names(&info) {
+            let table = if is_view { Table::View } else { Table::Class };
+            (index.tables.entry(key(&schema, name)).or_default()).push(table(info.name.clone()));
+            index.table_names.push((schema.clone(), name.to_string()));
+        }
+        for m in &info.members {
+            let is_query = matches!(m.kind, MemberKind::Query(_));
+            let taken = |sql: &&bindings::SqlProjection| sql.procedure || is_query;
+            let Some(sql) = super::projection(&m.kind).filter(taken) else {
+                continue;
+            };
+            if let Some(sql_name) = &sql.name {
+                (index.procedures.entry(key(&schema, sql_name)).or_default())
+                    .push(info.name.clone());
+            }
+        }
+        for member in self.sql_members(cls) {
+            let name = member.name.clone();
+            if index.names.insert(&schema, member).is_none()
+                && let Some((short, _)) = name.split_once('_')
+            {
+                // A class only IRIS has may take the name as its `Class_Member`.
+                let others = self.iris_members(&format!("{}.{short}", package_of(&schema)), &name);
+                let refused = others.into_iter().map(|other| (key(&schema, &name), other));
+                index.names.refused.extend(refused);
+            }
+        }
     }
 
     // A class with `NoExtent` has no table though its subclass has (IRIS 2026.2).
@@ -499,7 +509,7 @@ impl<'a> WorkspaceEnv<'a> {
     pub(crate) fn sql_names(&self, procedures: bool) -> Vec<(String, String)> {
         self.resolve_uri(DocKind::Cls, crate::SQL_NAMES);
         let names = self.with_index(|index| match procedures {
-            true => index.procedure_names.clone(),
+            true => index.names.order.clone(),
             false => index.table_names.clone(),
         });
         let found = |(schema, name): &(String, String)| match procedures {
@@ -523,7 +533,17 @@ impl<'a> WorkspaceEnv<'a> {
     }
 
     fn resolve_procedure(&self, schema: &str, name: &str) -> Lookup<Option<ProcInfo>> {
-        let claims = self.claims(schema, name, None);
+        self.resolve_uri(DocKind::Cls, crate::SQL_NAMES);
+        let key = key(schema, name);
+        let mut claims = self.with_index(|index| {
+            let refused = (index.names.refused.iter()).filter(|(refused, _)| *refused == key);
+            let held = index.names.held.get(&key).into_iter();
+            Vec::from_iter(held.chain(refused.map(|(_, entry)| entry)).cloned())
+        });
+        // On IRIS, `Class_Member` of the class before the first underscore.
+        if let (true, Some((short, _))) = (claims.is_empty(), name.split_once('_')) {
+            claims = self.iris_members(&format!("{}.{short}", package_of(schema)), name);
+        }
         if !claims.is_empty() {
             return claimed(&claims);
         }
@@ -532,9 +552,19 @@ impl<'a> WorkspaceEnv<'a> {
         };
         self.resolve_uri(DocKind::Cls, &crate::sql_key("proc", schema, name));
         match iris.find_sql_proc(schema, name) {
-            Ok(Some(cls)) => claimed(&self.claims_in(&cls, name)),
+            Ok(Some(cls)) => claimed(&self.iris_members(&cls, name)),
             Ok(None) => Lookup::Missing,
             Err(_) => Lookup::Unconfirmed,
+        }
+    }
+
+    // What `cls` has that takes the stored procedure name, unless the workspace declares the
+    // class: the index has those.
+    fn iris_members(&self, cls: &str, name: &str) -> Vec<Entry<Member>> {
+        if matches!(self.resolve(cls), Some(Class::Workspace(..))) {
+            vec![]
+        } else {
+            self.claims_in(cls, name)
         }
     }
 
