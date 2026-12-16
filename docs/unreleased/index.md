@@ -7,6 +7,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | Code | Message |
 | --- | --- |
 | [A1073](A1073.md) | Label '{label}' is outside this procedure block, which GOTO cannot leave |
+| [A1431](A1431.md) | The IRIS documentation forbids a %Collection class as a property's type: IRIS creates and saves no collection for '{cls}'; declare the property 'As list Of' or 'As array Of' a type |
 | [A1727](A1727.md) | Syntax error {scope}: {detail} |
 | [A1935](A1935.md) | Too many arguments: '{name}' takes {takes}; the statement fails when it runs |
 | [A2357](A2357.md) | '{name}' is not a parameter of {class}{hint} |
@@ -41,6 +42,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A5268](A5268.md) | {function} takes no by-reference argument |
 | [A5272](A5272.md) | Cannot change final {kind} '{name}' of {cls} |
 | [A5431](A5431.md) | A Caché Direct callback raises `<_CALLBACK SYNTAX>`: IRIS has no client to call |
+| [A5491](A5491.md) | A relationship's class must be persistent, and '{cls}' has class type {class_type}, which IRIS refuses (ERROR #{error}) |
 | [A5523](A5523.md) | Too many arguments: the callee takes {takes} |
 | [A5789](A5789.md) | CONTINUE is not within a loop |
 | [A5967](A5967.md) | {source} is incompatible with {target} |
@@ -98,6 +100,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A4718](A4718.md) | Cannot find member '{mem}' in {cls}, an abstract class whose subclass here may have it{suggestions} |
 | [A5156](A5156.md) | ${function} is documented to take at most {documented} argument(s), but was given {given}; IRIS tolerates the extra |
 | [A5579](A5579.md) | Passing {actual} argument to '{name}', which is {wanted} formal argument |
+| [A5713](A5713.md) | The IRIS documentation says "Relationships can only be defined for persistent classes", and '{cls}' is not persistent |
 | [A5718](A5718.md) | Variable '{name}' is assigned but never read |
 | [A6194](A6194.md) | {what} is not documented, though IRIS compiles it |
 | [A6203](A6203.md) | '{entry}' is not a class keyword as written, though IRIS compiles it |

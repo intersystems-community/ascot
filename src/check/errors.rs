@@ -383,6 +383,60 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Only the first superclass passes on its class type; the {class_type} class '{cls}' gives its members only"]
     LaterSuperclassClassType { cls: String, class_type: String },
+    /// A relationship names a class whose class type is not persistent. A relationship connects two
+    /// persistent objects, so IRIS refuses to compile the class: with `ERROR #5491` for a serial,
+    /// datatype, stream or literal class, and with `ERROR #5002` for a dynamic, index or view class.
+    /// Name a persistent class, or declare a property instead: `Property Home As Demo.Address`
+    /// embeds the serial object.
+    ///
+    /// ```objectscript
+    /// Class Demo.Address Extends %SerialObject
+    /// {
+    ///
+    /// Property City As %String;
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Person Extends %Persistent
+    /// {
+    ///
+    /// Relationship Home As Demo.Address [ Cardinality = one, Inverse = Residents ]; //! A5491
+    ///
+    /// }
+    /// ```
+    #[code = "A5491"]
+    #[severity = Error]
+    #[message = "A relationship's class must be persistent, and '{cls}' has class type {class_type}, which IRIS refuses (ERROR #{error})"]
+    RelationshipClassNotPersistent { cls: String, class_type: String, error: u16 },
+    /// A relationship names a class that has no class type, such as one that extends
+    /// `%RegisteredObject` or has no superclass. IRIS compiles it, but the documentation,
+    /// [Defining and Using Relationships](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=GOBJ_relationships),
+    /// says: "Relationships can only be defined for persistent classes." Of the class a
+    /// relationship names it says: "This must be a persistent class." Make the class persistent.
+    ///
+    /// ```objectscript
+    /// Class Demo.Invoice Extends %Persistent
+    /// {
+    ///
+    /// Relationship Lines As Demo.InvoiceLine [ Cardinality = many, Inverse = Invoice ]; //! A5713
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.InvoiceLine Extends %RegisteredObject
+    /// {
+    ///
+    /// Relationship Invoice As Demo.Invoice [ Cardinality = one, Inverse = Lines ];
+    ///
+    /// }
+    /// ```
+    #[code = "A5713"]
+    #[severity = Warning]
+    #[message = "The IRIS documentation says \"Relationships can only be defined for persistent classes\", and '{cls}' is not persistent"]
+    RelationshipClassNoClassType { cls: String },
     /// The class redeclares a method, property or class parameter that a superclass declares
     /// `[ Final ]`. IRIS refuses to compile the class (`ERROR #5272`). Remove the redeclaration, or
     /// drop `Final` from the superclass's member.
@@ -1150,6 +1204,30 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "{what} is not documented, though IRIS compiles it"]
     UndocumentedSyntax { what: String },
+    /// A property's type is a class of the `%Collection` package, such as `%Collection.ListOfDT`.
+    /// The IRIS documentation,
+    /// [Defining Collection Properties](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=GOBJ_propcoll),
+    /// says: "Do not use the %Collection classes directly as the type of a property." IRIS uses
+    /// these classes for the collection it makes of a property declared `As list Of Type` or
+    /// `As array Of Type`. IRIS compiles the class, but the property is no collection: it is
+    /// empty in a new object, so `Colors.Insert` raises `<INVALID OREF>`, and `%Save` stores
+    /// nothing of a collection assigned to it. Declare the property `As list Of Type` or
+    /// `As array Of Type`.
+    ///
+    /// ```objectscript raises=<INVALID OREF> do ##class(Demo.Palette).%New().Colors.Insert("red")
+    /// Class Demo.Palette Extends %Persistent
+    /// {
+    ///
+    /// Property Colors As %Collection.ListOfDT; //! A1431
+    ///
+    /// Property Shades As list Of %String;
+    ///
+    /// }
+    /// ```
+    #[code = "A1431"]
+    #[severity = Error]
+    #[message = "The IRIS documentation forbids a %Collection class as a property's type: IRIS creates and saves no collection for '{cls}'; declare the property 'As list Of' or 'As array Of' a type"]
+    CollectionClassAsPropertyType { cls: String },
     /// A property's type carries a parameter the type class does not declare. The `( ... )` after
     /// the type sets property parameters, such as `MAXLEN` of `%String`. The name is misspelled, or
     /// it is a property keyword, which belongs in the `[ ... ]` list. IRIS refuses to compile the
