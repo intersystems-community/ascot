@@ -540,13 +540,11 @@ impl<'a> WorkspaceEnv<'a> {
                     let keywords = self.keywords(details);
                     for m in details.members.in_order() {
                         let (is_query, takes, variadic, procedure, sure, ty) = match &m.kind {
-                            // IRIS 2026.2 refuses `SqlProc` on an instance method (ERROR #5310)
-                            // and projects nothing for an abstract method.
-                            MemberKindSpecificDetails::MethodOrClassMethod(method)
-                                if keywords.method(m).is_abstract() || !method.is_class_method =>
+                            // IRIS 2026.2 projects nothing for an abstract method.
+                            MemberKindSpecificDetails::MethodOrClassMethod(_)
+                                if keywords.method(m).is_abstract() =>
                             {
-                                let is_abstract = keywords.method(m).is_abstract();
-                                has((false, m.name.it.as_str()), origin, is_abstract);
+                                has((false, m.name.it.as_str()), origin, true);
                                 continue;
                             }
                             MemberKindSpecificDetails::MethodOrClassMethod(method) => (
