@@ -683,7 +683,7 @@ impl<'a> WorkspaceEnv<'a> {
                     .map(|member| bindings::MemberInfo {
                         uri: Some(uri.clone()),
                         origin: Some(cls.clone()),
-                        ..bindings::MemberInfo::of(details, member)
+                        ..bindings::MemberInfo::of(member, &self.keywords(uri, details))
                     })
                     .collect(),
                 Some(Class::Iris(info)) => info.members.clone(),
@@ -711,10 +711,11 @@ impl<'a> WorkspaceEnv<'a> {
             .collect()
     }
 
-    // By the parse itself: two documents may declare a class of one name.
-    pub(crate) fn keywords(&self, cls: &ClassDetails) -> Rc<ClassKeywords> {
+    // What the keyword lists of `cls`, the class of the document `uri`, mean. By document: two
+    // may declare a class of one name.
+    pub(crate) fn keywords(&self, uri: &str, cls: &ClassDetails) -> Rc<ClassKeywords> {
         let mut cache = self.keywords.borrow_mut();
-        let evaluated = cache.entry(std::ptr::from_ref(cls));
+        let evaluated = cache.entry(uri.to_string());
         evaluated
             .or_insert_with(|| Rc::new(ClassKeywords::of(cls)))
             .clone()
@@ -1287,7 +1288,8 @@ impl<'a> WorkspaceEnv<'a> {
         match resolved {
             Some(Class::Workspace(uri, details)) => {
                 let member = details.member(N::NS, mem)?;
-                let (mut ty, is_instance_only) = N::declared(member, uri, &self.keywords(details))?;
+                let (mut ty, is_instance_only) =
+                    N::declared(member, uri, &self.keywords(uri, details))?;
                 // A member's declared type names are written relative to the declaring class.
                 ty.class_names(&mut |t| self.qualify_ty(t, &details.name.it));
                 let location = bindings::Location::new(uri.to_string(), member.it.name.range);
@@ -2056,7 +2058,7 @@ pub struct WorkspaceEnv<'a> {
     touched: RefCell<HashSet<Name>>,
     outputs: RefCell<Outputs>,
     generated: RefCell<HashMap<String, Rc<HashMap<String, Generated>>>>,
-    keywords: RefCell<HashMap<*const ClassDetails, Rc<ClassKeywords>>>,
+    keywords: RefCell<HashMap<String, Rc<ClassKeywords>>>,
     // IRIS's description of each class asked about, or `None` for one it hasn't got.
     iris_classes: RefCell<HashMap<String, Option<Arc<bindings::ClassInfo>>>>,
     // Set during a quiet pass (see `quietly`).

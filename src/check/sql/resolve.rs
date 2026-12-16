@@ -149,10 +149,10 @@ fn default_procedure_name(class: &str, member: &str) -> String {
 
 // The properties and relationships a class declares that SQL may see, each as IRIS tells one: none
 // for a class nobody can see.
-fn properties(class: &Option<Class>) -> Vec<(String, MemberKind)> {
+fn properties(env: &WorkspaceEnv, class: &Option<Class>) -> Vec<(String, MemberKind)> {
     match class {
-        Some(Class::Workspace(_, details)) => (details.members.property.iter())
-            .map(|(name, m)| (name.clone(), MemberKind::of(details, m)))
+        Some(Class::Workspace(uri, details)) => (details.members.property.iter())
+            .map(|(name, m)| (name.clone(), MemberKind::of(m, &env.keywords(uri, details))))
             .collect(),
         Some(Class::Iris(info)) => (info.members.iter())
             .filter(|m| MemberNs::of_info(&m.kind) == MemberNs::Property)
@@ -323,7 +323,7 @@ impl<'a> WorkspaceEnv<'a> {
     // The column name of the `array Of` property of `cls` projected as `column`.
     fn array_property(&self, cls: &str, column: &str) -> Option<String> {
         self.ancestry(cls).find_map(|(_, class)| {
-            (properties(&class).into_iter()).find_map(|(name, kind)| match kind {
+            (properties(self, &class).into_iter()).find_map(|(name, kind)| match kind {
                 MemberKind::Property(p) if p.collection == Some(CollectionKind::Array) => {
                     let own = p.sql_field_name.unwrap_or(name);
                     own.eq_ignore_ascii_case(column).then_some(own)
@@ -362,7 +362,7 @@ impl<'a> WorkspaceEnv<'a> {
             };
             row_id = row_id.or(own_row_id.clone());
             let declared = in_workspace || self.sql_names_declared();
-            for (property, kind) in properties(&class) {
+            for (property, kind) in properties(self, &class) {
                 let (sql_field_name, embedded) = match kind {
                     MemberKind::Property(p)
                         if !p.multidimensional && p.collection != Some(CollectionKind::Array) =>
@@ -537,12 +537,12 @@ impl<'a> WorkspaceEnv<'a> {
         for (origin, class) in &classes {
             match class {
                 Some(Class::Workspace(uri, details)) => {
-                    let keywords = self.keywords(details);
+                    let keywords = self.keywords(uri, details);
                     for m in details.members.in_order() {
                         let (is_query, takes, variadic, procedure, sure, ty) = match &m.kind {
                             // IRIS 2026.2 projects nothing for an abstract method.
                             MemberKindSpecificDetails::MethodOrClassMethod(_)
-                                if keywords.method(m).is_abstract() =>
+                                if matches!(keywords.method(m).body, Body::Abstract) =>
                             {
                                 has((false, m.name.it.as_str()), origin, true);
                                 continue;
@@ -697,11 +697,12 @@ impl<'a> WorkspaceEnv<'a> {
     // that declares the method. The class of that first one, `Some(None)` where it is not known.
     fn implemented(&self, cls: &str, method: &str) -> Option<Option<String>> {
         let is_abstract = |class: &Option<Class>| match class {
-            Some(Class::Workspace(_, details)) => {
+            Some(Class::Workspace(uri, details)) => {
                 let m = details.members.method.get(method)?;
                 match &m.kind {
                     MemberKindSpecificDetails::MethodOrClassMethod(_) => {
-                        Some(Some(self.keywords(details).method(m).is_abstract()))
+                        let keywords = self.keywords(uri, details);
+                        Some(Some(matches!(keywords.method(m).body, Body::Abstract)))
                     }
                     MemberKindSpecificDetails::ClientMethod => Some(None),
                     _ => None,

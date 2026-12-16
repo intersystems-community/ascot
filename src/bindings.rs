@@ -70,7 +70,7 @@ impl bindings::Location {
 
 use std::ops::Deref;
 
-use crate::check::keywords::{self, MethodKeywords, Procedure, QueryKeywords, View};
+use crate::check::keywords::{ClassKeywords, MethodKeywords, Procedure, View};
 
 pub use wit_bind::*;
 
@@ -214,13 +214,12 @@ impl wit_bind::Signature {
 }
 
 impl wit_bind::MemberKind {
-    // `member` of `cls` as IRIS tells one.
-    pub(crate) fn of(cls: &details::ClassDetails, member: &details::MemberDetails) -> Self {
+    // `member` as IRIS tells one, its class's keyword lists meaning `keywords`.
+    pub(crate) fn of(member: &details::MemberDetails, keywords: &ClassKeywords) -> Self {
         use crate::details::MemberKindSpecificDetails;
         match &member.kind {
             MemberKindSpecificDetails::MethodOrClassMethod(m) => {
-                let keywords = keywords::of_method(cls, m).value;
-                let signature = wit_bind::Signature::of_method(m, &keywords);
+                let signature = wit_bind::Signature::of_method(m, keywords.method(member));
                 if m.is_class_method {
                     MemberKind::ClassMethod(signature)
                 } else {
@@ -294,7 +293,7 @@ impl wit_bind::MemberKind {
                 normal_args,
                 variadic_arg,
                 ty,
-                keywords,
+                ..
             } => MemberKind::Query(wit_bind::Signature {
                 normal: normal_args
                     .iter()
@@ -305,8 +304,8 @@ impl wit_bind::MemberKind {
                 t: ty.as_ref().map(|t| t.to_string()),
                 procedure_block: None,
                 sql: {
-                    let QueryKeywords { procedure, view } = keywords::of_query(keywords).value;
-                    sql_projection(procedure.as_ref(), view.as_ref())
+                    let query = keywords.query(member);
+                    sql_projection(query.procedure.as_ref(), query.view.as_ref())
                 },
             }),
         }
@@ -350,15 +349,15 @@ pub(crate) fn member_kind_to_symbol_kind(kind: &wit_bind::MemberKind) -> wit_bin
 }
 
 impl wit_bind::MemberInfo {
-    // `member` of `cls` as IRIS tells one.
-    pub(crate) fn of(cls: &details::ClassDetails, member: &details::MemberDetails) -> Self {
+    // `member` as IRIS tells one, its class's keyword lists meaning `keywords`.
+    pub(crate) fn of(member: &details::MemberDetails, keywords: &ClassKeywords) -> Self {
         MemberInfo {
             doc: member.doc.clone(),
             name: member.name.it.clone(),
             aliases: vec![],
             deprecated: member.deprecated,
             final_: member.final_,
-            kind: wit_bind::MemberKind::of(cls, member),
+            kind: wit_bind::MemberKind::of(member, keywords),
             uri: None,
             origin: None,
         }
@@ -368,6 +367,7 @@ impl wit_bind::MemberInfo {
 impl From<&details::ClassDetails> for wit_bind::ClassInfo {
     fn from(details: &details::ClassDetails) -> Self {
         let k = &details.keywords;
+        let keywords = ClassKeywords::of(details);
         Self {
             doc: details.doc.clone(),
             name: details.name.it.clone(),
@@ -377,7 +377,7 @@ impl From<&details::ClassDetails> for wit_bind::ClassInfo {
                 .members
                 .in_order()
                 .into_iter()
-                .map(|member| wit_bind::MemberInfo::of(details, member))
+                .map(|member| wit_bind::MemberInfo::of(member, &keywords))
                 .collect(),
             include: details.include_names.iter().map(|i| i.it.clone()).collect(),
             import: Some(details.imports.clone()).filter(|imports| !imports.is_empty()),
