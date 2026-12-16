@@ -868,8 +868,11 @@ impl<'a> WorkspaceEnv<'a> {
     ) -> Vec<TypeError> {
         let name = &cls.name.it;
         // Of two documents declaring the class, the name resolves to one: that one is checked.
-        // A class that takes no name does not have the index built.
-        if self.resolve_uri(DocKind::Cls, name).as_deref() != Some(uri) || mine.is_empty() {
+        // Without a name it takes for sure, the class has no report, and the index, which asks
+        // for every class's ancestors, is not built.
+        if self.resolve_uri(DocKind::Cls, name).as_deref() != Some(uri)
+            || !mine.iter().any(|claim| claim.sure)
+        {
             return vec![];
         }
         self.resolve_uri(DocKind::Cls, crate::SQL_NAMES);
