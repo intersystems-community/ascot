@@ -478,9 +478,9 @@ impl<'a> WorkspaceEnv<'a> {
             true => index.procedures.order.clone(),
             false => index.tables.order.clone(),
         });
-        let found = |(schema, name): &(String, String)| match procedures {
-            true => matches!(self.sql_procedure(schema, name), Lookup::Found(_)),
-            false => matches!(self.sql_table(schema, name), Lookup::Found(_)),
+        // SQL cannot call a class query without `SqlProc`.
+        let found = |(schema, name): &(String, String)| {
+            !procedures || matches!(self.sql_procedure(schema, name), Lookup::Found(_))
         };
         names.into_iter().filter(found).collect()
     }
