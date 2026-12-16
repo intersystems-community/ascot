@@ -286,6 +286,7 @@ impl<T> Member<T> {
         Member {
             ty,
             location: None,
+            deprecated: false,
             final_: false,
         }
     }
@@ -359,12 +360,13 @@ fn default_id_key() -> bindings::IndexInfo {
 fn iris_found<N: Namespace>(member: bindings::MemberInfo) -> Option<Found<N::Ty>> {
     let origin = member.origin.clone()?;
     let location = location(member.uri.as_deref());
-    let final_ = member.final_;
+    let (deprecated, final_) = (member.deprecated, member.final_);
     let (ty, is_instance_only) = N::reported(member)?;
     Some(Found {
         member: Member {
             ty,
             location,
+            deprecated,
             final_,
         },
         is_instance_only,
@@ -1241,6 +1243,10 @@ impl<'a> WorkspaceEnv<'a> {
                         TypeErrorKind::AccessInstanceOnlyMemberFromClassContext { name }.into(),
                     ));
                 }
+                if found.member.deprecated {
+                    let what = format!("{:?} '{mem}' of {}", N::NS, found.origin);
+                    self.add_soft_error(TypeErrorKind::Deprecated { what }.into(), range);
+                }
                 let mut member = found.member;
                 let given = |param: &str| self.parameter_value(&receiver.name, param);
                 member.ty.instantiate(receiver, &found.origin, &given);
@@ -1266,6 +1272,7 @@ impl<'a> WorkspaceEnv<'a> {
                     member: Member {
                         ty,
                         location: Some(location),
+                        deprecated: member.deprecated,
                         final_: member.final_,
                     },
                     is_instance_only,
@@ -1438,11 +1445,6 @@ impl<'a> WorkspaceEnv<'a> {
         })
     }
 
-    // Where the class `name` is declared, for go-to-definition.
-    pub fn class_location(&self, name: &str) -> Option<bindings::Location> {
-        location_of(&self.resolve(name)?)
-    }
-
     pub fn can_assign_to(&self, source: &Ty, target: &Ty) -> bool {
         match (source, target) {
             // A class parameter no class bound is as unknown as `Any`.
@@ -1542,17 +1544,30 @@ impl<'a> WorkspaceEnv<'a> {
         (self.class_type(cls)).map(|class_type| class_type == Some(bindings::ClassType::Datatype))
     }
 
+    // The class `cls` as named at `range`: a reference to it, and a report when it is deprecated.
+    pub(super) fn named_class(&self, cls: &str, range: bindings::Range) -> Option<Class> {
+        let class = self.resolve(cls)?;
+        if let Some(location) = location_of(&class) {
+            self.reference(range, location);
+        }
+        let deprecated = match &class {
+            Class::Workspace(_, details) => details.keywords.deprecated,
+            Class::Iris(info) => info.deprecated,
+            Class::Unknown(_) => false,
+        };
+        if deprecated {
+            let what = format!("Class '{cls}'");
+            self.add_soft_error(TypeErrorKind::Deprecated { what }.into(), range);
+        }
+        Some(class)
+    }
+
     // A class name written in a declaration: a reference to the class, or a report that there is
     // no such class. Returns whether the class is known.
     pub(crate) fn check_declared_class(&self, cls: &str, range: bindings::Range) -> bool {
         let has_iris = self.workspace.iris.is_some();
-        let diagnostic = match self.resolve(cls) {
-            Some(class @ (Class::Workspace(..) | Class::Iris(_))) => {
-                if let Some(location) = location_of(&class) {
-                    self.reference(range, location);
-                }
-                return true;
-            }
+        let diagnostic = match self.named_class(cls, range) {
+            Some(Class::Workspace(..) | Class::Iris(_)) => return true,
             Some(Class::Unknown(Some(reason))) => TypeErrorKind::IrisLookupFailed {
                 lookup: IrisLookup {
                     kind: DocKind::Cls,
@@ -1809,6 +1824,7 @@ impl<'a> WorkspaceEnv<'a> {
             generated: RefCell::new(HashMap::new()),
             iris_classes: RefCell::new(HashMap::new()),
             quiet: Cell::new(false),
+            deprecated: Cell::new(false),
             qualifying: RefCell::new(HashSet::new()),
             sql: RefCell::new(Default::default()),
         }
@@ -1843,7 +1859,10 @@ impl<'a> WorkspaceEnv<'a> {
     }
 
     pub(crate) fn add_soft_error(&self, err: QuasiTypeError, range: bindings::Range) {
-        self.add_soft_diagnostic(err.into_error(|| range).into());
+        let err = err.into_error(|| range);
+        if !(self.deprecated.get() && matches!(err.kind, TypeErrorKind::Deprecated { .. })) {
+            self.add_soft_diagnostic(err.into());
+        }
     }
 
     pub fn hint(&self, hint: InlayHint) {
@@ -2017,6 +2036,9 @@ pub struct WorkspaceEnv<'a> {
     iris_classes: RefCell<HashMap<String, Option<Arc<bindings::ClassInfo>>>>,
     // Set during a quiet pass (see `quietly`).
     quiet: Cell<bool>,
+    // Set while a deprecated class or member is checked: a reference there to what is deprecated
+    // is no report.
+    pub(super) deprecated: Cell<bool>,
     // The classes whose `Extends` are being resolved, whose ancestors `qualify_class_name` can't
     // consult yet.
     qualifying: RefCell<HashSet<String>>,
