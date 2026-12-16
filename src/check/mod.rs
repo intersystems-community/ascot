@@ -3303,6 +3303,11 @@ impl<T: Print> CheckExprInner for ExprOps<T> {
                     return Ok(Ty::OREF(cls).into());
                 }
                 let ty = base_property(base, env, flow)?;
+                let ty = if op.mem.is_parameter() {
+                    class_named_by(base, ty, env)
+                } else {
+                    ty
+                };
                 let result = check_member_ref(ty, &op.mem, op.args.as_ref(), env, flow)?;
                 match narrow_is_a(base, op, env, flow)? {
                     Some(narrowing) => Ok(narrowing),
@@ -3350,6 +3355,41 @@ fn narrow_is_a<'a, T: Print>(
         return Ok(Some(PowerTy::bind(var)));
     }
     Ok(None)
+}
+
+// The receiver of `base.#NAME`. Measured on IRIS 2026.2: a string there names the class, in
+// package `User` when it gives none, as in `$Parameter(base, "NAME")`.
+fn class_named_by<T>(base: &Ranged<ExprOps<T>>, ty: PropertyTy, env: &CodeEnv<'_>) -> PropertyTy {
+    let range = env.range(base);
+    match env.value_ty(&ty) {
+        Ty::OREF(ClsOrIns::Ins(cls)) if env.is_datatype(&cls.name) == Some(true) => {
+            env.add_soft_error(TypeErrorKind::ParameterOfString.into(), range);
+            let named = match base.deref() {
+                ExprOps::Base(atom)
+                    if let ParenedExpr::Normal(atom) = atom.deref()
+                        && let AtomicExpr::String(string) = atom.deref().deref() =>
+                {
+                    let name = string.deref().print();
+                    let package = if name.contains('.') || name.starts_with('%') {
+                        ""
+                    } else {
+                        "User."
+                    };
+                    let cls = ClassTy::from(format!("{package}{name}"));
+                    if env.named_class(&cls.name, range).is_some() {
+                        Ty::OREF(ClsOrIns::Cls(cls))
+                    } else {
+                        let cls = cls.name;
+                        env.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
+                        Ty::Any
+                    }
+                }
+                _ => Ty::Any,
+            };
+            PropertyTy::Value(named)
+        }
+        _ => ty,
+    }
 }
 
 // The base of a member operation, keeping a collection property a collection (rather than its
