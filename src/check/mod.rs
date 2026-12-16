@@ -2769,7 +2769,9 @@ fn check_target<'a>(
                 Right(_) => Ok(None),
             };
         }
-        SetTarget::Fun(fun) => builtins::check_settarget_fun(fun, env, flow)?,
+        SetTarget::Fun(fun) => {
+            return Ok(builtins::check_settarget_fun(fun, env, flow)?.map(Right));
+        }
         SetTarget::Indirection(indirection) => {
             check_indirect_target(indirection, false, env, flow)?;
         }
@@ -3434,7 +3436,8 @@ fn check_member_of<'a>(
             return check_call(env, flow, proc, args.items(env), env.range(mem));
         }
     }
-    check_member(env.value_ty(&base), mem, args, env, flow)
+    let (ty, args) = (env.value_ty(&base), args.map(|args| args.items(env)));
+    check_member(ty, mem.name(), env.range(mem), args, env, flow)
 }
 
 // The `%Collection.AbstractList`/`AbstractArray` methods whose signatures involve the element
@@ -3532,15 +3535,15 @@ fn is_system_var<T>(base: &ExprOps<T>) -> bool {
     )
 }
 
-fn check_member<'a>(
+// `ty.name`, named at `range`, read or called with `args`.
+fn check_member<'a, 'b>(
     ty: Ty,
-    mem: &cos::QuotableClassMemberName,
-    args: Option<&Ranged<MthArgList>>,
+    name: String,
+    range: bindings::Range,
+    args: Option<impl Iterator<Item = &'b Ranged<Option<cos::MthArg>>> + Clone>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<Option<Ty>, QuasiTypeError> {
-    let range = env.range(mem);
-    let name = mem.name();
     match args {
         None => {
             let member = read_member(env, &ty, false, name, range)?;
@@ -3556,8 +3559,8 @@ fn check_member<'a>(
                 None => match env.lookup_mem::<Properties<Called>>(&ty, &name, range)? {
                     Some(property) => {
                         let property = referenced(env, range, Ok(property))?;
-                        let node = property.node_ty(name, args.items(env).any(|a| a.is_some()))?;
-                        builtins::check_args_any(env, flow, args.items(env))?;
+                        let node = property.node_ty(name, args.clone().any(|a| a.is_some()))?;
+                        builtins::check_args_any(env, flow, args)?;
                         return Ok(Some(node));
                     }
                     None => env.dispatched_mem::<Methods>(&ty, &name, range),
@@ -3569,7 +3572,7 @@ fn check_member<'a>(
                 None => env.resolve_mem::<Methods>(&ty, name.clone(), range),
             };
             let method = referenced(env, range, method)?;
-            check_call(env, flow, method, args.items(env), range)
+            check_call(env, flow, method, args, range)
         }
     }
 }
@@ -3609,8 +3612,9 @@ impl CheckExprInner for cos::GetTarget {
                 if args.is_none() {
                     require_multidimensional(env, flow, member.deref())?;
                 }
-                let obj = env.this_ty(flow);
-                defined(check_member(obj, member.deref(), args.as_ref(), env, flow)?)
+                let (obj, range) = (env.this_ty(flow), env.range(member));
+                let args = args.as_ref().map(|args| args.items(env));
+                defined(check_member(obj, member.name(), range, args, env, flow)?)
             }
             cos::GetTarget::Indirection(ind) => Ok(ind.to_power_ty(env, flow)?),
             cos::GetTarget::Fun(call) => call.to_power_ty(env, flow),
@@ -3666,24 +3670,34 @@ fn check_set_member<'a>(
     mem: &cos::QuotableClassMemberName,
     subs: Option<&Ranged<MthArgList>>,
 ) -> Result<Option<Ty>, QuasiTypeError> {
-    let range = env.range(mem);
-    let name = mem.name();
-    let property = match subs {
+    let subscripted = match subs {
         Some(subs) => {
             builtins::check_args_any(env, flow, subs.items(env))?;
-            env.resolve_mem::<Properties<AssignNode>>(&obj, name.clone(), range)
+            Some(subs.items(env).any(|a| a.is_some()))
         }
-        None => env.resolve_mem::<Properties<Assign>>(&obj, name.clone(), range),
+        None => None,
     };
-    let property = referenced(env, range, property)?;
-    let Some(subs) = subs else {
-        return Ok(match property {
-            PropertyTy::Value(ty) => Some(ty),
-            _ => None,
-        });
+    assigned_member(env, &obj, mem.name(), env.range(mem), subscripted)
+}
+
+// The declared type `Set obj.name = v` assigns to, or with `subscripted`, which says whether any
+// subscript is given, the check of the node `Set obj.name(subs) = v`.
+fn assigned_member(
+    env: &CodeEnv<'_>,
+    obj: &Ty,
+    name: String,
+    range: bindings::Range,
+    subscripted: Option<bool>,
+) -> Result<Option<Ty>, QuasiTypeError> {
+    let property = match subscripted {
+        Some(_) => env.resolve_mem::<Properties<AssignNode>>(obj, name.clone(), range),
+        None => env.resolve_mem::<Properties<Assign>>(obj, name.clone(), range),
     };
-    property.node_ty(name, subs.items(env).any(|a| a.is_some()))?;
-    Ok(None)
+    Ok(match (referenced(env, range, property)?, subscripted) {
+        (property, Some(subscripted)) => property.node_ty(name, subscripted).map(|_| None)?,
+        (PropertyTy::Value(ty), None) => Some(ty),
+        (_, None) => None,
+    })
 }
 
 fn check_param_arg<'a>(
@@ -4910,7 +4924,7 @@ pub(crate) fn check_cls(
             Location::new(env.uri().to_string(), kept.range),
         )));
     }
-    let duplicated = env.base.duplicated_procedures(cls, env.uri());
+    let duplicated = env.base.taken_sql_names(cls, env.uri());
     diagnostics.extend(duplicated.into_iter().map(Diagnostic::from));
     let style = env.base.style();
     // IRIS lays the methods out in name order, and an offset in one that is no procedure block
