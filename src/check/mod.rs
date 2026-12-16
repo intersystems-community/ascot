@@ -4923,7 +4923,9 @@ pub(crate) fn check_cls(
                 && class_type != Some(Persistent)
             {
                 let cls = name.clone();
-                // Measured on IRIS 2026.2.
+                // "Relationships can only be defined for persistent classes." (IRIS
+                // documentation, Defining and Using Relationships, KEY=GOBJ_relationships)
+                // IRIS 2026.2 refuses only the class types below, with these errors.
                 let kind = match class_type {
                     None => TypeErrorKind::RelationshipClassNoClassType { cls },
                     Some(class_type) => TypeErrorKind::RelationshipClassNotPersistent {
