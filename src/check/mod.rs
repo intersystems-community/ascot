@@ -19,6 +19,7 @@ mod builtins;
 mod env;
 mod errors;
 mod flow;
+pub(crate) mod keywords;
 mod pattern;
 mod similar;
 pub(crate) mod sql;
@@ -4913,6 +4914,7 @@ pub(crate) fn check_cls(
         matches!(&member.kind, MemberKindSpecificDetails::MethodOrClassMethod(method)
             if method.procedure_block.is_none())
     });
+    let keywords = env.base.keywords(cls);
     for (i, member) in members.into_iter().enumerate() {
         env.pinned.set(last_plain.is_some_and(|last| i < last));
         (env.base.deprecated).set(cls.keywords.deprecated || member.deprecated);
@@ -4938,25 +4940,12 @@ pub(crate) fn check_cls(
         for issue in &member.keyword_issues {
             diagnostics.push(member_keyword_issue(member, issue).into());
         }
-        for unused in &member.unused_sql_keywords {
-            let (keyword, reason) = match unused.it {
-                details::UnusedSqlKeyword::SqlName => (
-                    "SqlName",
-                    "without SqlProc: IRIS projects no stored procedure to name".to_string(),
-                ),
-                details::UnusedSqlKeyword::NotSqlProc(language) => (
-                    "Not SqlProc",
-                    format!(
-                        "on {} method: IRIS projects it as a stored procedure anyway",
-                        match language {
-                            bindings::Language::Ispl => "an ispl",
-                            _ => "a tsql",
-                        }
-                    ),
-                ),
-            };
-            let kind = TypeErrorKind::SqlKeywordWithoutEffect { keyword, reason };
-            diagnostics.push(kind.at(unused.range).into());
+        for report in keywords
+            .get(&member.name.range)
+            .iter()
+            .flat_map(|k| k.reports())
+        {
+            diagnostics.push(TypeError::keyword_report(report, env.uri()).into());
         }
         for written in &member.type_names {
             let name = env.base.qualify_class_name(&written.it, Some(&cls.name.it));

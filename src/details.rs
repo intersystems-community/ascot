@@ -242,14 +242,6 @@ pub(crate) struct ClassKeywords {
     pub(crate) sql_row_id_name: Option<String>,
 }
 
-// A SQL keyword of a method or class query that has no effect: `SqlName` where no stored procedure
-// is projected, `Not SqlProc` on a method of a language that is always projected.
-#[derive(Clone, Copy)]
-pub enum UnusedSqlKeyword {
-    SqlName,
-    NotSqlProc(bindings::Language),
-}
-
 // A keyword list entry that is no keyword of its declaration as written.
 pub struct KeywordIssue {
     pub entry: String,
@@ -274,8 +266,6 @@ pub struct MemberDetails {
     pub keyword_issues: Vec<WithRange<KeywordIssue>>,
     // Forms the documentation doesn't give, which IRIS compiles; `check_cls` reports them.
     pub undocumented: Vec<WithRange<String>>,
-    // Its SQL keywords that have no effect; `check_cls` reports them.
-    pub unused_sql_keywords: Vec<WithRange<UnusedSqlKeyword>>,
     pub type_names: Vec<WithRange<String>>,
     pub kind: MemberKindSpecificDetails,
 }
@@ -344,6 +334,7 @@ pub enum MemberKindSpecificDetails {
         variadic_arg: Option<WithRange<FormalArg>>,
         ty: Option<Ty>,
         sql: Option<bindings::SqlProjection>,
+        keywords: Vec<WithRange<cos::QueryKeyword>>,
     },
 }
 
@@ -358,6 +349,8 @@ pub struct MethodDetails {
     pub is_abstract: bool,
     pub is_private: bool,
     pub sql: Option<bindings::SqlProjection>,
+    // The entries of its keyword list that are method keywords, in the order written.
+    pub keywords: Vec<WithRange<cos::MethodKeyword>>,
     pub body: WithRange<String>,
     // Byte offset of the method's own declaration (`Method`/`ClassMethod` keyword).
     pub header_start: usize,
@@ -637,6 +630,23 @@ fn typed<K: Grammar>(
         .filter_map(|entry| (***entry).as_ref().left())
 }
 
+// The entries of a keyword list that are its declaration's keywords, each at its own text.
+fn typed_entries<K: Grammar>(
+    keywords: Option<KeywordList<FailableKeyword<K>>>,
+    olc: &OLC,
+) -> Vec<WithRange<K>> {
+    let entries = keywords.into_iter().flat_map(|list| list.entries);
+    entries
+        .flat_map(|entries| entries.items)
+        .filter_map(|entry| {
+            let start = entry.start;
+            let keyword = entry.into_inner().into_inner().left()?;
+            let range = olc.span(start, start + keyword.print().len());
+            Some(WithRange::new(keyword, range))
+        })
+        .collect()
+}
+
 // The entries that are no keyword of the declaration as written, at their name's range.
 fn keyword_issues_in<K: Grammar>(
     keywords: Option<&KeywordList<FailableKeyword<K>>>,
@@ -712,7 +722,7 @@ pub(crate) fn index_type(type_: &cos::IndexType) -> Option<bindings::IndexType> 
 }
 
 // A `(a, b)` or single-item list value.
-fn class_list_text(value: &str) -> Vec<String> {
+pub(crate) fn class_list_text(value: &str) -> Vec<String> {
     crate::atelier::split_classes(unbracketed(value, '(', ')'))
 }
 
@@ -848,38 +858,10 @@ impl TryFrom<&str> for ClassDetails {
             headers.push(olc.span(member.start, member.start + member.header_len()));
             let range = olc.range(&member);
             let undocumented_member = undocumented_in(&member, &olc);
-            let [sql_names, not_sql_procs] = sql_entries(&member, &olc);
             let type_names = type_names(&member, &olc);
             let final_ = is_final(&member);
             let (name, deprecated, keyword_issues) = header(&member, &olc);
-            let mut kind = process_member(&olc, src, member, class_procedure_block);
-            // Measured on IRIS 2026.2: a tsql or ispl method is a stored procedure, whatever
-            // `SqlProc` says, unless it is abstract.
-            let (sql_body, projected) = match &mut kind {
-                MemberKindSpecificDetails::MethodOrClassMethod(m) => {
-                    use bindings::Language::{Ispl, Tsql};
-                    let language = m.language.or(keywords.language);
-                    let sql_body = language
-                        .filter(|language| matches!(language, Tsql | Ispl) && !m.is_abstract);
-                    if sql_body.is_some() {
-                        m.sql.get_or_insert_default().procedure = true;
-                    }
-                    (sql_body, m.sql.as_ref().is_some_and(|sql| sql.procedure))
-                }
-                MemberKindSpecificDetails::Query { sql, .. } => {
-                    (None, sql.as_ref().is_some_and(|sql| sql.procedure))
-                }
-                _ => (None, false),
-            };
-            let unused = |ranges: Vec<bindings::Range>, keyword| {
-                let unused = ranges.into_iter();
-                unused.map(|range| WithRange::new(keyword, range)).collect()
-            };
-            let unused_sql_keywords = match sql_body {
-                Some(language) => unused(not_sql_procs, UnusedSqlKeyword::NotSqlProc(language)),
-                None if projected => vec![],
-                None => unused(sql_names, UnusedSqlKeyword::SqlName),
-            };
+            let kind = process_member(&olc, src, member, class_procedure_block);
             members.insert(WithRange {
                 it: MemberDetails {
                     name,
@@ -888,7 +870,6 @@ impl TryFrom<&str> for ClassDetails {
                     final_,
                     keyword_issues,
                     undocumented: undocumented_member,
-                    unused_sql_keywords,
                     type_names,
                     kind,
                 },
@@ -938,34 +919,6 @@ fn undocumented_in(member: &Ranged<cos::Member>, olc: &OLC) -> Vec<WithRange<Str
             olc.range(member),
         )],
         _ => vec![],
-    }
-}
-
-// The `SqlName` entries of a method or query, and its `Not SqlProc` entries.
-fn sql_entries(member: &Ranged<cos::Member>, olc: &OLC) -> [Vec<bindings::Range>; 2] {
-    fn of<K: Grammar>(
-        keywords: Option<&KeywordList<FailableKeyword<K>>>,
-        wanted: fn(&K) -> bool,
-        olc: &OLC,
-    ) -> Vec<bindings::Range> {
-        let entries = keywords.into_iter().flat_map(KeywordList::items);
-        entries
-            .filter(|entry| (****entry).as_ref().left().is_some_and(wanted))
-            .map(|entry| olc.span(entry.start, entry.start + entry.print().trim_end().len()))
-            .collect()
-    }
-    match member.deref() {
-        cos::Member::Method(m) => [
-            |k: &_| matches!(k, cos::MethodKeyword::SqlName(_)),
-            |k: &_| matches!(k, cos::MethodKeyword::SqlProc(flag) if !flag.is_set()),
-        ]
-        .map(|wanted| of(m.keywords.as_ref(), wanted, olc)),
-        cos::Member::Query(q) => [
-            |k: &_| matches!(k, cos::QueryKeyword::SqlName(_)),
-            |k: &_| matches!(k, cos::QueryKeyword::SqlProc(flag) if !flag.is_set()),
-        ]
-        .map(|wanted| of(q.keywords.as_ref(), wanted, olc)),
-        _ => [vec![], vec![]],
     }
 }
 
@@ -1106,14 +1059,15 @@ fn process_member(
         },
         cos::Member::Query(query) => {
             let (normal_args, variadic_arg) = formal_args(olc, query.formal_spec.as_ref());
+            let keywords = typed_entries(query.keywords, olc);
             MemberKindSpecificDetails::Query {
                 normal_args,
                 variadic_arg,
                 ty: query.return_type.as_deref().map(Ty::from),
                 sql: {
                     let mut sql = bindings::SqlProjection::default();
-                    for keyword in typed(query.keywords.as_ref()) {
-                        match keyword {
+                    for keyword in &keywords {
+                        match &keyword.it {
                             cos::QueryKeyword::SqlProc(flag) => sql.procedure = flag.is_set(),
                             cos::QueryKeyword::SqlName(v) => sql.name = sql_name(&v.value),
                             cos::QueryKeyword::SqlView(flag) => sql.view = flag.is_set(),
@@ -1123,6 +1077,7 @@ fn process_member(
                     }
                     Some(sql).filter(|sql| *sql != bindings::SqlProjection::default())
                 },
+                keywords,
             }
         }
         cos::Member::Storage(_) => MemberKindSpecificDetails::Storage,
@@ -1182,28 +1137,24 @@ fn method_kind(
     let mut is_abstract = false;
     let mut is_private = false;
     let mut sql = bindings::SqlProjection::default();
-    let keywords = method.header.keywords.take().into_iter();
-    for entry in keywords
-        .flat_map(|list| list.entries)
-        .flat_map(|entries| entries.items)
-    {
+    let keywords = typed_entries(method.header.keywords.take(), olc);
+    for entry in &keywords {
         use cos::MethodKeyword::*;
-        let range = olc.range(&entry);
-        match entry.into_inner().into_inner() {
-            Left(Language(v)) => language = Some((&v.value).into()),
-            Left(CodeMode(v)) => mode = Some(v.value),
-            Left(ProcedureBlock(v)) => procedure_block = Some(v.value.is_set()),
+        match &entry.it {
+            Language(v) => language = Some((&v.value).into()),
+            CodeMode(v) => mode = Some(v.value.clone()),
+            ProcedureBlock(v) => procedure_block = Some(v.value.is_set()),
             // Each name at the keyword's own range.
-            Left(PublicList(v)) => {
+            PublicList(v) => {
                 public_list = class_list_text(&v.value.print())
                     .into_iter()
-                    .map(|name| WithRange::new(name, range))
+                    .map(|name| WithRange::new(name, entry.range))
                     .collect()
             }
-            Left(Abstract(flag)) => is_abstract = flag.is_set(),
-            Left(Private(flag)) => is_private = flag.is_set(),
-            Left(SqlProc(flag)) => sql.procedure = flag.is_set(),
-            Left(SqlName(v)) => sql.name = sql_name(&v.value),
+            Abstract(flag) => is_abstract = flag.is_set(),
+            Private(flag) => is_private = flag.is_set(),
+            SqlProc(flag) => sql.procedure = flag.is_set(),
+            SqlName(v) => sql.name = sql_name(&v.value),
             _ => {}
         }
     }
@@ -1227,11 +1178,12 @@ fn method_kind(
         is_abstract,
         is_private,
         sql: Some(sql).filter(|sql| *sql != bindings::SqlProjection::default()),
+        keywords,
     }))
 }
 
 // A SQL name as a keyword value: bare, or in quotes. IRIS takes `""` as no name.
-fn sql_name(value: &cos::KeywordSqlName) -> Option<String> {
+pub(crate) fn sql_name(value: &cos::KeywordSqlName) -> Option<String> {
     Some(crate::check::types::unquoted(&value.print())).filter(|name| !name.is_empty())
 }
 

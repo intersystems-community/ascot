@@ -563,6 +563,7 @@ impl<'a> WorkspaceEnv<'a> {
                                 variadic_arg,
                                 ty,
                                 sql,
+                                ..
                             } => (
                                 true,
                                 normal_args.len(),

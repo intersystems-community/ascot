@@ -7,7 +7,8 @@
 
 use crate::{
     bindings::{DiagnosticRelatedInformation, DiagnosticSeverity, Location, Range, RefMode},
-    check::types::*,
+    check::{keywords, types::*},
+    details::WithRange,
 };
 
 #[derive(Debug)]
@@ -1026,11 +1027,11 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "'{entry}' is not a class keyword as written, though IRIS compiles it"]
     UnrecognizedClassKeyword { entry: String },
-    /// A SQL keyword of a method or class query changes nothing. IRIS compiles the class.
+    /// An entry in the keyword list of a method or class query changes nothing. IRIS compiles the
+    /// class. Delete the entry, or add the keyword it depends on.
     ///
     /// `SqlName` names the stored procedure that `SqlProc` projects, so without `SqlProc` it has
     /// no effect: `CALL Demo.SayHello('Ann')` fails with SQLCODE -428, as no such procedure exists.
-    /// Add `SqlProc` to make the method or query callable from SQL, or delete `SqlName`.
     ///
     /// ```objectscript
     /// Class Demo.Greeting
@@ -1044,25 +1045,65 @@ type_error_kinds! {
     /// }
     /// ```
     ///
-    /// A class method written in `tsql` or `ispl` is a stored procedure with or without `SqlProc`,
-    /// so `Not SqlProc` does not hide it: `CALL Demo.Numbers_Answer()` runs the method. Delete
-    /// `Not SqlProc`.
+    /// Other entries that change nothing: a keyword given a second time with the same value, as
+    /// IRIS keeps the first; `SqlProc` on an abstract method, which is not projected; `PublicList`
+    /// on a method that is not a procedure block; `SqlViewName` on a query without `SqlView`.
     ///
     /// ```objectscript
-    /// Class Demo.Numbers
+    /// Class Demo.Counter [ Not ProcedureBlock ]
     /// {
     ///
-    /// ClassMethod Answer() As %Integer [ Language = tsql, Not SqlProc ] //! A3962
+    /// ClassMethod Next() As %Integer [ Final, PublicList = count, Final ] //! A3962 A3962
     /// {
-    ///     RETURN 42
+    ///     Set count = $Get(count) + 1
+    ///     Quit count
     /// }
     ///
     /// }
     /// ```
     #[code = "A3962"]
     #[severity = Warning]
-    #[message = "{keyword} has no effect {reason}"]
-    SqlKeywordWithoutEffect { keyword: &'static str, reason: String },
+    #[message = "'{entry}' has no effect: {reason}"]
+    KeywordWithoutEffect { entry: String, reason: &'static str },
+    /// Two entries in the keyword list of a method or class query say opposite things, or an entry
+    /// says what the member cannot be. Keep the entry you mean and delete the other.
+    ///
+    /// IRIS keeps the first of a repeated keyword, so here the method is private, whatever
+    /// `Not Private` says after it:
+    ///
+    /// ```objectscript raises=<PRIVATE METHOD> do ##class(Demo.Farewell).Bye("Ann")
+    /// Class Demo.Farewell
+    /// {
+    ///
+    /// ClassMethod Bye(name As %String) As %String [ Private, Not Private ] //! A3963
+    /// {
+    ///     Quit "Goodbye, "_name
+    /// }
+    ///
+    /// }
+    /// ```
+    ///
+    /// A method written in `tsql` or `ispl` is a stored procedure with or without `SqlProc`, so
+    /// `Not SqlProc` does not hide it: `CALL Demo.Numbers_Answer()` runs the method.
+    ///
+    /// ```objectscript
+    /// Class Demo.Numbers
+    /// {
+    ///
+    /// ClassMethod Answer() As %Integer [ Language = tsql, Not SqlProc ] //! A3963
+    /// {
+    ///     RETURN 42
+    /// }
+    ///
+    /// }
+    /// ```
+    ///
+    /// Only a class method can be a stored procedure: IRIS refuses to compile `SqlProc` on an
+    /// instance method (ERROR #5310).
+    #[code = "A3963"]
+    #[severity = Error]
+    #[message = "'{entry}' contradicts {with}"]
+    KeywordConflict { entry: String, with: String },
     /// A name beginning with `_`, in the form `_txtStatus`, `_txtStatus.Text` or
     /// `_frmMain!txtStatus.Text`, is a Caché Direct callback to a control of a Visual Basic client.
     /// IRIS compiles the line but has no such client, so the line raises `<_CALLBACK SYNTAX>` when
@@ -4107,6 +4148,34 @@ impl TypeError {
             range,
             related(previous, "Previous definition"),
         )
+    }
+
+    // `report` on a keyword list in the document `uri`, with the entry behind it as related
+    // information.
+    pub(crate) fn keyword_report(report: &keywords::Report, uri: &str) -> Self {
+        use keywords::{By, Finding};
+        let entry = report.entry.it.clone();
+        let at = |entry: &WithRange<String>| Location::new(uri.to_string(), entry.range);
+        let (kind, by) = match &report.finding {
+            Finding::NoEffect(reason, by) => (
+                TypeErrorKind::KeywordWithoutEffect { entry, reason },
+                by.as_ref(),
+            ),
+            Finding::Conflict(by) => {
+                let with = match by {
+                    By::Entry(first) => format!("'{}'", first.it),
+                    By::Implied(by, makes) => format!("'{}', which makes {makes}", by.it),
+                    By::Context(context) => context.to_string(),
+                };
+                (TypeErrorKind::KeywordConflict { entry, with }, Some(by))
+            }
+        };
+        let related_information = match by {
+            Some(By::Entry(first)) => related(at(first), "First given here"),
+            Some(By::Implied(by, _)) => related(at(by), "Implied here"),
+            Some(By::Context(_)) | None => vec![],
+        };
+        Self::new(kind, report.entry.range, related_information)
     }
 
     pub fn method_named_like_included_label(
