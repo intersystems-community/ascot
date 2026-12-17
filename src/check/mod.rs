@@ -4912,19 +4912,22 @@ pub(crate) fn check_cls(
     let mut members = cls.members.in_order();
     members.sort_by(|a, b| a.name.it.cmp(&b.name.it));
     let mut reports = vec![];
-    for member in &members {
-        if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind {
-            MethodKeywords::of(cls, method, &mut reports);
-        } else if let MemberKindSpecificDetails::Query {
-            has_text, keywords, ..
-        } = &member.kind
-        {
-            evaluate(has_text, keywords, &mut reports);
-        }
-    }
+    let methods: Vec<_> = (members.iter())
+        .map(|member| match &member.kind {
+            MemberKindSpecificDetails::MethodOrClassMethod(method) => {
+                Some((method, MethodKeywords::of(cls, method, &mut reports)))
+            }
+            MemberKindSpecificDetails::Query {
+                has_text, keywords, ..
+            } => {
+                evaluate(has_text, keywords, &mut reports);
+                None
+            }
+            _ => None,
+        })
+        .collect();
     let report = |report| TypeError::keyword_report(report, env.uri()).into();
     diagnostics.extend(reports.into_iter().map(report));
-    let keywords = |method| MethodKeywords::of(cls, method, &mut vec![]);
     let mut include_labels = Labels::new();
     let mut seen = HashSet::new();
     for include in (inherited_includes.iter())
@@ -4932,10 +4935,10 @@ pub(crate) fn check_cls(
         .filter(|include| seen.insert(include.as_str()))
     {
         let labels = workspace.include_labels(std::slice::from_ref(include));
-        for member in &members {
-            if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
+        for (member, method) in members.iter().zip(&methods) {
+            if let Some((_, keywords)) = method
                 && matches!(
-                    keywords(method).body,
+                    keywords.body,
                     Body::ObjectScript { .. } | Body::Sql(Dialect::Tsql, _)
                 )
                 && let Some(label) = labels.get(&member.name.it)
@@ -4974,11 +4977,11 @@ pub(crate) fn check_cls(
     let style = env.base.style();
     // IRIS lays the methods out in name order, and an offset in one that is no procedure block
     // counts through the blocks behind it (measured: `Do Inner+8` ran a line two methods on).
-    let last_plain = members.iter().rposition(|member| {
-        matches!(&member.kind, MemberKindSpecificDetails::MethodOrClassMethod(method)
-            if matches!(keywords(method).body, Body::ObjectScript { block: None, .. }))
+    let last_plain = methods.iter().rposition(|method| {
+        matches!(method, Some((_, keywords))
+            if matches!(keywords.body, Body::ObjectScript { block: None, .. }))
     });
-    for (i, member) in members.into_iter().enumerate() {
+    for (i, (member, method)) in members.into_iter().zip(&methods).enumerate() {
         env.pinned.set(last_plain.is_some_and(|last| i < last));
         (env.base.deprecated).set(cls.keywords.deprecated || member.deprecated);
         if let MemberKindSpecificDetails::Index(index) = &member.kind {
@@ -5090,15 +5093,15 @@ pub(crate) fn check_cls(
         // A missing `Include` (already reported once above) commonly leaves some macro
         // unexpanded in a way that breaks a method body's parse -- don't also raise the
         // resulting generic syntax error, same reasoning as `expand_rtn`'s own fallback.
-        if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
-            && let Err(err) = method.check(&member.name.it, &keywords(method), env, &doc)
+        if let Some((method, keywords)) = method
+            && let Err(err) = method.check(&member.name.it, keywords, env, &doc)
             && !(has_unresolved_include && matches!(err.kind, TypeErrorKind::InvalidSyntax { .. }))
         {
             diagnostics.push(err.into());
         }
         let commands = env.commands.take();
-        if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
-            && !keywords(method).is_private
+        if let Some((_, keywords)) = method
+            && !keywords.is_private
             && member.doc.is_empty()
         {
             diagnostics.extend(undescribed(style, "method", commands, member.name.range));
