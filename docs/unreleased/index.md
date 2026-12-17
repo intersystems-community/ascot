@@ -96,6 +96,8 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A4476](A4476.md) | Output formal argument '{name}' is never assigned |
 | [A4608](A4608.md) | {what} '{name}' is an SQL reserved word: SQL must quote it{advice} |
 | [A4718](A4718.md) | Cannot find member '{mem}' in {cls}, an abstract class whose subclass here may have it{suggestions} |
+| [A5150](A5150.md) | Paths join here in different namespaces: {one} and {other} |
+| [A5152](A5152.md) | Returns in namespace '{namespace}'; NEW $NAMESPACE before the switch restores the caller's on return |
 | [A5156](A5156.md) | ${function} is documented to take at most {documented} argument(s), but was given {given}; IRIS tolerates the extra |
 | [A5579](A5579.md) | Passing {actual} argument to '{name}', which is {wanted} formal argument |
 | [A5713](A5713.md) | The IRIS documentation says "Relationships can only be defined for persistent classes", and '{cls}' is not persistent |
