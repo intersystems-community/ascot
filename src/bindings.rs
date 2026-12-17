@@ -38,6 +38,7 @@ mod wit_bind {
             "iris:ascot/common/position": [#[derive(Default, PartialOrd, Ord)]],
             "iris:ascot/common/range": [#[derive(Default, PartialOrd, Ord)]],
             "iris:ascot/common/class-info": [#[derive(Default)]],
+            "iris:ascot/common/parameter-info": [#[derive(Default)]],
             "iris:ascot/common/routine-info": [#[derive(Default)]],
             "iris:ascot/common/sql-projection": [#[derive(Default)]],
         },
@@ -266,14 +267,13 @@ impl From<&details::MemberKindSpecificDetails> for wit_bind::MemberKind {
                     },
                 })
             }
-            // The meta-type as written (`INTEGER`), which is what IRIS reports too; `ty` is
-            // ascot's reading of it.
-            MemberKindSpecificDetails::Parameter {
-                as_type, default, ..
-            } => MemberKind::Parameter(wit_bind::ParameterInfo {
-                t: as_type.clone(),
-                v: default.clone(),
-            }),
+            // The meta-type as written (`INTEGER`), which is what IRIS reports too.
+            MemberKindSpecificDetails::Parameter { as_type, default } => {
+                MemberKind::Parameter(wit_bind::ParameterInfo {
+                    t: as_type.clone(),
+                    v: default.as_ref().map(|v| v.it.clone()),
+                })
+            }
             MemberKindSpecificDetails::ForeignKey => MemberKind::ForeignKey,
             MemberKindSpecificDetails::Index(index) => MemberKind::Index(index.into()),
             MemberKindSpecificDetails::Projection => MemberKind::Projection,

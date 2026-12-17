@@ -527,6 +527,20 @@ fn check_method_body<'a>(
     }
 }
 
+// The type of a read of a parameter: its `As` type's, and without one its value's when that
+// is one literal.
+fn parameter_ty(env: &WorkspaceEnv, parameter: &bindings::ParameterInfo) -> Ty {
+    let literal = parameter.v.as_deref().and_then(Const::from_literal);
+    match (&parameter.t, literal) {
+        (Some(meta_type), _) => types::parameter_ty(meta_type),
+        // IRIS's dictionary reports `""` like no value.
+        (None, Some(literal)) if !literal.as_string().is_empty() => {
+            PowerTy::constant(literal).to_ty(env).unwrap_or_default()
+        }
+        _ => Ty::Any,
+    }
+}
+
 fn declare_dims<'a>(
     bare: &cos::BareDim,
     env: &CodeEnv<'a>,
@@ -3304,7 +3318,8 @@ impl<T: Print> CheckExprInner for ExprOps<T> {
                     return Ok(Ty::OREF(cls).into());
                 }
                 let ty = if op.mem.is_parameter() {
-                    PropertyTy::Value(parameter_receiver(base, env, flow)?)
+                    let (base, range) = (base.deref().deref(), env.range(base));
+                    PropertyTy::Value(parameter_receiver(base, range, true, env, flow)?)
                 } else {
                     base_property(base, env, flow)?
                 };
@@ -3357,18 +3372,21 @@ fn narrow_is_a<'a, T: Print>(
     Ok(None)
 }
 
-// The receiver of `base.#NAME`. Measured on IRIS 2026.2: a string there names the class, in
-// package `User` when it gives none, as in `$Parameter(base, "NAME")`.
-fn parameter_receiver<'a, T: Print>(
-    base: &Ranged<ExprOps<T>>,
+// The receiver of `base.#NAME` and, without the `note` on a string, `$Parameter(base, "NAME")`.
+// Measured on IRIS 2026.2: a string there names the class, in package `User` when it gives none.
+fn parameter_receiver<'a>(
+    base: &(impl CheckExprInner + Print),
+    range: bindings::Range,
+    note: bool,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<Ty, QuasiTypeError> {
-    let range = env.range(base);
-    let value = CheckExprInner::to_power_ty(base.deref(), env, flow)?;
+    let value = base.to_power_ty(env, flow)?;
     match value.as_const() {
         Some(types::Const::String(name)) => {
-            env.add_soft_error(TypeErrorKind::ParameterOfString.into(), range);
+            if note {
+                env.add_soft_error(TypeErrorKind::ParameterOfString.into(), range);
+            }
             let package = match name.contains('.') || name.starts_with('%') {
                 true => "",
                 false => "User.",
@@ -3422,12 +3440,22 @@ fn read_member(
     range: bindings::Range,
 ) -> Result<PropertyTy, QuasiTypeError> {
     if is_parameter {
-        let parameter = env.resolve_mem::<Parameters>(obj, name, range);
-        referenced(env, range, parameter).map(PropertyTy::Value)
+        read_parameter::<Parameters>(env, obj, name, range).map(PropertyTy::Value)
     } else {
         let property = env.resolve_mem::<Properties<Read>>(obj, name, range);
         referenced(env, range, property)
     }
+}
+
+// What `..#name` holds or, with `RunParameters`, `obj.#name` and `$Parameter(obj, "name")`.
+fn read_parameter<N: Namespace<Ty = bindings::ParameterInfo>>(
+    env: &CodeEnv<'_>,
+    obj: &Ty,
+    name: String,
+    range: bindings::Range,
+) -> Result<Ty, QuasiTypeError> {
+    let parameter = env.resolve_mem::<N>(obj, name, range);
+    referenced(env, range, parameter).map(|parameter| parameter_ty(env, &parameter))
 }
 
 // `..mem` or `..#mem`, read or called.
@@ -3458,8 +3486,7 @@ fn check_member_ref<'a>(
     match (mem.deref(), args) {
         (MemberRef::Normal { id }, _) => check_member_of(base, id, args, env, flow),
         (MemberRef::Parameter { .. }, None) => {
-            let parameter = env.resolve_mem::<RunParameters>(&env.value_ty(&base), name, range);
-            referenced(env, range, parameter).map(Some)
+            read_parameter::<RunParameters>(env, &env.value_ty(&base), name, range).map(Some)
         }
         (MemberRef::Parameter { .. }, Some(_)) => {
             parameter_is_constant(env, &env.value_ty(&base), name, range)
@@ -5083,6 +5110,30 @@ pub(crate) fn check_cls(
             }
             _ => {}
         }
+        // Measured on IRIS 2026.2: the text of an `As COSEXPRESSION` parameter is the body of a
+        // generated class method `<name>P`. A place after a doubled quote is reported one column
+        // to the left for each.
+        if let MemberKindSpecificDetails::Parameter {
+            default: Some(value),
+            as_type: Some(meta_type),
+        } = &member.kind
+            && meta_type.eq_ignore_ascii_case("COSEXPRESSION")
+            && let Some(Const::String(body)) = Const::from_literal(&value.it)
+            && !body.trim().is_empty()
+        {
+            let generated = MethodDetails {
+                is_class_method: true,
+                out: WithRange::new(Some(Ty::Any), value.range),
+                mode: <cos::CodeMode>::parse("Expression").ok(),
+                procedure_block: Some(vec![]),
+                header_start: env.olc().offset(value.range.start) + 1,
+                body: WithRange::new(body, value.range),
+                ..Default::default()
+            };
+            if let Err(err) = generated.check(&format!("{}P", member.name.it), env, &doc) {
+                diagnostics.push(err.into());
+            }
+        }
         // A missing `Include` (already reported once above) commonly leaves some macro
         // unexpanded in a way that breaks a method body's parse -- don't also raise the
         // resulting generic syntax error, same reasoning as `expand_rtn`'s own fallback.
@@ -5268,7 +5319,14 @@ fn check_property_or_parameter_declaration(
             ty.as_ref().map(|ty| (ty, member.range)),
             diagnostics,
         ),
-        MemberKindSpecificDetails::Parameter { as_type, .. } => {
+        MemberKindSpecificDetails::Parameter { default, as_type } => {
+            let name = &member.name.it;
+            let mut declared = (env.base.inherited::<Parameters>(class_name, name))
+                .map(|found| (found.origin, found.member.ty.t))
+                .peekable();
+            let nearest = declared.peek().map(|(cls, _)| cls.clone());
+            // The nearest type a superclass writes, which a declaration without one keeps.
+            let inherited = declared.find_map(|(cls, declares)| Some((cls, declares?)));
             if let Some(meta_type) = as_type
                 && !contains_ci(PARAMETER_TYPE_KEYWORDS, meta_type)
             {
@@ -5280,6 +5338,68 @@ fn check_property_or_parameter_declaration(
                     .at(member.range)
                     .into(),
                 );
+            } else if let Some(has) = as_type
+                && let Some(nearest) = nearest
+                && !matches!(&inherited, Some((_, declares)) if declares.eq_ignore_ascii_case(has))
+            {
+                let (cls, declares) = match inherited.clone() {
+                    Some((cls, declares)) => (cls, Some(declares)),
+                    None => (nearest, None),
+                };
+                diagnostics.push(
+                    TypeErrorKind::OverrideParameterType {
+                        name: name.clone(),
+                        cls,
+                        has: has.clone(),
+                        declares: Detail(declares),
+                    }
+                    .at(member.name.range)
+                    .into(),
+                );
+            }
+            let meta_type = as_type.clone().or(inherited.map(|(_, declares)| declares));
+            // Measured on IRIS 2026.2: the class does not compile (#1054).
+            let no_expression = |value: &WithRange<String>| {
+                value.it.starts_with('{') || value.it.trim_matches(['"', ' ']).is_empty()
+            };
+            if (as_type.as_deref()).is_some_and(|has| has.eq_ignore_ascii_case("COSEXPRESSION"))
+                && default.as_ref().is_none_or(no_expression)
+            {
+                let range = default
+                    .as_ref()
+                    .map_or(member.name.range, |value| value.range);
+                diagnostics.push(
+                    TypeErrorKind::ExpressionParameterWithoutValue
+                        .at(range)
+                        .into(),
+                );
+            } else if let (Some(meta_type), Some(value)) = (meta_type, default) {
+                // Measured on IRIS 2026.2: the value is kept as written, `1E3` and `+5` too.
+                let digits = value.it.strip_prefix('-').unwrap_or(&value.it);
+                let integer = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+                let unquoted = (!value.it.starts_with('"')).then_some("a quoted string");
+                let meta_type = meta_type.to_uppercase();
+                // What the InterSystems language server takes for each type.
+                let wanted = match meta_type.as_str() {
+                    // IRIS computes it when it compiles the class.
+                    _ if value.it.starts_with('{') => None,
+                    "STRING" | "CLASSNAME" | "COSEXPRESSION" => unquoted,
+                    "INTEGER" => (!integer).then_some("an integer"),
+                    "BOOLEAN" => (!matches!(&*value.it, "0" | "1")).then_some("0 or 1"),
+                    _ => None,
+                };
+                if let Some(wanted) = wanted {
+                    diagnostics.push(
+                        TypeErrorKind::ParameterValueType {
+                            name: name.clone(),
+                            meta_type,
+                            value: value.it.clone(),
+                            wanted,
+                        }
+                        .at(value.range)
+                        .into(),
+                    );
+                }
             }
         }
         _ => {}

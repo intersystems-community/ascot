@@ -21,7 +21,7 @@ use std::{
 
 use tygr::OLC;
 
-use crate::bindings::{InlayHint, MemberKind, RefMode};
+use crate::bindings::{InlayHint, MemberKind, ParameterInfo, RefMode};
 use crate::check::errors::*;
 use crate::check::flow::{Flow, Join, OutputCell};
 use crate::check::types::*;
@@ -116,23 +116,24 @@ fn serves(hook: &TyProcedure, name_arg: usize, mem: &str) -> bool {
     .is_none_or(|pattern| crate::check::pattern::matches(&pattern, mem) != Some(false))
 }
 
+// A parameter is held as written; `parameter_ty` types a read of it.
 impl<const AT_RUN: bool> Namespace for Parameters<AT_RUN> {
-    type Ty = Ty;
+    type Ty = ParameterInfo;
     const NS: MemberNs = MemberNs::Parameter;
     const MISSING_IS_EMPTY: bool = AT_RUN;
 
-    fn declared(member: &WithRange<MemberDetails>, _: &str) -> Option<(Ty, bool)> {
-        let MemberKindSpecificDetails::Parameter { ty, .. } = &member.kind else {
-            return None;
-        };
-        Some((ty.clone().unwrap_or_default(), false))
+    fn declared(member: &WithRange<MemberDetails>, _: &str) -> Option<(ParameterInfo, bool)> {
+        match MemberKind::from(&member.kind) {
+            MemberKind::Parameter(p) => Some((p, false)),
+            _ => None,
+        }
     }
 
-    fn reported(member: bindings::MemberInfo) -> Option<(Ty, bool)> {
-        let MemberKind::Parameter(p) = member.kind else {
-            return None;
-        };
-        Some((p.t.as_deref().map(parameter_ty).unwrap_or_default(), false))
+    fn reported(member: bindings::MemberInfo) -> Option<(ParameterInfo, bool)> {
+        match member.kind {
+            MemberKind::Parameter(p) => Some((p, false)),
+            _ => None,
+        }
     }
 }
 
@@ -634,9 +635,17 @@ impl<'a> WorkspaceEnv<'a> {
 
     // The nearest superclass declaration of `mem` in `N`'s namespace, which `cls`'s own overrides.
     pub(crate) fn overridden<N: Namespace>(&self, cls: &str, mem: &str) -> Option<Found<N::Ty>> {
-        self.ancestry(cls)
-            .skip(1)
-            .find_map(|(_, resolved)| self.declared_in::<N>(&resolved, mem))
+        self.inherited::<N>(cls, mem).next()
+    }
+
+    // The superclass declarations of `mem` in `N`'s namespace, the nearest first.
+    pub(crate) fn inherited<'s, N: Namespace>(
+        &'s self,
+        cls: &str,
+        mem: &'s str,
+    ) -> impl Iterator<Item = Found<N::Ty>> + 's {
+        (self.ancestry(cls).skip(1))
+            .filter_map(move |(_, resolved)| self.declared_in::<N>(&resolved, mem))
     }
 
     // The names in `N`'s namespace along `cls`'s chain -- all ObjectScript can refer to there.
@@ -1128,7 +1137,7 @@ impl<'a> WorkspaceEnv<'a> {
                     match &details.member(MemberNs::Parameter, param)?.kind {
                         crate::details::MemberKindSpecificDetails::Parameter {
                             default, ..
-                        } => Some(default.clone()),
+                        } => Some(default.as_ref().map(|v| v.it.clone())),
                         _ => None,
                     }
                 }
