@@ -3309,7 +3309,11 @@ impl<T: Print> CheckExprInner for ExprOps<T> {
                 if let Some(cls) = system_class(env, self) {
                     return Ok(Ty::OREF(cls).into());
                 }
-                let ty = base_property(base, env, flow)?;
+                let ty = if op.mem.is_parameter() {
+                    PropertyTy::Value(parameter_receiver(base, env, flow)?)
+                } else {
+                    base_property(base, env, flow)?
+                };
                 let result = check_member_ref(ty, &op.mem, op.args.as_ref(), env, flow)?;
                 match narrow_is_a(base, op, env, flow)? {
                     Some(narrowing) => Ok(narrowing),
@@ -3357,6 +3361,36 @@ fn narrow_is_a<'a, T: Print>(
         return Ok(Some(PowerTy::bind(var)));
     }
     Ok(None)
+}
+
+// The receiver of `base.#NAME`. Measured on IRIS 2026.2: a string there names the class, in
+// package `User` when it gives none, as in `$Parameter(base, "NAME")`.
+fn parameter_receiver<'a, T: Print>(
+    base: &Ranged<ExprOps<T>>,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<Ty, QuasiTypeError> {
+    let range = env.range(base);
+    let value = CheckExprInner::to_power_ty(base.deref(), env, flow)?;
+    match value.as_const() {
+        Some(types::Const::String(name)) => {
+            env.add_soft_error(TypeErrorKind::ParameterOfString.into(), range);
+            let package = match name.contains('.') || name.starts_with('%') {
+                true => "",
+                false => "User.",
+            };
+            let cls = ClassTy::from(format!("{package}{name}"));
+            if env.class_exists(&cls.name) {
+                env.named_class(&cls.name, range);
+                Ok(Ty::OREF(ClsOrIns::Cls(cls)))
+            } else {
+                let cls = cls.name;
+                env.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
+                Ok(Ty::Any)
+            }
+        }
+        _ => flow.with_range(range, |flow| flow.value(&value, || base.print())),
+    }
 }
 
 // The base of a member operation, keeping a collection property a collection (rather than its
@@ -4881,8 +4915,11 @@ pub(crate) fn check_cls(
     for member in &members {
         if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind {
             MethodKeywords::of(cls, method, &mut reports);
-        } else if let MemberKindSpecificDetails::Query { keywords, .. } = &member.kind {
-            evaluate(&(), keywords, &mut reports);
+        } else if let MemberKindSpecificDetails::Query {
+            has_text, keywords, ..
+        } = &member.kind
+        {
+            evaluate(has_text, keywords, &mut reports);
         }
     }
     let report = |report| TypeError::keyword_report(report, env.uri()).into();
@@ -4932,7 +4969,7 @@ pub(crate) fn check_cls(
             Location::new(env.uri().to_string(), kept.range),
         )));
     }
-    let duplicated = env.base.duplicated_procedures(cls, env.uri());
+    let duplicated = env.base.taken_sql_names(cls, env.uri());
     diagnostics.extend(duplicated.into_iter().map(Diagnostic::from));
     let style = env.base.style();
     // IRIS lays the methods out in name order, and an offset in one that is no procedure block

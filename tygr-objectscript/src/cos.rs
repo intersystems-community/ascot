@@ -3495,6 +3495,13 @@ pub struct Query {
     body: MemberBody,
 }
 
+impl Query {
+    pub fn has_text(&self) -> bool {
+        let blank = |c: char| c.is_whitespace() || c == '{' || c == '}';
+        !self.body.print().trim_matches(blank).is_empty()
+    }
+}
+
 #[derive(Grammar)]
 pub struct Storage {
     keyword: Raw<(StringEqCI!("Storage"), Space1)>,

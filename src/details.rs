@@ -331,6 +331,7 @@ pub enum MemberKindSpecificDetails {
         normal_args: Vec<WithRange<FormalArg>>,
         variadic_arg: Option<WithRange<FormalArg>>,
         ty: Option<Ty>,
+        has_text: bool,
         keywords: Vec<WithRange<cos::QueryKeyword>>,
     },
 }
@@ -1053,11 +1054,13 @@ fn process_member(olc: &OLC, src: &str, member: Ranged<cos::Member>) -> MemberKi
         },
         cos::Member::Query(query) => {
             let (normal_args, variadic_arg) = formal_args(olc, query.formal_spec.as_ref());
+            let has_text = query.has_text();
             let keywords = typed_entries(query.keywords, olc);
             MemberKindSpecificDetails::Query {
                 normal_args,
                 variadic_arg,
                 ty: query.return_type.as_deref().map(Ty::from),
+                has_text,
                 keywords,
             }
         }

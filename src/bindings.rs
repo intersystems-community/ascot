@@ -70,7 +70,7 @@ impl bindings::Location {
 
 use std::ops::Deref;
 
-use crate::check::keywords::{MethodKeywords, Procedure, View, evaluate};
+use crate::check::keywords::{MethodKeywords, evaluate};
 
 pub use wit_bind::*;
 
@@ -183,15 +183,6 @@ impl From<&check::types::FormalArg> for wit_bind::VariadicArg {
     }
 }
 
-fn sql_projection(procedure: Option<&Procedure>, view: Option<&View>) -> Option<SqlProjection> {
-    (procedure.is_some() || view.is_some()).then(|| SqlProjection {
-        procedure: procedure.is_some(),
-        name: procedure.and_then(|procedure| procedure.name.clone()),
-        view: view.is_some(),
-        view_name: view.and_then(|view| view.name.clone()),
-    })
-}
-
 impl wit_bind::Signature {
     fn of_method(details: &MethodDetails, cls: &details::ClassDetails) -> Self {
         let keywords = MethodKeywords::of(cls, details, &mut vec![]);
@@ -208,7 +199,11 @@ impl wit_bind::Signature {
                 .map(bindings::VariadicArg::from),
             t: details.out.it.as_ref().map(|t| t.to_string()),
             procedure_block: Some(keywords.public_list()),
-            sql: sql_projection(keywords.procedure(), None),
+            sql: keywords.procedure().map(|procedure| SqlProjection {
+                procedure: true,
+                name: procedure.name.clone(),
+                ..Default::default()
+            }),
         }
     }
 }
@@ -292,6 +287,7 @@ impl wit_bind::MemberKind {
                 normal_args,
                 variadic_arg,
                 ty,
+                has_text,
                 keywords,
             } => MemberKind::Query(wit_bind::Signature {
                 normal: normal_args
@@ -303,8 +299,14 @@ impl wit_bind::MemberKind {
                 t: ty.as_ref().map(|t| t.to_string()),
                 procedure_block: None,
                 sql: {
-                    let query = evaluate(&(), keywords, &mut vec![]);
-                    sql_projection(query.procedure.as_ref(), query.view.as_ref())
+                    let query = evaluate(has_text, keywords, &mut vec![]);
+                    let sql = SqlProjection {
+                        procedure: query.procedure,
+                        name: query.name,
+                        view: query.view.is_some(),
+                        view_name: query.view.and_then(|view| view.name),
+                    };
+                    Some(sql).filter(|sql| *sql != SqlProjection::default())
                 },
             }),
         }

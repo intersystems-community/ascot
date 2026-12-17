@@ -72,7 +72,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A8073](A8073.md) | Syntax error {scope}: {detail} |
 | [A8496](A8496.md) | Property '{name}' is not MultiDimensional, so it takes no subscripts |
 | [A8820](A8820.md) | SET $VECTOR needs its third argument, the type |
-| [A8823](A8823.md) | Stored procedure '{name}' is also projected from {kind} '{other}' |
+| [A8823](A8823.md) | The SQL name '{name}' is already taken by {kind} '{other}' |
 | [A8892](A8892.md) | Variable '{name}' is {ty1} in one branch but {ty2} in another |
 | [A8914](A8914.md) | Cannot reference instance member '{name}' from a class method |
 | [A9180](A9180.md) | Cannot assign {source} to '{name}' declared as {target} |
@@ -145,6 +145,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A3794](A3794.md) | The labels of routine '{routine}' aren't known, so calls into it can't be checked precisely |
 | [A3913](A3913.md) | {what} is beyond what ascot checks |
 | [A4043](A4043.md) | Type checking not implemented for '{what}' |
+| [A4172](A4172.md) | '.#' on a string reads a parameter of the class the string names: write $Parameter(class, "NAME") |
 | [A4269](A4269.md) | Inherited formal argument '{name}' is never read |
 | [A4471](A4471.md) | Cannot look up {lookup} on the IRIS instance ({reason}), so it is taken on trust |
 | [A4556](A4556.md) | Do discards the {class} this call returns |

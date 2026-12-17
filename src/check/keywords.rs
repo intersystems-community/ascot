@@ -76,12 +76,14 @@ pub(crate) enum Foreign {
 
 #[derive(Default)]
 pub(crate) struct QueryKeywords {
-    pub procedure: Option<Procedure>,
+    pub procedure: bool,
+    // IRIS 2026.2, measured: a class query without `SqlProc` takes its `SqlName` too, which no
+    // other declaration may then have (ERROR #5083).
+    pub name: Option<String>,
     pub view: Option<View>,
 }
 
 // A projected stored procedure, under `name` when it is not the default.
-#[derive(Clone)]
 pub(crate) struct Procedure {
     pub name: Option<String>,
 }
@@ -372,31 +374,48 @@ impl Keyword for cos::MethodKeyword {
 }
 
 impl Keyword for cos::QueryKeyword {
-    type Context = ();
+    // Whether the query has text. IRIS 2026.2, measured: no view of a class query without text,
+    // whatever its type (ERROR #5263).
+    type Context = bool;
     type Value = QueryKeywords;
 
     fn rank(&self) -> u8 {
         !matches!(self, Self::SqlProc(_) | Self::SqlView(_)) as u8
     }
 
-    fn start(_: &()) -> QueryKeywords {
+    fn start(_: &bool) -> QueryKeywords {
         QueryKeywords::default()
     }
 
-    fn apply(&self, _: Range, _: &Firsts<Self>, _: &(), value: &mut QueryKeywords) -> Found {
+    fn apply(
+        &self,
+        _: Range,
+        firsts: &Firsts<Self>,
+        has_text: &bool,
+        value: &mut QueryKeywords,
+    ) -> Found {
         use cos::QueryKeyword::*;
         let unused = |reason| Some((unused(self, reason), None));
-        match (self, &mut value.procedure, &mut value.view) {
-            (SqlProc(flag), procedure, _) if flag.is_set() => {
-                put(procedure, Some(Procedure { name: None }))
+        let asked = |k: &Self| matches!(k, SqlView(flag) if flag.is_set());
+        match (self, &mut value.view) {
+            (SqlProc(flag), _) => put(&mut value.procedure, flag.is_set()),
+            (SqlName(v), _) => {
+                value.name = sql_name(&v.value);
+                // SqlName: "Applies only if this query is projected as an SQL stored procedure."
+                if value.procedure {
+                    None
+                } else {
+                    unused(UNNAMED)
+                }
             }
-            (SqlName(v), Some(procedure), _) => put(&mut procedure.name, sql_name(&v.value)),
-            // SqlName: "Applies only if this query is projected as an SQL stored procedure."
-            (SqlName(_), None, _) => unused(UNNAMED),
-            (SqlView(flag), _, view) if flag.is_set() => put(view, Some(View { name: None })),
-            (SqlViewName(v), _, Some(view)) => put(&mut view.name, sql_name(&v.value)),
+            (SqlView(flag), view) if flag.is_set() && *has_text => {
+                put(view, Some(View { name: None }))
+            }
+            (SqlViewName(v), Some(view)) => put(&mut view.name, sql_name(&v.value)),
             // SqlViewName: "Applies only if this query is projected as an SQL view."
-            (SqlViewName(_), _, None) => unused("without SqlView, IRIS projects no view to name"),
+            (SqlViewName(_), None) if firsts.entry(asked).is_none() => {
+                unused("without SqlView, IRIS projects no view to name")
+            }
             _ => None,
         }
     }
