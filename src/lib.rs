@@ -1928,12 +1928,18 @@ mod tests {
         assert!(workspace.close(inc_uri).contains(&mac_uri));
         assert!(!clean());
         // A new environment may hold the include.
-        let mut declarations = declared::Declarations::default();
         let source = bindings::Source {
             text: include(braced),
             uri: None,
         };
-        declarations.includes.insert("Shared".to_string(), source);
+        let declarations = declared::Declarations {
+            groups: vec![declared::Group {
+                namespaces: vec![String::new()],
+                includes: [("Shared".to_string(), source)].into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
         workspace.set_iris(Some(Box::new(declarations)));
         assert!(clean());
     }
@@ -2058,7 +2064,7 @@ mod tests {
         use std::io::Write;
         let file = |version: &str| {
             format!(
-                r#"{{"version":"{version}","namespace":"%SYS","classes":{{"%Library.String":{{"header":"Class %String [ ClassType = datatype ]","members":[]}},"Demo.Base":{{"header":"Class Demo.Base","members":[{{"header":"ClassMethod Hello() As %String"}}]}}}},"includes":{{}},"routines":{{}}}}"#
+                r#"{{"version":"{version}","namespace":"%SYS","groups":[{{"namespaces":["%SYS"],"classes":{{"%Library.String":{{"header":"Class %String [ ClassType = datatype ]","members":[]}},"Demo.Base":{{"header":"Class Demo.Base","members":[{{"header":"ClassMethod Hello() As %String"}}]}}}},"includes":{{}},"routines":{{}}}}]}}"#
             )
         };
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -2181,7 +2187,7 @@ mod tests {
     #[test]
     fn with_an_environment_a_superclass_it_lacks_is_information_at_the_extends() {
         let empty = format!(
-            r#"{{"version":"{}","namespace":"%SYS","classes":{{}},"includes":{{}},"routines":{{}}}}"#,
+            r#"{{"version":"{}","namespace":"%SYS","groups":[]}}"#,
             declared::DECLARATIONS_VERSION
         );
         let workspace = Workspace::new();
@@ -4626,7 +4632,7 @@ SELECT 1
     fn a_sql_name_is_gone_once_the_class_declaring_it_closes() {
         let workspace = Workspace::new();
         let declarations = format!(
-            r#"{{"version":"{}","namespace":"USER","classes":{{"Demo.P":{{"header":"Class Demo.P Extends %Persistent","members":[]}}}},"includes":{{}},"routines":{{}}}}"#,
+            r#"{{"version":"{}","namespace":"USER","groups":[{{"namespaces":["USER"],"classes":{{"Demo.P":{{"header":"Class Demo.P Extends %Persistent","members":[]}}}},"includes":{{}},"routines":{{}}}}]}}"#,
             declared::DECLARATIONS_VERSION
         );
         workspace
@@ -4751,7 +4757,7 @@ SELECT 1
             ""
         };
         let file = format!(
-            r#"{{"version":"{}","namespace":"USER","classes":{{"Lib.Base":{{"header":"Class Lib.Base","members":[{member}]}}}},"includes":{{}},"routines":{{}}}}"#,
+            r#"{{"version":"{}","namespace":"USER","groups":[{{"namespaces":["USER"],"classes":{{"Lib.Base":{{"header":"Class Lib.Base","members":[{member}]}}}},"includes":{{}},"routines":{{}}}}]}}"#,
             declared::DECLARATIONS_VERSION
         );
         bindings::Env::Declarations(file.into_bytes())

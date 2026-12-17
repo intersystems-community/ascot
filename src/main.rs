@@ -369,11 +369,12 @@ fn declare(url: &str, namespace: Option<&str>, out: Option<&Path>) {
     let decls = declarations
         .and_then(|decls| decls.save(&out).map(|()| decls))
         .unwrap_or_else(|err| fail(err));
+    let [classes, includes, routines] = decls.counts();
     eprintln!(
         "{} class(es), {} include file(s), {} routine(s) of namespace {} written to {} in {}s",
-        decls.classes.len(),
-        decls.includes.len(),
-        decls.routines.len(),
+        classes,
+        includes,
+        routines,
         decls.namespace,
         out.display(),
         started.elapsed().as_secs()

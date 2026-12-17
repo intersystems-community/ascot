@@ -184,6 +184,7 @@ mod tests {
             "{}",
             declarations.iris_version
         );
-        assert!(declarations.classes.contains_key("%Library.String"));
+        let string = crate::IrisContext::get_cls(&declarations, "%Library.String");
+        assert!(string.unwrap().is_some());
     }
 }

@@ -57,7 +57,7 @@ class (`Class Demo.X`) or routine (`ROUTINE Demo.X`) whose offending lines end i
 one marker per diagnostic the line gets. Two checks hold the example to its word:
 
 - `cargo test --test examples` opens each kind's blocks in a workspace with the pre-built
-  declarations of the newest IRIS release (`ASCOT_TEST_IRIS` names a live instance instead;
+  declarations of the newest IRIS release, the file under `declarations/` (`ASCOT_TEST_IRIS` names a live instance instead;
   ```` ```objectscript env=none ```` checks the block without one, as `--iris none` would) and
   requires the marked lines to get exactly those diagnostics and every other line none. A style
   rule's block names its rules, as one word: ```` ```objectscript style={"command":{"case":"Upper"}} ````.
@@ -120,18 +120,15 @@ Each release builds the files for the current Community release (the `declaratio
 Release workflow: `iris-community` and `irishealth-community` `%SYS`, and IRIS for Health's
 `HSLIB` and `HSSYS`) and attaches them beside the binaries, named
 `<image>-<release>[.<namespace>].ascot.decls` with a `.sha256` beside each; `--iris <release>`
-downloads from the release of the ascot that asks, into `~/.ascot/<ascot version>`, and falls back
-to the `declarations` GitHub Release, a prerelease on a fixed tag that is never GitHub's "latest"
-(which `releases/latest/download` must keep resolving to an ascot build), where releases before
-0.7.1 kept them; its notes are `.github/declarations-release.md`, re-applied by each run. The
-`Declarations` workflow still builds and uploads one there (`Run workflow`, with the release), or
-by hand:
+downloads from the release of the ascot that asks, and from nowhere else, into
+`~/.ascot/<ascot version>`. A build between releases has no such files: give it the file under
+`declarations/`, as `--iris declarations/iris-community-2026.2.ascot.decls`. The `declarations`
+GitHub Release, a prerelease on a fixed tag, holds the files of the releases before 0.8.0, which
+read them there: leave it as it is. To build a file by hand:
 
 ```sh
 scripts/prebuilt-declarations.sh 2026.2 iris-community-2026.2.ascot.decls
 gzip -9 iris-community-2026.2.ascot.decls && mv iris-community-2026.2.ascot.decls{.gz,}
-shasum -a 256 iris-community-2026.2.ascot.decls > iris-community-2026.2.ascot.decls.sha256
-gh release upload declarations iris-community-2026.2.ascot.decls{,.sha256} --clobber
 ```
 
 Bump `DEFAULT_RELEASE` in `src/release.rs` when a new Community release's file is up, and replace
@@ -139,7 +136,7 @@ Bump `DEFAULT_RELEASE` in `src/release.rs` when a new Community release's file i
 the npm package carry that copy, and a bump without the file does not build. The format's version,
 `DECLARATIONS_VERSION` in `src/declared.rs`, is semver: a file is readable while its major part
 matches, so bump the major for a change old ascots can't read, the minor for an addition, and
-re-upload every release's file after a major bump.
+regenerate the file under `declarations/` after a major bump.
 
 ### Style format
 

@@ -1,9 +1,8 @@
 //! The examples in the diagnostics' doc comments (`TypeErrorKind::DOCS`) hold: each
 //! ```` ```objectscript ```` block is a class or routine whose offending lines end in `//! A1234`,
 //! and those lines get exactly those diagnostics while no other line gets any. The environment is
-//! the pre-built declarations of the newest IRIS release (`--iris latest`, downloaded once into
-//! `~/.ascot`), or the live instance `ASCOT_TEST_IRIS` names. `scripts/verify-examples.py` checks
-//! the other half of each message, what IRIS itself does with the example.
+//! the pre-built declarations of the newest IRIS release (the file under `declarations/`), or the
+//! live instance `ASCOT_TEST_IRIS` names. `scripts/verify-examples.py` checks the other half of each message, what IRIS itself does with the example.
 
 #![cfg(feature = "network")]
 
@@ -106,7 +105,10 @@ fn document_uri(text: &[String]) -> Option<String> {
 
 /// One environment, loaded once, for every example.
 fn environment() -> Arc<dyn IrisContext> {
-    let iris = std::env::var("ASCOT_TEST_IRIS").unwrap_or_else(|_| ascot::LATEST_IRIS.to_string());
+    let iris = std::env::var("ASCOT_TEST_IRIS").unwrap_or_else(|_| {
+        let (root, release) = (env!("CARGO_MANIFEST_DIR"), ascot::DEFAULT_RELEASE);
+        format!("{root}/declarations/iris-community-{release}.ascot.decls")
+    });
     let context = ascot::open_iris(&iris, None)
         .unwrap_or_else(|e| panic!("{e}"))
         .unwrap_or_else(|| panic!("`{iris}` is no environment"));

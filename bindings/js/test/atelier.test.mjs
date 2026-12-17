@@ -256,7 +256,7 @@ describe("5. bounded asking", () => {
     const server = new FakeAtelier();
     server.classes.set("Lib.A", { version: "v1", methods: ["Bar"] });
     const declarations = new TextEncoder().encode(
-      '{"version":"1.0.0","namespace":"%SYS","classes":{"Lib.A":{"header":"Class Lib.A","members":[{"header":"ClassMethod Foo()"}]}},"includes":{},"routines":{}}',
+      '{"version":"2.0.0","namespace":"%SYS","groups":[{"namespaces":["%SYS"],"classes":{"Lib.A":{"header":"Class Lib.A","members":[{"header":"ClassMethod Foo()"}]}},"includes":{},"routines":{}}]}',
     );
     const workspace = await createWorkspace([declarations, server]);
     await workspace.open("Use.cls", caller);
