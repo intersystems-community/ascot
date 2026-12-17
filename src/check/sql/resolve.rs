@@ -207,7 +207,13 @@ impl<'a> WorkspaceEnv<'a> {
 
     fn with_index<R>(&self, f: impl FnOnce(&Index) -> R) -> R {
         self.resolve_uri(DocKind::Cls, crate::SQL_NAMES);
-        let build = || self.apart(|| self.build_index());
+        let build = || {
+            let (index, mut reads) = self.apart(|| self.build_index());
+            // A class of the workspace drops the index as a document, not as a read: its own edges
+            // are its check's, which the index never saw.
+            reads.retain(|(kind, name)| self.workspace.resolve_uri(*kind, name).is_none());
+            (index, reads)
+        };
         f(&self.workspace.cached(&self.workspace.sql_index, build))
     }
 

@@ -4721,6 +4721,30 @@ SELECT 1
         assert!(workspace.borrow().sql_index.built());
     }
 
+    #[test]
+    fn the_sql_index_is_kept_when_what_a_class_looked_up_changes() {
+        let workspace = Workspace::new();
+        let open = |uri: &str, text: &str| workspace.open(uri.to_string(), text.to_string());
+        open(
+            "Sub.cls",
+            "Class Demo.Sub {\nClassMethod M() {\n Do Run^Helper()\n}\n}\n",
+        );
+        open("Helper.mac", "ROUTINE Helper\nRun() Quit\n");
+        open(
+            "Asks.mac",
+            "ROUTINE Asks\n\t&sql(SELECT COUNT(*) INTO :n FROM Demo.Nothing)\n\tQuit\n",
+        );
+        workspace.diagnostics("Sub.cls".to_string());
+        workspace.diagnostics("Asks.mac".to_string());
+        let mut affected = open("Helper.mac", "ROUTINE Helper\nRun() Quit\nMore() Quit\n");
+        affected.sort();
+        assert_eq!(affected, ["Helper.mac", "Sub.cls"]);
+        let mut affected = workspace.close("Helper.mac".to_string());
+        affected.sort();
+        assert_eq!(affected, ["Helper.mac", "Sub.cls"]);
+        assert!(workspace.borrow().sql_index.built());
+    }
+
     // An environment whose `Lib.Base` has the stored procedure `Count`, or has not.
     fn base_declarations(count: bool) -> bindings::Env {
         let member = if count {
