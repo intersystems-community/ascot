@@ -1858,6 +1858,12 @@ impl<'a> WorkspaceEnv<'a> {
         self.touched.borrow().clone()
     }
 
+    // `build`'s result and the names it looked up, which are not this check's.
+    pub(super) fn apart<T>(&self, build: impl FnOnce() -> T) -> (T, HashSet<Name>) {
+        let outer = self.touched.take();
+        (build(), self.touched.replace(outer))
+    }
+
     pub(super) fn resolve_uri(&self, kind: DocKind, name: &str) -> Option<String> {
         self.touched.borrow_mut().insert((kind, name.to_string()));
         self.workspace.resolve_uri(kind, name)

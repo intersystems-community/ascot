@@ -207,16 +207,16 @@ impl<'a> WorkspaceEnv<'a> {
 
     fn with_index<R>(&self, f: impl FnOnce(&Index) -> R) -> R {
         self.resolve_uri(DocKind::Cls, crate::SQL_NAMES);
-        if self.workspace.sql_index.borrow().is_none() {
-            let index = self.build_index();
-            *self.workspace.sql_index.borrow_mut() = Some(index);
-        }
-        let index = self.workspace.sql_index.borrow();
-        f(index.as_ref().expect("built above"))
+        let build = || {
+            let (index, mut reads) = self.apart(|| self.build_index());
+            // A class of the workspace drops the index as a document, not as a read: its own edges
+            // are its check's, which the index never saw.
+            reads.retain(|(kind, name)| self.workspace.resolve_uri(*kind, name).is_none());
+            (index, reads)
+        };
+        f(&self.workspace.cached(&self.workspace.sql_index, build))
     }
 
-    // The workspace keeps the result until a class document changes: read the workspace's
-    // classes and their ancestors here and nothing else.
     fn build_index(&self) -> Index {
         let (mut index, mut seen) = (Index::default(), HashSet::new());
         for (name, _) in self.workspace.class_uris() {
