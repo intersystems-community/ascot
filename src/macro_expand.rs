@@ -20,9 +20,9 @@ use tygr::{IntoInner, OLC, Parse, Print, Ranged};
 use tygr_objectscript::cos::{HMacro, MacroArg, MacroCallStruct, MacroedUnit};
 
 use crate::{
-    DocDetails, DocKind, ERROR_NAMES, IMPLICIT_DEFINITIONS, RtnDetails, WorkspaceStruct,
+    DocDetails, DocKind, ERROR_NAMES, RtnDetails, WorkspaceStruct,
     bindings::{self, Diagnostic, Location, Position},
-    cache::Cache,
+    cache::{Cache, Node},
     check::{Expansion, IrisLookup, SyntaxScope, TypeErrorKind},
     cos::{self, HMacroCommand, MacroRedex, Routine, RoutineWithMacro},
     details::Positions,
@@ -1113,9 +1113,7 @@ impl WorkspaceStruct {
         if !compile_time || !text.contains("$$$") {
             return self.expand_text(definitions, text, origin);
         }
-        let error_names = &self
-            .include_set(&self.error_names, ERROR_NAMES, &["%occErrors"])
-            .0;
+        let error_names = &self.include_set(&self.error_names, &["%occErrors"]).0;
         let mut added = Vec::new();
         for rest in text.split("$$$").skip(1) {
             let name: String = rest
@@ -1309,18 +1307,16 @@ impl WorkspaceStruct {
     }
 
     pub(crate) fn implicit_class_definitions(&self) -> IncludeSet {
-        let cache = &self.implicit_definitions;
-        (*self.include_set(cache, IMPLICIT_DEFINITIONS, CLASS_IMPLICIT_INCLUDES)).clone()
+        (*self.include_set(&self.implicit_definitions, CLASS_IMPLICIT_INCLUDES)).clone()
     }
 
-    // The set of the includes `names`, kept in `cache`, the node `node`.
-    fn include_set(
+    // The set of the includes `names`, kept in `cache`.
+    fn include_set<N: Node<Value = IncludeSet>>(
         &self,
-        cache: &Cache<IncludeSet>,
-        node: &str,
+        cache: &Cache<N>,
         names: &[&str],
     ) -> Arc<IncludeSet> {
-        self.cached(cache, (DocKind::Inc, node.to_string()), || {
+        self.cached(cache, || {
             let (definitions, _, read) = self.resolve_class_includes(names);
             let reads = crate::include_names(&read);
             ((definitions, read), reads)

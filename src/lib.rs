@@ -260,14 +260,14 @@ pub struct WorkspaceStruct {
     diagnostic_filter: diagnostic_filter::Filter,
     // %occErrors: the error names a compile-time macro such as `$$$ERROR` accepts in its
     // arguments without any `Include`. The node `ERROR_NAMES`.
-    error_names: cache::Cache<macro_expand::IncludeSet>,
+    error_names: cache::Cache<cache::ErrorNames>,
     // Includes fetched from IRIS, parsed once; `None` when IRIS has no such include.
     iris_includes: RefCell<HashMap<String, Option<macro_expand::Include>>>,
     // `CLASS_IMPLICIT_INCLUDES` expanded once, since every class gets the same result. The node
     // `IMPLICIT_DEFINITIONS`.
-    implicit_definitions: cache::Cache<macro_expand::IncludeSet>,
+    implicit_definitions: cache::Cache<cache::ImplicitDefinitions>,
     // The SQL names the classes project: the node `SQL_NAMES`.
-    sql_index: cache::Cache<check::sql::resolve::Index>,
+    sql_index: cache::Cache<cache::SqlNames>,
 }
 
 /// What the checker asks about code outside the workspace. An `Err` says why a lookup couldn't be
@@ -517,31 +517,6 @@ impl WorkspaceStruct {
         affected
     }
 
-    // Clears the cache whose node `name` is; of a server include, what was fetched.
-    fn drop_cache(&self, name: &Name) {
-        match (name.0, name.1.as_str()) {
-            (DocKind::Cls, SQL_NAMES) => self.sql_index.clear(),
-            (DocKind::Inc, ERROR_NAMES) => self.error_names.clear(),
-            (DocKind::Inc, IMPLICIT_DEFINITIONS) => self.implicit_definitions.clear(),
-            (DocKind::Inc, name) => drop(self.iris_includes.borrow_mut().remove(name)),
-            _ => {}
-        }
-    }
-
-    // `cache`'s value, built when absent, with what the build read recorded as the edges of `name`.
-    pub(crate) fn cached<T>(
-        &self,
-        cache: &cache::Cache<T>,
-        name: Name,
-        build: impl FnOnce() -> (T, HashSet<Name>),
-    ) -> Arc<T> {
-        let (value, reads) = cache.get(build);
-        if let Some(reads) = reads {
-            self.record_deps(Some(name), reads);
-        }
-        value
-    }
-
     fn forget_changed(&self, names: &[Name]) {
         let Some(iris) = &self.iris else {
             return;
@@ -596,13 +571,13 @@ impl WorkspaceStruct {
     }
 
     // Everything built on the server is stale once it changes: checks, routine expansions (they
-    // inline server includes) and the include caches. A style change stales only the checks.
+    // inline server includes) and every cache. A style change stales only the checks.
     fn forget(&self, server: bool) -> Vec<String> {
         if server {
-            self.error_names.clear();
-            self.implicit_definitions.clear();
             self.iris_includes.borrow_mut().clear();
-            self.sql_index.clear();
+            for name in self.depends_on.borrow().keys() {
+                self.drop_cache(name);
+            }
         }
         self.docs()
             .map(|(uri, kind, cell)| {

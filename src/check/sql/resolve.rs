@@ -207,11 +207,8 @@ impl<'a> WorkspaceEnv<'a> {
 
     fn with_index<R>(&self, f: impl FnOnce(&Index) -> R) -> R {
         self.resolve_uri(DocKind::Cls, crate::SQL_NAMES);
-        let name = (DocKind::Cls, crate::SQL_NAMES.to_string());
         let build = || self.apart(|| self.build_index());
-        f(&self
-            .workspace
-            .cached(&self.workspace.sql_index, name, build))
+        f(&self.workspace.cached(&self.workspace.sql_index, build))
     }
 
     fn build_index(&self) -> Index {
