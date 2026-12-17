@@ -1098,7 +1098,7 @@ type_error_kinds! {
     /// }
     /// ```
     ///
-    /// Reported: `SqlName` or `ExternalProcName` without `SqlProc`, `SqlViewName` without
+    /// Reported: a method's `SqlName` or `ExternalProcName` without `SqlProc`, `SqlViewName` without
     /// `SqlView`, `PublicList` on a method that is no procedure block, `ProcedureBlock` on a method
     /// in another language, `SqlProc`, `CodeMode` or any of these on an abstract method, and a
     /// keyword given a second time with the same value. The

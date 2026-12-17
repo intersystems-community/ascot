@@ -380,7 +380,7 @@ impl Keyword for cos::QueryKeyword {
     type Value = QueryKeywords;
 
     fn rank(&self) -> u8 {
-        !matches!(self, Self::SqlProc(_) | Self::SqlView(_)) as u8
+        !matches!(self, Self::SqlView(_)) as u8
     }
 
     fn start(_: &bool) -> QueryKeywords {
@@ -399,15 +399,8 @@ impl Keyword for cos::QueryKeyword {
         let asked = |k: &Self| matches!(k, SqlView(flag) if flag.is_set());
         match (self, &mut value.view) {
             (SqlProc(flag), _) => put(&mut value.procedure, flag.is_set()),
-            (SqlName(v), _) => {
-                value.name = sql_name(&v.value);
-                // SqlName: "Applies only if this query is projected as an SQL stored procedure."
-                if value.procedure {
-                    None
-                } else {
-                    unused(UNNAMED)
-                }
-            }
+            // IRIS 2026.2, measured: without `SqlProc` the name is reserved all the same.
+            (SqlName(v), _) => put(&mut value.name, sql_name(&v.value)),
             (SqlView(flag), view) if flag.is_set() && *has_text => {
                 put(view, Some(View { name: None }))
             }
