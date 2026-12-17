@@ -70,11 +70,13 @@ impl bindings::Location {
 
 use std::ops::Deref;
 
+use crate::check::keywords::{MethodKeywords, evaluate};
+
 pub use wit_bind::*;
 
 use crate::{
     bindings, check, cos,
-    details::{self, MethodDetails, WithRange},
+    details::{self, MethodDetails},
 };
 
 impl From<&details::IndexDetails> for wit_bind::IndexInfo {
@@ -181,8 +183,9 @@ impl From<&check::types::FormalArg> for wit_bind::VariadicArg {
     }
 }
 
-impl From<&MethodDetails> for wit_bind::Signature {
-    fn from(details: &MethodDetails) -> Self {
+impl wit_bind::Signature {
+    fn of_method(details: &MethodDetails, cls: &details::ClassDetails) -> Self {
+        let keywords = MethodKeywords::of(cls, details, &mut vec![]);
         bindings::Signature {
             normal: details
                 .normal_args
@@ -195,26 +198,26 @@ impl From<&MethodDetails> for wit_bind::Signature {
                 .as_deref()
                 .map(bindings::VariadicArg::from),
             t: details.out.it.as_ref().map(|t| t.to_string()),
-            procedure_block: Some(
-                details
-                    .procedure_block
-                    .as_ref()
-                    .map_or(vec![], |x| x.iter().map(|x| x.to_string()).collect()),
-            ),
-            sql: details.sql.clone(),
+            procedure_block: Some(keywords.public_list()),
+            sql: keywords.procedure().map(|procedure| SqlProjection {
+                procedure: true,
+                name: procedure.name.clone(),
+                ..Default::default()
+            }),
         }
     }
 }
 
-impl From<&details::MemberKindSpecificDetails> for wit_bind::MemberKind {
-    fn from(kind: &details::MemberKindSpecificDetails) -> Self {
+impl wit_bind::MemberKind {
+    pub(crate) fn of(member: &details::MemberDetails, cls: &details::ClassDetails) -> Self {
         use crate::details::MemberKindSpecificDetails;
-        match kind {
+        match &member.kind {
             MemberKindSpecificDetails::MethodOrClassMethod(m) => {
+                let signature = wit_bind::Signature::of_method(m, cls);
                 if m.is_class_method {
-                    MemberKind::ClassMethod(wit_bind::Signature::from(m.as_ref()))
+                    MemberKind::ClassMethod(signature)
                 } else {
-                    MemberKind::Method(wit_bind::Signature::from(m.as_ref()))
+                    MemberKind::Method(signature)
                 }
             }
             MemberKindSpecificDetails::ClientMethod => {
@@ -284,8 +287,8 @@ impl From<&details::MemberKindSpecificDetails> for wit_bind::MemberKind {
                 normal_args,
                 variadic_arg,
                 ty,
-                sql,
-                ..
+                has_text,
+                keywords,
             } => MemberKind::Query(wit_bind::Signature {
                 normal: normal_args
                     .iter()
@@ -295,7 +298,16 @@ impl From<&details::MemberKindSpecificDetails> for wit_bind::MemberKind {
                 variadic: variadic_arg.as_deref().map(bindings::VariadicArg::from),
                 t: ty.as_ref().map(|t| t.to_string()),
                 procedure_block: None,
-                sql: sql.clone(),
+                sql: {
+                    let query = evaluate(has_text, keywords, &mut vec![]);
+                    let sql = SqlProjection {
+                        procedure: query.procedure,
+                        name: query.name,
+                        view: query.view.is_some(),
+                        view_name: query.view.and_then(|view| view.name),
+                    };
+                    Some(sql).filter(|sql| *sql != SqlProjection::default())
+                },
             }),
         }
     }
@@ -337,15 +349,15 @@ pub(crate) fn member_kind_to_symbol_kind(kind: &wit_bind::MemberKind) -> wit_bin
     }
 }
 
-impl From<&WithRange<details::MemberDetails>> for wit_bind::MemberInfo {
-    fn from(member: &WithRange<details::MemberDetails>) -> Self {
+impl wit_bind::MemberInfo {
+    pub(crate) fn of(member: &details::MemberDetails, cls: &details::ClassDetails) -> Self {
         MemberInfo {
-            doc: member.it.doc.clone(),
-            name: member.it.name.it.clone(),
+            doc: member.doc.clone(),
+            name: member.name.it.clone(),
             aliases: vec![],
-            deprecated: member.it.deprecated,
-            final_: member.it.final_,
-            kind: wit_bind::MemberKind::from(&member.it.kind),
+            deprecated: member.deprecated,
+            final_: member.final_,
+            kind: wit_bind::MemberKind::of(member, cls),
             uri: None,
             origin: None,
         }
@@ -364,7 +376,7 @@ impl From<&details::ClassDetails> for wit_bind::ClassInfo {
                 .members
                 .in_order()
                 .into_iter()
-                .map(wit_bind::MemberInfo::from)
+                .map(|member| wit_bind::MemberInfo::of(member, details))
                 .collect(),
             include: details.include_names.iter().map(|i| i.it.clone()).collect(),
             import: Some(details.imports.clone()).filter(|imports| !imports.is_empty()),

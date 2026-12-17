@@ -495,8 +495,11 @@ impl DeclaredClass {
 
     /// What a live instance would report for this class, or `None` if its source doesn't parse.
     pub fn to_class_info(&self, name: &str) -> Option<ClassInfo> {
-        let details = ClassDetails::try_from(self.source().as_str()).ok()?;
+        let mut details = ClassDetails::try_from(self.source().as_str()).ok()?;
+        // A header says what IRIS made of the member's keywords, the class's language included.
+        let language = details.keywords.language.take();
         let mut info = ClassInfo::from(&details);
+        info.language = language;
         info.name = name.to_string();
         info.storage = self.storage.clone();
         for member in &mut info.members {
@@ -651,7 +654,8 @@ mod tests {
             final_: false,
             abstract_: true,
             inheritance: Some(Inheritance::Right),
-            language: None,
+            // `Run` is no stored procedure for it: its header says what IRIS made of the method.
+            language: Some(crate::bindings::Language::Tsql),
             procedure_block: Some(false),
             property_class: vec!["Demo.PropertyClass".to_string()],
             sql_table_name: Some("My Things".to_string()),
@@ -716,7 +720,14 @@ mod tests {
                         ..signature.clone()
                     }),
                 ),
-                member("Run", "Does it.", MemberKind::Method(signature.clone())),
+                member(
+                    "Run",
+                    "Does it.",
+                    MemberKind::Method(Signature {
+                        sql: None,
+                        ..signature.clone()
+                    }),
+                ),
                 member("Make", "", MemberKind::ClassMethod(signature)),
             ],
         };

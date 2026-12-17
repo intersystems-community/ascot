@@ -7,7 +7,7 @@
 
 use crate::{
     bindings::{DiagnosticRelatedInformation, DiagnosticSeverity, Location, Range, RefMode},
-    check::types::*,
+    check::{keywords, types::*},
 };
 
 #[derive(Debug)]
@@ -1107,6 +1107,64 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "'{entry}' is not a class keyword as written, though IRIS compiles it"]
     UnrecognizedClassKeyword { entry: String },
+    /// An entry in the keyword list of a method or class query changes nothing: IRIS compiles the
+    /// class as if the entry were not there. Delete the entry, or add the keyword it depends on.
+    ///
+    /// Here no stored procedure is projected for `SqlName` to rename, so
+    /// `CALL Demo.SayHello('Ann')` fails with SQLCODE -428.
+    ///
+    /// ```objectscript
+    /// Class Demo.Greeting
+    /// {
+    ///
+    /// ClassMethod Hello(name As %String) As %String [ SqlName = SayHello ] //! A3962
+    /// {
+    ///     Quit "Hello, "_name
+    /// }
+    ///
+    /// }
+    /// ```
+    ///
+    /// Reported: a method's `SqlName` or `ExternalProcName` without `SqlProc`, `SqlViewName` without
+    /// `SqlView`, `PublicList` on a method that is no procedure block, `ProcedureBlock` on a method
+    /// in another language, `SqlProc`, `CodeMode` or any of these on an abstract method, and a
+    /// keyword given a second time with the same value. The
+    /// [Class Definition Syntax and Keyword Reference](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROBJ)
+    /// says when each applies, as of `SqlName`: "Applies only if this method is projected as an
+    /// SQL stored procedure."
+    #[code = "A3962"]
+    #[severity = Warning]
+    #[message = "'{entry}' has no effect: {reason}"]
+    KeywordWithoutEffect { entry: String, reason: &'static str },
+    /// An entry in the keyword list of a method or class query contradicts another entry, or what
+    /// the member is. IRIS compiles most such lists without a message and follows one of the two,
+    /// so the class may not do what its reader takes the list to say. Keep the entry you mean.
+    ///
+    /// IRIS keeps the first of a repeated keyword, so here the method is private:
+    ///
+    /// ```objectscript raises=<PRIVATE METHOD> do ##class(Demo.Farewell).Bye("Ann")
+    /// Class Demo.Farewell
+    /// {
+    ///
+    /// ClassMethod Bye(name As %String) As %String [ Private, Not Private ] //! A3963
+    /// {
+    ///     Quit "Goodbye, "_name
+    /// }
+    ///
+    /// }
+    /// ```
+    ///
+    /// Also reported:
+    ///
+    /// - `Not SqlProc` on a method written in `tsql` or `ispl`: it is a stored procedure with or
+    ///   without `SqlProc`.
+    /// - `SqlProc` on an instance method, which IRIS refuses to compile (ERROR #5310). The
+    ///   [reference](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROBJ_method_sqlproc)
+    ///   says: "Only class methods (not instance methods) can be called as SQL stored procedures."
+    #[code = "A3963"]
+    #[severity = Error]
+    #[message = "'{entry}' contradicts {with}"]
+    KeywordConflict { entry: String, with: String },
     /// A name beginning with `_`, in the form `_txtStatus`, `_txtStatus.Text` or
     /// `_frmMain!txtStatus.Text`, is a Caché Direct callback to a control of a Visual Basic client.
     /// IRIS compiles the line but has no such client, so the line raises `<_CALLBACK SYNTAX>` when
@@ -4236,6 +4294,13 @@ impl TypeError {
             range,
             related(previous, "Previous definition"),
         )
+    }
+
+    // `report` on a keyword list in the document `uri`.
+    pub(crate) fn keyword_report(report: keywords::Report, uri: &str) -> Self {
+        let because = (report.because.into_iter())
+            .flat_map(|(at, what)| related(Location::new(uri.to_string(), at), what));
+        Self::new(report.kind, report.at, because.collect())
     }
 
     pub fn method_named_like_included_label(

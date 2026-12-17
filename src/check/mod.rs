@@ -19,6 +19,7 @@ mod builtins;
 mod env;
 mod errors;
 mod flow;
+pub(crate) mod keywords;
 mod pattern;
 mod similar;
 pub(crate) mod sql;
@@ -30,6 +31,7 @@ pub(crate) use similar::top_similar;
 use either::Either::{self, Left, Right};
 use env::*;
 use flow::*;
+use keywords::{Body, Dialect, Foreign, MethodKeywords, evaluate};
 use std::collections::HashSet;
 use std::{iter::once, ops::Deref};
 use tygr::{IntoInner, OLC, Parse, Print, Ranged};
@@ -242,10 +244,19 @@ fn relocate_local(
 }
 
 impl MethodDetails {
-    fn check(&self, name: &str, env: &DocumentEnv, cls: &ClassDocument) -> Result<(), TypeError> {
-        if self.is_abstract {
-            return Ok(());
-        }
+    fn check(
+        &self,
+        name: &str,
+        keywords: &MethodKeywords,
+        env: &DocumentEnv,
+        cls: &ClassDocument,
+    ) -> Result<(), TypeError> {
+        let block = match &keywords.body {
+            Body::Abstract => return Ok(()),
+            Body::ObjectScript { block, .. } => block,
+            // What is no ObjectScript has no variables to keep private.
+            Body::Sql(..) | Body::Foreign(..) => &Some(vec![]),
+        };
         if self.body.range.end.line - self.body.range.start.line > 10 {
             let mut position = self.body.range.end;
             position.character += 1;
@@ -253,15 +264,13 @@ impl MethodDetails {
             let hint = trailing_hint(position, format!("{kind}Method {name}"));
             env.base.hint(hint);
         }
-        let language = self.language.or(cls.language);
-        let mode = self.mode.as_ref();
         // The body isn't ObjectScript, so argument-usage tracking (e.g. "assigned but never
         // read") doesn't apply — nothing below this ever sees the body to mark anything read.
-        if language == Some(bindings::Language::Python) {
+        if let Body::Foreign(Foreign::Python, _) = keywords.body {
             return Ok(());
         }
         // Not a documented value of `Language`; the body is MultiValue Basic, unchecked.
-        if language == Some(bindings::Language::Mvbasic) {
+        if let Body::Foreign(Foreign::Mvbasic, _) = keywords.body {
             undocumented_syntax(env.base, "`Language = mvbasic`", self.body.range);
             return Ok(());
         }
@@ -295,11 +304,8 @@ impl MethodDetails {
         };
         // Measured on IRIS 2026.2: a `#;` line above the body's `{` is refused, one above a `}` on a
         // line of its own gives the routine a line, and a body that is one expression takes none.
-        let code = matches!(language, None | Some(bindings::Language::Objectscript))
-            && !matches!(
-                mode,
-                Some(cos::CodeMode::Expression(_) | cos::CodeMode::Call(_))
-            );
+        let code = matches!(&keywords.body, Body::ObjectScript { mode, .. }
+            if !matches!(mode, Some(cos::CodeMode::Expression(_) | cos::CodeMode::Call(_))));
         let last = self.body.it.trim_end().len();
         if let Some(first) = (self.body.it.find('\n')).filter(|first| code && *first < last) {
             let body = self.header_start + header_len;
@@ -352,13 +358,13 @@ impl MethodDetails {
             !self.is_class_method,
             name,
             &definitions,
-            self.procedure_block.is_some(),
+            block.is_some(),
         );
         let result = Flow::with_procedure(
             &code_env,
             body_range,
             local_args,
-            self.procedure_block.clone(),
+            block.clone(),
             local_out,
             |flow| {
                 for (name, range) in &inherited {
@@ -372,7 +378,7 @@ impl MethodDetails {
                     !self.is_class_method,
                     name,
                     &definitions,
-                    self.procedure_block.is_some(),
+                    block.is_some(),
                 );
                 for default in &self.brace_defaults {
                     let (DefaultValue::Braces(text) | DefaultValue::Unbraced(text)) =
@@ -422,7 +428,7 @@ impl MethodDetails {
                         }
                     });
                 }
-                check_method_body(language, mode, body, &code_env, flow)
+                check_method_body(&keywords.body, body, &code_env, flow)
             },
             true,
         );
@@ -482,17 +488,16 @@ impl<T: CheckCommandInner> CheckCommand for Ranged<T> {
 }
 
 fn check_method_body<'a>(
-    language: Option<bindings::Language>,
-    mode: Option<&cos::CodeMode>,
+    written: &Body,
     body: WithRange<&str>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<(), TypeError> {
-    match (language, mode) {
-        (
-            Option::None | Option::Some(bindings::Language::Objectscript),
-            Option::None | Option::Some(cos::CodeMode::Code(..)),
-        ) => {
+    match written {
+        Body::ObjectScript {
+            mode: Option::None | Option::Some(cos::CodeMode::Code(..)),
+            ..
+        } => {
             let range = body.range;
             let body =
                 <cos::ProcedureBody>::parse(&body).map_err(|err| syntax_error(env, err, &body))?;
@@ -504,10 +509,10 @@ fn check_method_body<'a>(
             }
             check_block_body(&body, env, flow, true)
         }
-        (
-            Option::None | Option::Some(bindings::Language::Objectscript),
-            Option::Some(cos::CodeMode::Expression(..)),
-        ) => {
+        Body::ObjectScript {
+            mode: Option::Some(cos::CodeMode::Expression(..)),
+            ..
+        } => {
             let body_expr = <cos::ExprBody>::parse(&body)
                 .map_err(|err| syntax_error(env, err, &body))?
                 .into_inner();
@@ -4919,6 +4924,23 @@ pub(crate) fn check_cls(
     // In name order, as IRIS compiles them: a method body's `#define` reaches the methods after it.
     let mut members = cls.members.in_order();
     members.sort_by(|a, b| a.name.it.cmp(&b.name.it));
+    let mut reports = vec![];
+    let methods: Vec<_> = (members.iter())
+        .map(|member| match &member.kind {
+            MemberKindSpecificDetails::MethodOrClassMethod(method) => {
+                Some((method, MethodKeywords::of(cls, method, &mut reports)))
+            }
+            MemberKindSpecificDetails::Query {
+                has_text, keywords, ..
+            } => {
+                evaluate(has_text, keywords, &mut reports);
+                None
+            }
+            _ => None,
+        })
+        .collect();
+    let report = |report| TypeError::keyword_report(report, env.uri()).into();
+    diagnostics.extend(reports.into_iter().map(report));
     let mut include_labels = Labels::new();
     let mut seen = HashSet::new();
     for include in (inherited_includes.iter())
@@ -4926,12 +4948,11 @@ pub(crate) fn check_cls(
         .filter(|include| seen.insert(include.as_str()))
     {
         let labels = workspace.include_labels(std::slice::from_ref(include));
-        for member in &members {
-            if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
-                && !method.is_abstract
+        for (member, method) in members.iter().zip(&methods) {
+            if let Some((_, keywords)) = method
                 && matches!(
-                    method.language.or(cls.keywords.language),
-                    None | Some(bindings::Language::Objectscript | bindings::Language::Tsql)
+                    keywords.body,
+                    Body::ObjectScript { .. } | Body::Sql(Dialect::Tsql, _)
                 )
                 && let Some(label) = labels.get(&member.name.it)
             {
@@ -4950,7 +4971,6 @@ pub(crate) fn check_cls(
     }
     let doc = ClassDocument::new(
         cls.name.it.to_string().into(),
-        cls.keywords.language,
         macro_definitions,
         include_labels,
     );
@@ -4970,11 +4990,11 @@ pub(crate) fn check_cls(
     let style = env.base.style();
     // IRIS lays the methods out in name order, and an offset in one that is no procedure block
     // counts through the blocks behind it (measured: `Do Inner+8` ran a line two methods on).
-    let last_plain = members.iter().rposition(|member| {
-        matches!(&member.kind, MemberKindSpecificDetails::MethodOrClassMethod(method)
-            if method.procedure_block.is_none())
+    let last_plain = methods.iter().rposition(|method| {
+        matches!(method, Some((_, keywords))
+            if matches!(keywords.body, Body::ObjectScript { block: None, .. }))
     });
-    for (i, member) in members.into_iter().enumerate() {
+    for (i, (member, method)) in members.into_iter().zip(&methods).enumerate() {
         env.pinned.set(last_plain.is_some_and(|last| i < last));
         (env.base.deprecated).set(cls.keywords.deprecated || member.deprecated);
         if let MemberKindSpecificDetails::Index(index) = &member.kind {
@@ -5086,15 +5106,15 @@ pub(crate) fn check_cls(
         // A missing `Include` (already reported once above) commonly leaves some macro
         // unexpanded in a way that breaks a method body's parse -- don't also raise the
         // resulting generic syntax error, same reasoning as `expand_rtn`'s own fallback.
-        if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
-            && let Err(err) = method.check(&member.name.it, env, &doc)
+        if let Some((method, keywords)) = method
+            && let Err(err) = method.check(&member.name.it, keywords, env, &doc)
             && !(has_unresolved_include && matches!(err.kind, TypeErrorKind::InvalidSyntax { .. }))
         {
             diagnostics.push(err.into());
         }
         let commands = env.commands.take();
-        if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
-            && !method.is_private
+        if let Some((_, keywords)) = method
+            && !keywords.is_private
             && member.doc.is_empty()
         {
             diagnostics.extend(undescribed(style, "method", commands, member.name.range));

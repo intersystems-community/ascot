@@ -15,6 +15,7 @@ use crate::check::errors::{
     ArgCount, SqlMemberKind, SqlProcedureUse, Suggestions, TypeError, TypeErrorKind,
 };
 use crate::check::flow::Flow;
+use crate::check::keywords::{Body, MethodKeywords, evaluate};
 use crate::check::top_similar;
 use crate::check::types::{ClsOrIns, Ty};
 use crate::details::{ClassDetails, MemberKindSpecificDetails, MemberNs, Positions};
@@ -179,7 +180,7 @@ pub(crate) fn default_procedure_name(class: &str, member: &str) -> String {
 fn properties(class: &Option<Class>) -> Vec<(String, MemberKind)> {
     match class {
         Some(Class::Workspace(_, details)) => (details.members.property.iter())
-            .map(|(name, m)| (name.clone(), MemberKind::from(&m.it.kind)))
+            .map(|(name, m)| (name.clone(), MemberKind::of(m, details)))
             .collect(),
         Some(Class::Iris(info)) => (info.members.iter())
             .filter(|m| MemberNs::of_info(&m.kind) == MemberNs::Property)
@@ -548,8 +549,8 @@ impl<'a> WorkspaceEnv<'a> {
             return vec![];
         }
         let declared = self.sql_names_declared();
-        let sql_name = |origin: &str, name: &str, sql: &Option<bindings::SqlProjection>| {
-            (sql.as_ref().and_then(|sql| sql.name.as_deref()))
+        let sql_name = |origin: &str, name: &str, declared: Option<&str>| {
+            declared
                 .filter(|_| origin == cls)
                 .map_or_else(|| default_procedure_name(cls, name), str::to_string)
         };
@@ -583,40 +584,48 @@ impl<'a> WorkspaceEnv<'a> {
             match class {
                 Some(Class::Workspace(uri, details)) => {
                     for m in details.members.in_order() {
-                        let (is_query, takes, variadic, sql, sure, ty) = match &m.kind {
-                            // IRIS 2026.2 refuses `SqlProc` on an instance method (ERROR #5310)
-                            // and projects nothing for an abstract method.
-                            MemberKindSpecificDetails::MethodOrClassMethod(method)
-                                if method.is_abstract || !method.is_class_method =>
-                            {
-                                has((false, m.name.it.as_str()), origin, method.is_abstract);
-                                continue;
-                            }
-                            MemberKindSpecificDetails::MethodOrClassMethod(method) => (
-                                false,
-                                method.normal_args.len(),
-                                method.variadic_arg.is_some(),
-                                &method.sql,
+                        let (is_query, takes, variadic, procedure, named, sure, ty) = match &m.kind
+                        {
+                            MemberKindSpecificDetails::MethodOrClassMethod(method) => {
+                                let keywords = MethodKeywords::of(details, method, &mut vec![]);
+                                // IRIS 2026.2 projects nothing for an abstract method.
+                                if let Body::Abstract = keywords.body {
+                                    has((false, m.name.it.as_str()), origin, true);
+                                    continue;
+                                }
                                 // IRIS projects nothing where a generator writes no code.
-                                !matches!(
-                                    method.mode,
-                                    Some(CodeMode::ObjectGenerator(_) | CodeMode::Generator(_))
-                                ),
-                                None,
-                            ),
+                                let generator = matches!(&keywords.body,
+                                    Body::ObjectScript { mode: Some(mode), .. } if matches!(mode,
+                                        CodeMode::ObjectGenerator(_) | CodeMode::Generator(_)));
+                                let procedure = keywords.procedure();
+                                (
+                                    false,
+                                    method.normal_args.len(),
+                                    method.variadic_arg.is_some(),
+                                    procedure.is_some(),
+                                    procedure.and_then(|procedure| procedure.name.clone()),
+                                    !generator,
+                                    None,
+                                )
+                            }
                             MemberKindSpecificDetails::Query {
                                 normal_args,
                                 variadic_arg,
                                 ty,
-                                sql,
-                            } => (
-                                true,
-                                normal_args.len(),
-                                variadic_arg.is_some(),
-                                sql,
-                                true,
-                                ty.as_ref(),
-                            ),
+                                has_text,
+                                keywords,
+                            } => {
+                                let query = evaluate(has_text, keywords, &mut vec![]);
+                                (
+                                    true,
+                                    normal_args.len(),
+                                    variadic_arg.is_some(),
+                                    query.procedure,
+                                    query.name,
+                                    true,
+                                    ty.as_ref(),
+                                )
+                            }
                             // IRIS 2026.2: unless abstract, it hides a later superclass's method.
                             MemberKindSpecificDetails::ClientMethod => {
                                 let key = (false, m.name.it.as_str());
@@ -630,7 +639,6 @@ impl<'a> WorkspaceEnv<'a> {
                         let key = (is_query, m.name.it.as_str());
                         let had = has(key, origin, false);
                         let maybe = open.borrow().contains(&key);
-                        let procedure = sql.as_ref().is_some_and(|sql| sql.procedure);
                         if !(had || maybe) || !(procedure || is_query) {
                             continue;
                         }
@@ -642,7 +650,7 @@ impl<'a> WorkspaceEnv<'a> {
                         let member = m.name.it.clone();
                         members.push(Projected {
                             cls: cls.to_string(),
-                            sql_name: sql_name(origin, &m.name.it, sql),
+                            sql_name: sql_name(origin, &m.name.it, named.as_deref()),
                             what: if procedure {
                                 What::Procedure {
                                     member,
@@ -689,7 +697,11 @@ impl<'a> WorkspaceEnv<'a> {
                         let member = m.name.clone();
                         members.push(Projected {
                             cls: cls.to_string(),
-                            sql_name: sql_name(origin, &m.name, &sig.sql),
+                            sql_name: sql_name(
+                                origin,
+                                &m.name,
+                                sig.sql.as_ref().and_then(|sql| sql.name.as_deref()),
+                            ),
                             what: if procedure == Some(false) {
                                 What::Query(member)
                             } else {
@@ -753,7 +765,8 @@ impl<'a> WorkspaceEnv<'a> {
             Some(Class::Workspace(_, details)) => {
                 match details.members.method.get(method).map(|m| &m.kind) {
                     Some(MemberKindSpecificDetails::MethodOrClassMethod(m)) => {
-                        Some(Some(m.is_abstract))
+                        let keywords = MethodKeywords::of(details, m, &mut vec![]);
+                        Some(Some(matches!(keywords.body, Body::Abstract)))
                     }
                     Some(MemberKindSpecificDetails::ClientMethod) => Some(None),
                     _ => None,
