@@ -126,6 +126,11 @@ pub(crate) type Name = (DocKind, String);
 // from: a class document that opens, changes or closes stales who took it.
 pub(crate) const SQL_NAMES: &str = "SQL NAMES";
 
+// The `Inc` names of what is built from include files once for all: a space keeps each from being
+// an include's.
+pub(crate) const ERROR_NAMES: &str = "ERROR NAMES";
+pub(crate) const IMPLICIT_DEFINITIONS: &str = "IMPLICIT DEFINITIONS";
+
 // The `Cls` name a lookup by SQL name goes under: its space keeps it from being a class's.
 pub(crate) fn sql_key(kind: &str, schema: &str, name: &str) -> String {
     format!("{kind} {schema}.{name}").to_ascii_uppercase()
@@ -253,13 +258,14 @@ pub struct WorkspaceStruct {
     pub(crate) style: Option<style::Styles>,
     pub(crate) inlay_hints: bindings::InlayHintOptions,
     diagnostic_filter: diagnostic_filter::Filter,
-    // %occErrors, resolved on first use: the error names a compile-time macro such as `$$$ERROR`
-    // accepts in its arguments without any `Include`. Dropped whenever an include file changes.
-    pub(crate) error_names: RefCell<Option<MacroDefinitions>>,
+    // %occErrors: the error names a compile-time macro such as `$$$ERROR` accepts in its
+    // arguments without any `Include`. The node `ERROR_NAMES`.
+    error_names: cache::Cache<macro_expand::IncludeSet>,
     // Includes fetched from IRIS, parsed once; `None` when IRIS has no such include.
-    pub(crate) iris_includes: RefCell<HashMap<String, Option<macro_expand::Include>>>,
-    // `CLASS_IMPLICIT_INCLUDES` expanded once, since every class gets the same result.
-    pub(crate) implicit_definitions: RefCell<Option<(MacroDefinitions, HashSet<String>)>>,
+    iris_includes: RefCell<HashMap<String, Option<macro_expand::Include>>>,
+    // `CLASS_IMPLICIT_INCLUDES` expanded once, since every class gets the same result. The node
+    // `IMPLICIT_DEFINITIONS`.
+    implicit_definitions: cache::Cache<macro_expand::IncludeSet>,
     // The SQL names the classes project: the node `SQL_NAMES`.
     sql_index: cache::Cache<check::sql::resolve::Index>,
 }
@@ -392,9 +398,6 @@ impl WorkspaceStruct {
         {
             return vec![uri];
         }
-        if kind == DocKind::Inc {
-            self.forget_include_definitions();
-        }
         let header = match kind {
             DocKind::Cls => ClassDefinitionHeader::parse_prefix(&text)
                 .map(|(header, _)| (with_range_name(&header.name, &OLC::new(&text)), false)),
@@ -446,12 +449,8 @@ impl WorkspaceStruct {
     }
 
     fn remove_uri(&mut self, uri: &str) -> Vec<String> {
-        let kind = DocKind::from_uri(uri);
-        if kind == Some(DocKind::Inc) {
-            self.forget_include_definitions();
-        }
         let mut affected = self.invalidate(uri);
-        if kind == Some(DocKind::Cls) {
+        if DocKind::from_uri(uri) == Some(DocKind::Cls) {
             affected.extend(self.invalidate_name(&(DocKind::Cls, SQL_NAMES.to_string())));
         }
         if let Some(Ok(cell)) = self.doc_cache.remove(uri) {
@@ -518,10 +517,14 @@ impl WorkspaceStruct {
         affected
     }
 
-    // Clears the cache whose node `name` is.
+    // Clears the cache whose node `name` is; of a server include, what was fetched.
     fn drop_cache(&self, name: &Name) {
-        if *name == (DocKind::Cls, SQL_NAMES.to_string()) {
-            self.sql_index.clear();
+        match (name.0, name.1.as_str()) {
+            (DocKind::Cls, SQL_NAMES) => self.sql_index.clear(),
+            (DocKind::Inc, ERROR_NAMES) => self.error_names.clear(),
+            (DocKind::Inc, IMPLICIT_DEFINITIONS) => self.implicit_definitions.clear(),
+            (DocKind::Inc, name) => drop(self.iris_includes.borrow_mut().remove(name)),
+            _ => {}
         }
     }
 
@@ -539,20 +542,11 @@ impl WorkspaceStruct {
         value
     }
 
-    fn forget_include_definitions(&self) {
-        self.error_names.take();
-        self.implicit_definitions.take();
-    }
-
     fn forget_changed(&self, names: &[Name]) {
         let Some(iris) = &self.iris else {
             return;
         };
         for name in iris.changed(names) {
-            if name.0 == DocKind::Inc {
-                self.iris_includes.borrow_mut().remove(&name.1);
-                self.forget_include_definitions();
-            }
             self.invalidate_name(&name);
         }
     }
@@ -565,6 +559,13 @@ impl WorkspaceStruct {
         let outside = |(kind, name): &&Name| !self.index_for(*kind).borrow().contains_key(name);
         let depends_on = self.depends_on.borrow();
         let deps = |name: &Name| depends_on.get(name).into_iter().flatten();
+        // Of what is outside only a cache's node has deps: what it read on the server counts too.
+        let deps = |name: &Name| {
+            let read = |dep| std::iter::once(dep).chain(deps(dep).filter(outside));
+            deps(name)
+                .filter(|dep| !outside(dep))
+                .chain(deps(name).filter(outside).flat_map(read))
+        };
         let includes = |name: &Name| deps(name).filter(|dep| dep.0 == DocKind::Inc && outside(dep));
         let mut names = HashSet::new();
         for name in uris.into_iter().filter_map(|uri| self.name_of(uri)) {
@@ -573,8 +574,6 @@ impl WorkspaceStruct {
                 continue;
             }
             names.extend(deps(&name).filter(outside));
-            // Only a cache's node has any: what it read on the server counts too.
-            names.extend(deps(&name).filter(outside).flat_map(deps).filter(outside));
             // A workspace routine's labels come from its expansion: its server includes count too.
             let routines = deps(&name).filter(|dep| dep.0 == DocKind::Rtn && !outside(dep));
             names.extend(routines.flat_map(includes));
@@ -600,7 +599,8 @@ impl WorkspaceStruct {
     // inline server includes) and the include caches. A style change stales only the checks.
     fn forget(&self, server: bool) -> Vec<String> {
         if server {
-            self.forget_include_definitions();
+            self.error_names.clear();
+            self.implicit_definitions.clear();
             self.iris_includes.borrow_mut().clear();
             self.sql_index.clear();
         }
@@ -4826,6 +4826,32 @@ SELECT 1
         assert!(reported());
         state.store(1, Ordering::Relaxed);
         assert!(!reported());
+    }
+
+    #[test]
+    fn an_include_the_error_names_read_stales_who_used_them_once_it_changes() {
+        let workspace = Workspace::new();
+        let errors = |name: &str| {
+            let text = format!("ROUTINE %occErrors [Type=INC]\n#define {name} 5001\n");
+            workspace.open("occErrors.inc".to_string(), text)
+        };
+        errors("GeneralError");
+        let uri = "R.mac".to_string();
+        workspace.open(
+            uri.clone(),
+            "ROUTINE R\n#define ERROR(%code) ##safeexpression(%code)\n\tSet sc = $$$ERROR($$$GeneralError)\n\tQuit\n".to_string(),
+        );
+        let codes = || -> Vec<String> {
+            let diagnostics = workspace.diagnostics(uri.clone());
+            diagnostics.into_iter().map(|d| d.code).collect()
+        };
+        assert_eq!(codes(), [""; 0]);
+        let other = workspace.open("I.inc".to_string(), "ROUTINE I [Type=INC]\n".to_string());
+        assert!(!other.contains(&uri));
+        assert!(workspace.borrow().error_names.built());
+        assert!(errors("Renamed").contains(&uri));
+        assert!(!workspace.borrow().error_names.built());
+        assert_eq!(codes(), ["A2797"]);
     }
 
     // `%flag` inside the pasted argument is the caller's variable, not `Has`'s second parameter.

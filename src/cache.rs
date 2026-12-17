@@ -28,6 +28,10 @@ impl<T> Cache<T> {
         self.0.take();
     }
 
+    pub(crate) fn building(&self) -> bool {
+        self.0.try_borrow_mut().is_err()
+    }
+
     #[cfg(test)]
     pub(crate) fn built(&self) -> bool {
         self.0.borrow().is_some()

@@ -20,8 +20,9 @@ use tygr::{IntoInner, OLC, Parse, Print, Ranged};
 use tygr_objectscript::cos::{HMacro, MacroArg, MacroCallStruct, MacroedUnit};
 
 use crate::{
-    DocDetails, DocKind, RtnDetails, WorkspaceStruct,
+    DocDetails, DocKind, ERROR_NAMES, IMPLICIT_DEFINITIONS, RtnDetails, WorkspaceStruct,
     bindings::{self, Diagnostic, Location, Position},
+    cache::Cache,
     check::{Expansion, IrisLookup, SyntaxScope, TypeErrorKind},
     cos::{self, HMacroCommand, MacroRedex, Routine, RoutineWithMacro},
     details::Positions,
@@ -687,6 +688,9 @@ impl SourceMap {
 // An include's uri, full text, and un-substituted macro units.
 pub(crate) type Include = Arc<(String, String, Vec<Ranged<MacroedUnit>>)>;
 
+// The definitions of some includes, and the name of every include read for them.
+pub(crate) type IncludeSet = (MacroDefinitions, HashSet<String>);
+
 // An `Include` that didn't resolve, with why IRIS couldn't be asked for it, when that's why.
 pub(crate) type FailedInclude = (String, Option<String>);
 
@@ -798,7 +802,7 @@ impl WorkspaceStruct {
                             // The cell is taken while the set itself expands: asking again panics.
                             if LOADS_SYSTEM_INCLUDE.contains(&included_name.print().as_str())
                                 && !dones.include_names.contains("%systemInclude")
-                                && self.implicit_definitions.try_borrow_mut().is_ok()
+                                && !self.implicit_definitions.building()
                             {
                                 let (set, names) = self.implicit_class_definitions();
                                 dones.include_names.extend(names);
@@ -1043,6 +1047,7 @@ impl WorkspaceStruct {
                                                 None,
                                             )?;
                                             arg_texts.push(expanded.text);
+                                            dones.include_names.extend(expanded.include_names);
                                             if expanded.uncertain.is_some() {
                                                 dones.uncertain.get_or_insert(dones.text.len());
                                             }
@@ -1108,12 +1113,9 @@ impl WorkspaceStruct {
         if !compile_time || !text.contains("$$$") {
             return self.expand_text(definitions, text, origin);
         }
-        if self.error_names.borrow().is_none() {
-            let (names, _, _) = self.resolve_class_includes(&["%occErrors"]);
-            *self.error_names.borrow_mut() = Some(names);
-        }
-        let error_names = self.error_names.borrow();
-        let error_names = error_names.as_ref().unwrap();
+        let error_names = &self
+            .include_set(&self.error_names, ERROR_NAMES, &["%occErrors"])
+            .0;
         let mut added = Vec::new();
         for rest in text.split("$$$").skip(1) {
             let name: String = rest
@@ -1127,9 +1129,12 @@ impl WorkspaceStruct {
                 added.push(name);
             }
         }
-        let expanded = self.expand_text(definitions, text, origin);
+        let mut expanded = self.expand_text(definitions, text, origin);
         for name in added {
             definitions.remove(&name);
+        }
+        if let Ok(expanded) = &mut expanded {
+            expanded.include_names.insert(ERROR_NAMES.to_string());
         }
         expanded
     }
@@ -1303,14 +1308,23 @@ impl WorkspaceStruct {
         labels
     }
 
-    pub(crate) fn implicit_class_definitions(&self) -> (MacroDefinitions, HashSet<String>) {
-        self.implicit_definitions
-            .borrow_mut()
-            .get_or_insert_with(|| {
-                let (definitions, _, names) = self.resolve_class_includes(CLASS_IMPLICIT_INCLUDES);
-                (definitions, names)
-            })
-            .clone()
+    pub(crate) fn implicit_class_definitions(&self) -> IncludeSet {
+        let cache = &self.implicit_definitions;
+        (*self.include_set(cache, IMPLICIT_DEFINITIONS, CLASS_IMPLICIT_INCLUDES)).clone()
+    }
+
+    // The set of the includes `names`, kept in `cache`, the node `node`.
+    fn include_set(
+        &self,
+        cache: &Cache<IncludeSet>,
+        node: &str,
+        names: &[&str],
+    ) -> Arc<IncludeSet> {
+        self.cached(cache, (DocKind::Inc, node.to_string()), || {
+            let (definitions, _, read) = self.resolve_class_includes(names);
+            let reads = crate::include_names(&read);
+            ((definitions, read), reads)
+        })
     }
 
     // `header` is pushed verbatim, unexpanded, ahead of the expanded `body` -- like
@@ -1576,6 +1590,7 @@ impl DoneList {
             }));
         self.uncertain = self.uncertain.or(expanded.uncertain.map(|at| start + at));
         self.unresolved.extend(expanded.unresolved);
+        self.include_names.extend(expanded.include_names);
     }
 
     // Like `push`, but a `#dim` at column 0 (legal in a routine, where the plain grammar keeps
