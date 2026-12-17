@@ -116,8 +116,9 @@ fn serves(hook: &TyProcedure, name_arg: usize, mem: &str) -> bool {
     .is_none_or(|pattern| crate::check::pattern::matches(&pattern, mem) != Some(false))
 }
 
+// A parameter is held as written; `parameter_ty` types a read of it.
 impl<const AT_RUN: bool> Namespace for Parameters<AT_RUN> {
-    type Ty = Ty;
+    type Ty = ParameterInfo;
     const NS: MemberNs = MemberNs::Parameter;
     const MISSING_IS_EMPTY: bool = AT_RUN;
 
@@ -632,26 +633,19 @@ impl<'a> WorkspaceEnv<'a> {
         Some((found.origin, ty))
     }
 
-    // The class above `cls` that writes an `As` type for the parameter `mem`, with the type, which
-    // a declaration without one keeps; without any, the nearest that declares `mem`.
-    pub(crate) fn inherited_parameter(
-        &self,
-        cls: &str,
-        mem: &str,
-    ) -> Option<(String, Option<String>)> {
-        let declared: Vec<_> = (self.ancestry(cls).skip(1))
-            .filter_map(|(_, resolved)| self.declared_in::<Parameters>(&resolved, mem))
-            .map(|found| (found.origin, found.member.ty.t))
-            .collect();
-        let written = declared.iter().find(|(_, written)| written.is_some());
-        written.or(declared.first()).cloned()
-    }
-
     // The nearest superclass declaration of `mem` in `N`'s namespace, which `cls`'s own overrides.
     pub(crate) fn overridden<N: Namespace>(&self, cls: &str, mem: &str) -> Option<Found<N::Ty>> {
-        self.ancestry(cls)
-            .skip(1)
-            .find_map(|(_, resolved)| self.declared_in::<N>(&resolved, mem))
+        self.inherited::<N>(cls, mem).next()
+    }
+
+    // The superclass declarations of `mem` in `N`'s namespace, the nearest first.
+    pub(crate) fn inherited<'s, N: Namespace>(
+        &'s self,
+        cls: &str,
+        mem: &'s str,
+    ) -> impl Iterator<Item = Found<N::Ty>> + 's {
+        (self.ancestry(cls).skip(1))
+            .filter_map(move |(_, resolved)| self.declared_in::<N>(&resolved, mem))
     }
 
     // The names in `N`'s namespace along `cls`'s chain -- all ObjectScript can refer to there.
@@ -1856,7 +1850,6 @@ impl<'a> WorkspaceEnv<'a> {
             touched: RefCell::new(HashSet::new()),
             outputs: RefCell::default(),
             generated: RefCell::new(HashMap::new()),
-            expressions: RefCell::default(),
             iris_classes: RefCell::new(HashMap::new()),
             quiet: Cell::new(false),
             deprecated: Cell::new(false),
@@ -2077,8 +2070,6 @@ pub struct WorkspaceEnv<'a> {
     // The classes whose `Extends` are being resolved, whose ancestors `qualify_class_name` can't
     // consult yet.
     qualifying: RefCell<HashSet<String>>,
-    // What each expression that is a method's whole body gave, by the method's name.
-    pub(crate) expressions: RefCell<HashMap<String, Ty>>,
     // What embedded SQL's names resolved to so far (see `sql::resolve`).
     pub(super) sql: RefCell<crate::check::sql::resolve::SqlState>,
 }
@@ -2327,27 +2318,6 @@ pub struct CodeEnv<'a> {
 }
 
 impl<'a> CodeEnv<'a> {
-    // What the expression of the `As COSEXPRESSION` parameter `name` declared in `uri` gives, if
-    // this check or the finished one of `uri` typed it.
-    pub(crate) fn expression_type(&self, uri: &str, name: &str) -> Option<Ty> {
-        // Measured on IRIS 2026.2: the expression is the body of a generated method `<name>P`.
-        let method = format!("{name}P");
-        let own = (self.this).and_then(|this| self.resolve_uri(DocKind::Cls, &this.name));
-        if own.as_deref() == Some(uri) {
-            self.base.base.expressions.borrow().get(&method).cloned()
-        } else {
-            self.base.base.workspace.expression_type(uri, &method)
-        }
-    }
-
-    // Keeps what the expression that is the whole body of the method being checked gives.
-    pub(crate) fn expression_gives(&self, ty: Ty) {
-        if let Some(method) = self.method_name {
-            let mut expressions = self.base.base.expressions.borrow_mut();
-            expressions.insert(method.to_string(), ty);
-        }
-    }
-
     pub(crate) fn uri(&self) -> &str {
         self.base.uri()
     }

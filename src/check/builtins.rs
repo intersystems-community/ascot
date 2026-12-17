@@ -580,35 +580,21 @@ impl CheckExprInner for cos::FunctionCall {
                 },
                 ..
             } => {
-                let read = |arg: Ranged<&Expr>, flow: &mut Flow<'a>| {
-                    check_ranged(&arg, env, flow, |arg, env, flow| {
-                        let ty = arg.to_power_ty(env, flow)?;
-                        Ok((flow.value(&ty, || arg.print())?, ty))
-                    })
-                };
-                // Measured on IRIS 2026.2: the class is an object's, one a string names, and
-                // without the argument or with `$this` the one the code runs in.
-                let class = class.deref();
-                let obj = match class.deref() {
-                    Some(named) if !named.print().trim().eq_ignore_ascii_case("$this") => {
-                        let (value, class) = read(class.as_ref().map(|_| named), flow)?;
-                        match class.as_const() {
-                            Some(Const::String(name)) => {
-                                Ty::OREF(ClsOrIns::Cls(ClassTy::from(name.clone())))
-                            }
-                            _ => value,
-                        }
+                let receiver = match class.deref().deref() {
+                    Some(base) => {
+                        super::parameter_receiver(base, env.range(class.deref()), false, env, flow)?
                     }
-                    _ => env.this_ty(flow),
+                    None => env.this_ty(flow),
                 };
                 let name = parameter.deref().deref();
-                match read(name.as_ref(), flow)?.1.as_const() {
-                    // A name no class declares reads as "".
-                    Some(Const::String(id)) => env.without_diagnostics(|| {
-                        let parameter = read_member(env, &obj, true, id.clone(), env.range(name))?;
-                        Ok(env.value_ty(&parameter).into())
-                    }),
-                    _ => Ok(Ty::from("%String").into()),
+                let string = check_read_args(env, flow, [Some(name)], "%String")?;
+                match string_literal(name) {
+                    Some(id) => {
+                        let range = env.range(name);
+                        let ty = super::read_parameter::<RunParameters>(env, &receiver, id, range)?;
+                        Ok(ty.into())
+                    }
+                    None => Ok(string),
                 }
             }
             FunctionCall::Piece(c) => {
@@ -1144,6 +1130,14 @@ fn check_property_target<'a>(
     })
 }
 
+// The string a string literal spells.
+fn string_literal(expr: &Expr) -> Option<String> {
+    match Const::from_literal(&expr.print()) {
+        Some(Const::String(name)) => Some(name),
+        _ => None,
+    }
+}
+
 // The receiver and member that `$METHOD(obj, "name")`, `$PROPERTY(obj, "name")` or, as `class`
 // says, `$CLASSMETHOD("C", "name")` names in string literals, an omitted receiver being the
 // current one; `None` for an object whose class is unknown or a data type, which holds any object.
@@ -1156,15 +1150,11 @@ fn named_member<'a>(
     name: &Ranged<Expr>,
     class: bool,
 ) -> Result<Option<(Ty, String)>, QuasiTypeError> {
-    let literal = |expr: &Expr| match Const::from_literal(&expr.print()) {
-        Some(Const::String(name)) => Some(name),
-        _ => None,
-    };
     let as_class = |name: &str| ClsOrIns::Cls(ClassTy::from(name.to_string()));
     let obj = match (receiver.deref(), class) {
         (Some(expr), true) => {
             expr.to_ty(env, flow)?;
-            let cls = literal(expr).map(|cls| (**env).qualify_class_name(&cls, None));
+            let cls = string_literal(expr).map(|cls| (**env).qualify_class_name(&cls, None));
             let cls = cls.filter(|cls| env.named_class(cls, env.range(receiver)).is_some());
             cls.map(|cls| as_class(&cls))
         }
@@ -1177,7 +1167,7 @@ fn named_member<'a>(
     };
     let _ = name.to_ty(env, flow)?;
     Ok(obj
-        .zip(literal(name))
+        .zip(string_literal(name))
         .map(|(obj, name)| (Ty::OREF(obj), name)))
 }
 

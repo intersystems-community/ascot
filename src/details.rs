@@ -20,7 +20,7 @@ use crate::bindings::{self, RefMode};
 use crate::check::types::{Const, FormalArg, ProcedureBlock, Ty, TyProcedure, with_params};
 use crate::cos::{self, AllowMacro, FailableKeyword, HasMemberKeyword, KeywordList};
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct WithRange<T> {
     pub it: T,
     pub range: bindings::Range,
@@ -333,6 +333,7 @@ pub enum MemberKindSpecificDetails {
     },
 }
 
+#[derive(Default)]
 pub struct MethodDetails {
     pub is_class_method: bool,
     pub normal_args: Vec<WithRange<FormalArg>>,

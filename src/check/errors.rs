@@ -595,9 +595,7 @@ type_error_kinds! {
     /// The parameter redeclares one a superclass declares and writes another `As` type, or a type
     /// where the superclass writes none. The superclass's methods read the parameter as the
     /// superclass declares it and get this class's value. IRIS compiles the class. Write the
-    /// superclass's type or none: without one the parameter keeps the superclass's. Only an
-    /// `As COSEXPRESSION` must be repeated, since without it IRIS takes the value as text and no
-    /// longer runs it.
+    /// superclass's type or none: without one the parameter keeps the superclass's.
     ///
     /// ```objectscript compiles
     /// Class Demo.OverrideParameterType Extends %Persistent
@@ -609,12 +607,12 @@ type_error_kinds! {
     /// ```
     #[code = "A2764"]
     #[severity = Warning]
-    #[message = "Parameter '{name}' has {has}, but {cls} declares it with {declares}"]
+    #[message = "Parameter '{name}' has type {has}, unlike in {cls}{declares}"]
     OverrideParameterType {
         name: String,
         cls: String,
-        has: ParameterType,
-        declares: ParameterType,
+        has: String,
+        declares: Detail,
     },
     /// The parameter's value is not what its `As` type holds, written here or inherited: `STRING`,
     /// `CLASSNAME` and `COSEXPRESSION` take a string in quotes, `INTEGER` digits with at most a
@@ -3784,7 +3782,6 @@ option_fragment! {
     Declared => "declared as '{}'", "undeclared";
     Detail => ": {}", "";
     Expansion => " (`{}`)", "";
-    ParameterType => "type {}", "no type";
 }
 
 /// What replaces a legacy `$ZUTIL` function, if anything.
@@ -3825,10 +3822,6 @@ impl std::fmt::Display for Mode {
         })
     }
 }
-
-/// A parameter's `As` type as written.
-#[derive(Debug)]
-pub struct ParameterType(pub Option<String>);
 
 /// "a superclass of ", for a member found missing on a superclass.
 #[derive(Debug)]

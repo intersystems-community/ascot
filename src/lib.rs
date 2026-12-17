@@ -225,9 +225,6 @@ struct CachedCheck {
     // Every style finding that has a fix, with its edit, in the edits' order; two may overlap.
     // Shared, since every lookup of the document clones its check.
     fixes: Arc<[(Diagnostic, Vec<format::Edit>)]>,
-    // What the expression of each `As COSEXPRESSION` parameter gives, by the name of the method
-    // IRIS generates for it.
-    expressions: Arc<HashMap<String, check::types::Ty>>,
 }
 
 #[derive(Default)]
@@ -241,8 +238,6 @@ pub struct WorkspaceStruct {
     // claims the name stales its dependents like any other change of owner (`invalidate_name`).
     depends_on: RefCell<HashMap<Name, HashSet<Name>>>,
     dependents: RefCell<HashMap<Name, HashSet<Name>>>,
-    // The classes whose check is running: one may ask for another's.
-    checking: RefCell<HashSet<String>>,
     // Name -> uri, populated as a byproduct of tier A — lets `resolve_uri` be a plain O(1)
     // lookup once a class has been opened. A rename or removal is fixed up against `doc_cache`'s
     // own (old) entry directly, rather than keeping a uri -> name reverse index just for that.
@@ -913,9 +908,7 @@ impl WorkspaceStruct {
                 let text = self.doc_text(uri).unwrap_or_default();
                 let olc = OLC::new(&text);
                 let doc_env = check::DocumentEnv::new(&env, &olc, uri);
-                self.checking.borrow_mut().insert(uri.to_string());
                 let mut diagnostics = check::check_cls(&doc_env, &cls);
-                self.checking.borrow_mut().remove(uri);
                 diagnostics.extend(self.duplicate_class_name_diagnostic(uri, cls.name.range));
                 let mut outputs = env.outputs();
                 outputs.diagnostics.splice(0..0, diagnostics);
@@ -932,7 +925,6 @@ impl WorkspaceStruct {
                     outputs,
                     line_filters,
                     fixes: fixes.into(),
-                    expressions: Arc::new(env.expressions.take()),
                 }
             }
             DocDetails::Rtn(rtn, None) => {
@@ -987,7 +979,6 @@ impl WorkspaceStruct {
                     outputs,
                     line_filters,
                     fixes: fixes.into(),
-                    ..Default::default()
                 }
             }
             // An include that parses has nothing to check on its own -- see `DocDetails::Inc`.
@@ -1010,15 +1001,6 @@ impl WorkspaceStruct {
         }
         // Made from answers as held: validated like a cached one, and made again if one changed.
         self.ensure_checked(uri)
-    }
-
-    // What the check of the class in `uri` found the expression of its `As COSEXPRESSION`
-    // parameter, `method` to IRIS, to give; `None` while that check runs: the two read each other.
-    pub(crate) fn expression_type(&self, uri: &str, method: &str) -> Option<check::types::Ty> {
-        if self.checking.borrow().contains(uri) {
-            return None;
-        }
-        self.ensure_checked(uri).expressions.get(method).cloned()
     }
 
     // What a host is shown of `uri`'s check, the one place the filter applies: a finding it
