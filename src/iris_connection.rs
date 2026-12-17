@@ -167,6 +167,10 @@ impl Drop for RawAtelier {
 }
 
 impl Atelier for RawAtelier {
+    fn namespace(&self) -> Option<String> {
+        Some(self.namespace.clone())
+    }
+
     fn query(&self, sql: &str, params: &[&str]) -> Result<String, String> {
         let resp = self
             .agent()?

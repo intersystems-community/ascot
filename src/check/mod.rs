@@ -1515,6 +1515,9 @@ impl CheckCommandInner for cos::Command {
                                             env.range(target),
                                         );
                                     }
+                                    if let SpecialVariable::NAMESPACE(_) = special.deref().deref() {
+                                        flow.restore_namespace()?;
+                                    }
                                 }
                                 cos::NewArgument::Single(cos::AllowMacro::Plain(
                                     cos::AllowIndirection::Indirection(indir),
@@ -1743,7 +1746,11 @@ impl CheckCommandInner for cos::Command {
                 })
             }
             cos::Command::ZNspace(cos::ZNspaceCommand { pc, e, .. }) => {
-                check_pc(pc, env, flow, |flow| e.inner_check(env, flow))
+                check_pc(pc, env, flow, |flow| {
+                    let name = e.to_ranged_power_ty(env, flow)?;
+                    ranged_quasi_ty_to_ty(env, flow, &name, Some(&|| e.print()))?;
+                    flow.switch_namespace(&name)
+                })
             }
             cos::Command::Job(cos::JobCommand { pc, args, .. }) => {
                 check_pc(pc, env, flow, |flow| {
@@ -2608,6 +2615,12 @@ impl CheckCommandInner for cos::SetArgument {
                     let context = "a multiple Set target";
                     not_allowed_in(env, "$ZTRAP", context, "<UNIMPLEMENTED>", target_range);
                 }
+                SetTarget::Special(var)
+                    if let SpecialVariable::NAMESPACE(_) | SpecialVariable::ZNSPACE(_) =
+                        var.deref() =>
+                {
+                    flow.switch_namespace(&ty)?;
+                }
                 SetTarget::Special(special) => {
                     let literal = cos::OSString::parse(&self.value.print()).is_ok();
                     check_trap_set(env, flow, special, &ty, literal, env.range(&self.value))?;
@@ -2878,7 +2891,7 @@ fn check_ztrap_value<'a>(
             refused_in_block(env, "A routine-qualified trap label", "ERROR #1058", range)
         }
         (label, Some(routine)) => {
-            resolve_label_soft(env, label, routine, range)?;
+            resolve_label_soft(env, flow, label, routine, range)?;
         }
         (Some(label), None) => arm_handler(env, flow, TrapVar::ZTrap, label, range)?,
         (None, None) => cannot_find_label(env, text.to_string(), range),
@@ -3374,7 +3387,9 @@ fn parameter_receiver<'a, T: Print>(
                 false => "User.",
             };
             let cls = ClassTy::from(format!("{package}{name}"));
-            if env.class_exists(&cls.name) {
+            if !flow.resolves(&cls.name) {
+                Ok(Ty::Any)
+            } else if env.class_exists(&cls.name) {
                 env.named_class(&cls.name, range);
                 Ok(Ty::OREF(ClsOrIns::Cls(cls)))
             } else {
@@ -4236,12 +4251,15 @@ impl CheckExprInner for AtomicExpr {
                         ClsOrIns::Ins(cls)
                     }
                 };
-                if !env.class_exists(obj.name()) {
+                if !flow.resolves(obj.name()) {
+                    Ok(Ty::Any.into())
+                } else if !env.class_exists(obj.name()) {
                     let cls = obj.name().to_string();
                     flow.add_soft_diagnostic(TypeErrorKind::CannotFindClass { cls }.into());
-                    return Ok(Ty::Any.into());
+                    Ok(Ty::Any.into())
+                } else {
+                    Ok(PowerTy::plain(Ty::OREF(obj)))
                 }
-                Ok(PowerTy::plain(Ty::OREF(obj)))
             }
             AtomicExpr::Member { member, args } => {
                 defined(check_own_member(member.deref(), args.as_ref(), env, flow)?)
@@ -4323,7 +4341,7 @@ fn call_label<'a>(
             .as_deref()
             .and_then(|label| env.label_entry(label))
             .is_some_and(|entry| entry.nested);
-    let proc = resolve_label_soft(env, label.clone(), routine, range)?;
+    let proc = resolve_label_soft(env, flow, label.clone(), routine, range)?;
     // `label+n` enters the procedure part-way, where its formal list no longer applies, and which
     // line that is depends on the compiled routine: the label is confirmed, the rest is untyped.
     // A procedure block's lines only its label enters: IRIS raises <NOLINE> when the call runs.
@@ -4375,11 +4393,14 @@ fn call_label<'a>(
 // reach: say why, and leave the reference untyped.
 fn resolve_label_soft(
     env: &CodeEnv<'_>,
+    flow: &Flow<'_>,
     label: Option<String>,
     routine: Option<String>,
     range: bindings::Range,
 ) -> Result<TyProcedureOrAny, QuasiTypeError> {
+    let elsewhere = (routine.as_deref()).is_some_and(|routine| !flow.resolves(routine));
     let proc = match env.resolve_label(label, routine) {
+        _ if elsewhere => TyProcedureOrAny::Any,
         Err(
             err @ QuasiTypeError::WithoutRange(
                 TypeErrorKind::CannotFindLabel { .. }

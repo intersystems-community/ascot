@@ -5,6 +5,7 @@
 //! the range with `IntoTypeError::with_range`. Adding or rewording a user-visible message means
 //! editing this file.
 
+use crate::check::flow::IrisNamespace;
 use crate::{
     bindings::{DiagnosticRelatedInformation, DiagnosticSeverity, Location, Range, RefMode},
     check::types::*,
@@ -3579,6 +3580,66 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "An error here re-enters the handler {var} still names"]
     TrapReenters { var: &'static str },
+    /// Two paths meet, and the code switched namespace on one of them only, or to different
+    /// namespaces: an `If` that switches in one branch, a loop body that switches and does not
+    /// switch back. IRIS runs the code. What follows runs in one namespace or the other, so a
+    /// class, routine or global it names may be a different one each time, or missing. ascot
+    /// takes the namespace as unknown from there on. Switch on every path, or switch back
+    /// before the paths meet.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.NamespacesJoin
+    /// {
+    ///
+    /// ClassMethod Count(system As %Boolean) As %Integer
+    /// {
+    ///     New $Namespace
+    ///     If system { //! A5150
+    ///         Set $Namespace = "ARCHIVE"
+    ///     }
+    ///     Quit $Get(^Demo.NamespacesJoin, 0)
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A5150"]
+    #[severity = Warning]
+    #[message = "Paths join here in different namespaces: {one} and {other}"]
+    NamespacesJoin {
+        one: IrisNamespace,
+        other: IrisNamespace,
+    },
+    /// A method or a routine's label returns in another namespace than the one it was called
+    /// in. IRIS runs the code, and the caller goes on in the namespace the callee left: every
+    /// class, routine and global the caller names next is looked up there. The $NAMESPACE page
+    /// of the ObjectScript Reference says: "NEW $NAMESPACE followed by SET $NAMESPACE=namespace
+    /// is the preferred way to change the current namespace within a code module", because it
+    /// "automatically reverts to the prior namespace when the method concludes or an unexpected
+    /// error occurs". Put `New $Namespace` before the switch.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.ReturnsElsewhere
+    /// {
+    ///
+    /// ClassMethod Count() As %Integer
+    /// {
+    ///     Set $Namespace = "ARCHIVE"
+    ///     Quit $Get(^Demo.ReturnsElsewhere, 0) //! A5152
+    /// }
+    ///
+    /// ClassMethod CountAndComeBack() As %Integer
+    /// {
+    ///     New $Namespace
+    ///     Set $Namespace = "ARCHIVE"
+    ///     Quit $Get(^Demo.ReturnsElsewhere, 0)
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A5152"]
+    #[severity = Warning]
+    #[message = "Returns in namespace '{namespace}'; NEW $NAMESPACE before the switch restores the caller's on return"]
+    ReturnsElsewhere { namespace: String },
     /// The `$ETRAP` code is not a single `Goto Label`, or the value given to `$ZTRAP`, `$ETRAP`,
     /// `$ECODE` or `ZQUIT` is not a literal. ascot takes the value on trust and does not check what
     /// happens when an error comes. IRIS compiles it, and compiles `$ETRAP` code only when an error

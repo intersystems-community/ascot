@@ -1,5 +1,5 @@
 //! Flow-sensitive state for one code block: which local variables are defined on the current
-//! path, with what type, and whether they have been read yet.
+//! path, with what type, and whether they have been read yet; and the namespace the path is in.
 //!
 //! `Flow` is forked at `If`/`Else`, loops, `Try`/`Catch` and `Quit`/`Return`, and the branches
 //! are merged back with `merge_bindings`. That merge is where "may be undefined", "assigned
@@ -184,6 +184,25 @@ impl Traps {
 pub(crate) struct Join {
     var: TrapVar,
     bindings: Bindings,
+}
+
+// The namespace a path runs in: the one its body was entered in, or one switched to.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IrisNamespace {
+    #[default]
+    Entry,
+    Named(String),
+    Unknown,
+}
+
+impl std::fmt::Display for IrisNamespace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IrisNamespace::Entry => write!(f, "the one on entry"),
+            IrisNamespace::Named(name) => write!(f, "'{name}'"),
+            IrisNamespace::Unknown => write!(f, "an unknown one"),
+        }
+    }
 }
 
 // The life time 'a is for the entire code block (i.e., method body or a stand-alone expression)
@@ -491,7 +510,7 @@ impl<'a> Flow<'a> {
             None => (
                 Bindings {
                     bindings,
-                    unseen: false,
+                    ..Bindings::default()
                 },
                 Traps::default(),
             ),
@@ -750,6 +769,16 @@ impl<'a> Flow<'a> {
 
     fn merge_bindings(&mut self, that: Option<Bindings>) -> Result<(), QuasiTypeError> {
         let undeclared = self.undeclared();
+        if let (Some(this), Some(that)) = (&self.bindings, &that)
+            && let mut joined = [this.namespace.clone(), that.namespace.clone()]
+            && joined[0] != joined[1]
+            && !joined.contains(&IrisNamespace::Unknown)
+        {
+            // One order, so a join reported twice (a loop's head and its exit) reads the same.
+            joined.sort();
+            let [one, other] = joined;
+            self.add_soft_diagnostic(TypeErrorKind::NamespacesJoin { one, other }.into());
+        }
         match &mut self.bindings {
             Some(this) => this.merge(that, self.shared.env, &undeclared),
             None => {
@@ -819,6 +848,11 @@ impl<'a> Flow<'a> {
         if self.detached {
             self.bindings = None;
             return Ok(());
+        }
+        let leaves = |it: &Bindings| it.restored.as_ref().unwrap_or(&it.namespace).clone();
+        if let Some(IrisNamespace::Named(namespace)) = self.bindings.as_ref().map(leaves) {
+            let kind = TypeErrorKind::ReturnsElsewhere { namespace };
+            self.add_soft_diagnostic(kind.at(range).into());
         }
         // A lazily-established kind uses `%Any`: we only need every branch to agree on
         // *whether* a value comes back, not on one exact type.
@@ -1024,6 +1058,39 @@ impl<'a> Flow<'a> {
         }
         self.new_all = true;
         Ok(())
+    }
+
+    // A switch to the namespace `name`: back to where the body was entered when that is the
+    // environment's own. Measured: IRIS upper-cases the name, and an empty one switches nowhere.
+    pub(crate) fn switch_namespace(&mut self, name: &PowerTy) -> Result<(), QuasiTypeError> {
+        let iris = self.shared.env.workspace.iris.as_ref();
+        let entry = iris.and_then(|iris| iris.namespace());
+        let bindings = self.bindings()?;
+        match name.as_const().map(|name| name.as_string().to_uppercase()) {
+            Some(name) if name.is_empty() => {}
+            Some(name) if entry.is_some_and(|entry| entry.to_uppercase() == name) => {
+                bindings.namespace = IrisNamespace::Entry
+            }
+            Some(name) => bindings.namespace = IrisNamespace::Named(name),
+            None => bindings.namespace = IrisNamespace::Unknown,
+        }
+        Ok(())
+    }
+
+    // `New $NAMESPACE`. Measured: the exit of the frame restores the namespace of this moment,
+    // not of a later `New $NAMESPACE` in the frame; a bare `New` restores nothing.
+    pub(crate) fn restore_namespace(&mut self) -> Result<(), QuasiTypeError> {
+        let bindings = self.bindings()?;
+        let namespace = bindings.namespace.clone();
+        bindings.restored.get_or_insert(namespace);
+        Ok(())
+    }
+
+    // Whether `name`, a class or routine named in code, is the environment's: a `%` one is in
+    // every namespace (measured), another only where the body was entered.
+    pub(crate) fn resolves(&self, name: &str) -> bool {
+        let entry = |bindings: &Bindings| bindings.namespace == IrisNamespace::Entry;
+        name.starts_with('%') || self.bindings.as_ref().is_none_or(entry)
     }
 
     pub(crate) fn invalidate_all(&mut self) -> Result<(), QuasiTypeError> {
@@ -1505,6 +1572,9 @@ pub struct Bindings {
     bindings: HashMap<String, Binding>,
     // Past a loop that was not checked, which may have set a name that is not bound here.
     unseen: bool,
+    namespace: IrisNamespace,
+    // What the exit of the frame restores, once a `New $NAMESPACE` ran.
+    restored: Option<IrisNamespace>,
 }
 
 impl Bindings {
@@ -1560,6 +1630,12 @@ impl Bindings {
             self.bindings.insert(name, merged);
         }
         self.unseen |= that.unseen;
+        if self.namespace != that.namespace {
+            self.namespace = IrisNamespace::Unknown;
+        }
+        if self.restored != that.restored {
+            self.restored = Some(IrisNamespace::Unknown);
+        }
         Ok(())
     }
 

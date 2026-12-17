@@ -84,6 +84,10 @@ impl IrisContext for Declarations {
         Ok(self.routines.get(name).cloned())
     }
 
+    fn namespace(&self) -> Option<String> {
+        Some(self.namespace.clone())
+    }
+
     fn sql_names_declared(&self) -> bool {
         !self.version.starts_with("1.0.")
     }

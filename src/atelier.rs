@@ -86,6 +86,10 @@ pub trait Atelier: Send + Sync {
     fn doc_uri(&self, _name: &str) -> Option<String> {
         None
     }
+    /// The namespace the requests go to, if the host says.
+    fn namespace(&self) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -149,6 +153,10 @@ impl IrisContext for AtelierContext {
 
     fn get_inc(&self, name: &str) -> Result<Option<Source>, String> {
         self.include(name, false)
+    }
+
+    fn namespace(&self) -> Option<String> {
+        self.atelier.namespace()
     }
 
     fn sql_names_declared(&self) -> bool {
