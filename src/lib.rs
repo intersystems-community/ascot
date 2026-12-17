@@ -45,6 +45,7 @@
 #![recursion_limit = "256"]
 mod atelier;
 pub mod bindings;
+mod cache;
 pub mod check;
 #[cfg(all(not(target_arch = "wasm32"), feature = "declare"))]
 mod declare;
@@ -259,9 +260,8 @@ pub struct WorkspaceStruct {
     pub(crate) iris_includes: RefCell<HashMap<String, Option<macro_expand::Include>>>,
     // `CLASS_IMPLICIT_INCLUDES` expanded once, since every class gets the same result.
     pub(crate) implicit_definitions: RefCell<Option<(MacroDefinitions, HashSet<String>)>>,
-    // The SQL names the classes project, built on first use from each indexed class's own parse
-    // alone, so dropped only when a class document is opened, changed or closed.
-    pub(crate) sql_index: RefCell<Option<check::sql::resolve::Index>>,
+    // The SQL names the classes project: the node `SQL_NAMES`.
+    sql_index: cache::Cache<check::sql::resolve::Index>,
 }
 
 /// What the checker asks about code outside the workspace. An `Err` says why a lookup couldn't be
@@ -395,9 +395,6 @@ impl WorkspaceStruct {
         if kind == DocKind::Inc {
             self.forget_include_definitions();
         }
-        if kind == DocKind::Cls {
-            self.sql_index.take();
-        }
         let header = match kind {
             DocKind::Cls => ClassDefinitionHeader::parse_prefix(&text)
                 .map(|(header, _)| (with_range_name(&header.name, &OLC::new(&text)), false)),
@@ -455,7 +452,6 @@ impl WorkspaceStruct {
         }
         let mut affected = self.invalidate(uri);
         if kind == Some(DocKind::Cls) {
-            self.sql_index.take();
             affected.extend(self.invalidate_name(&(DocKind::Cls, SQL_NAMES.to_string())));
         }
         if let Some(Ok(cell)) = self.doc_cache.remove(uri) {
@@ -511,6 +507,7 @@ impl WorkspaceStruct {
         let declaring = self.declaring.borrow();
         let mut affected = vec![];
         for name in &seen {
+            self.drop_cache(name);
             for uri in declaring.get(name).into_iter().flatten() {
                 if let Some(cell) = self.doc(uri) {
                     drop_derived(cell, name.0 == DocKind::Rtn);
@@ -519,6 +516,27 @@ impl WorkspaceStruct {
             }
         }
         affected
+    }
+
+    // Clears the cache whose node `name` is.
+    fn drop_cache(&self, name: &Name) {
+        if *name == (DocKind::Cls, SQL_NAMES.to_string()) {
+            self.sql_index.clear();
+        }
+    }
+
+    // `cache`'s value, built when absent, with what the build read recorded as the edges of `name`.
+    pub(crate) fn cached<T>(
+        &self,
+        cache: &cache::Cache<T>,
+        name: Name,
+        build: impl FnOnce() -> (T, HashSet<Name>),
+    ) -> Arc<T> {
+        let (value, reads) = cache.get(build);
+        if let Some(reads) = reads {
+            self.record_deps(Some(name), reads);
+        }
+        value
     }
 
     fn forget_include_definitions(&self) {
@@ -555,6 +573,8 @@ impl WorkspaceStruct {
                 continue;
             }
             names.extend(deps(&name).filter(outside));
+            // Only a cache's node has any: what it read on the server counts too.
+            names.extend(deps(&name).filter(outside).flat_map(deps).filter(outside));
             // A workspace routine's labels come from its expansion: its server includes count too.
             let routines = deps(&name).filter(|dep| dep.0 == DocKind::Rtn && !outside(dep));
             names.extend(routines.flat_map(includes));
@@ -582,6 +602,7 @@ impl WorkspaceStruct {
         if server {
             self.forget_include_definitions();
             self.iris_includes.borrow_mut().clear();
+            self.sql_index.clear();
         }
         self.docs()
             .map(|(uri, kind, cell)| {
@@ -603,8 +624,8 @@ impl WorkspaceStruct {
         }
     }
 
-    fn record_deps(&self, uri: &str, mut deps: HashSet<Name>) {
-        let Some(name) = self.name_of(uri) else {
+    fn record_deps(&self, name: Option<Name>, mut deps: HashSet<Name>) {
+        let Some(name) = name else {
             return;
         };
         deps.remove(&name);
@@ -812,9 +833,9 @@ impl WorkspaceStruct {
         // `rtn_details` (symbols, another routine's label lookup) may get here before
         // `ensure_checked` records the full dependency set; the `#include`s just resolved must
         // invalidate this expansion either way.
-        drop(entry); // `record_deps` reads this cell
+        drop(entry); // `name_of` reads this cell
         if let Some(names) = includes {
-            self.record_deps(uri, include_names(&names));
+            self.record_deps(self.name_of(uri), include_names(&names));
         }
         details
     }
@@ -920,7 +941,7 @@ impl WorkspaceStruct {
                 let line_filters =
                     diagnostic_filter::LineFilters::new(&text, &comments, &continued, &places);
                 fixes.retain(|(_, edits)| !line_filters.parts(&text, edits));
-                self.record_deps(uri, env.touched_names());
+                self.record_deps(self.name_of(uri), env.touched_names());
                 CachedCheck {
                     outputs,
                     line_filters,
@@ -974,7 +995,7 @@ impl WorkspaceStruct {
                 fixes.retain(|(_, edits)| !line_filters.parts(&text, edits));
                 let mut deps = env.touched_names();
                 deps.extend(include_names(&rtn.map.include_names));
-                self.record_deps(uri, deps);
+                self.record_deps(self.name_of(uri), deps);
                 CachedCheck {
                     outputs,
                     line_filters,
@@ -4709,7 +4730,7 @@ SELECT 1
     }
 
     #[test]
-    fn the_sql_index_is_kept_while_no_class_document_changes() {
+    fn the_sql_index_is_kept_while_neither_a_class_document_nor_the_environment_changes() {
         let workspace = Workspace::new();
         let class = "Class Demo.P {\nClassMethod M() [ SqlProc ] {\n}\n}\n";
         workspace.open("P.cls".to_string(), class.to_string());
@@ -4719,11 +4740,92 @@ SELECT 1
         workspace.open("I.inc".to_string(), "ROUTINE I [Type=INC]\n".to_string());
         workspace.close("R.mac".to_string());
         workspace.close("I.inc".to_string());
-        workspace.set_env(vec![]).unwrap();
         workspace.set_style(None, None).unwrap();
         workspace.set_inlay_hints(Default::default());
         workspace.set_diagnostics(vec![]).unwrap();
-        assert!(workspace.borrow().sql_index.borrow().is_some());
+        assert!(workspace.borrow().sql_index.built());
+    }
+
+    // An environment whose `Lib.Base` has the stored procedure `Count`, or has not.
+    fn base_declarations(count: bool) -> bindings::Env {
+        let member = if count {
+            r#"{"header":"ClassMethod Count() [ SqlProc ]"}"#
+        } else {
+            ""
+        };
+        let file = format!(
+            r#"{{"version":"{}","namespace":"USER","classes":{{"Lib.Base":{{"header":"Class Lib.Base","members":[{member}]}}}},"includes":{{}},"routines":{{}}}}"#,
+            declared::DECLARATIONS_VERSION
+        );
+        bindings::Env::Declarations(file.into_bytes())
+    }
+
+    #[test]
+    fn the_sql_index_follows_the_environment() {
+        let workspace = Workspace::new();
+        workspace.set_env(vec![base_declarations(true)]).unwrap();
+        workspace.open(
+            "Sub.cls".to_string(),
+            "Class Demo.Sub Extends Lib.Base {\n}\n".to_string(),
+        );
+        assert_eq!(sql_finds(&workspace, ["Sub_Count()"]), [true]);
+        workspace.set_env(vec![base_declarations(false)]).unwrap();
+        assert_eq!(sql_finds(&workspace, ["Sub_Count()"]), [false]);
+    }
+
+    #[test]
+    fn a_server_class_the_sql_index_read_stales_who_asked_once_it_changes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // 0: `Lib.Base` has no `Count`; 1: it has, which `changed` has yet to say; 2: said.
+        struct Server([IrisHandle; 2], Arc<AtomicUsize>);
+        impl crate::IrisContext for Server {
+            fn get_cls(&self, cls: &str) -> Result<Option<bindings::ClassInfo>, String> {
+                self.0[self.1.load(Ordering::Relaxed).min(1)].get_cls(cls)
+            }
+            fn get_inc(&self, _name: &str) -> Result<Option<bindings::Source>, String> {
+                Ok(None)
+            }
+            fn get_rtn(&self, _name: &str) -> Result<Option<bindings::RoutineInfo>, String> {
+                Ok(None)
+            }
+            fn sql_names_declared(&self) -> bool {
+                true
+            }
+            fn find_sql_proc(&self, _schema: &str, _name: &str) -> Result<Option<String>, String> {
+                Ok(None)
+            }
+            fn changed(&self, names: &[Name]) -> Vec<Name> {
+                let base = (DocKind::Cls, "Lib.Base".to_string());
+                let edited = names.contains(&base)
+                    && self
+                        .1
+                        .compare_exchange(1, 2, Ordering::Relaxed, Ordering::Relaxed)
+                        .is_ok();
+                edited.then_some(base).into_iter().collect()
+            }
+        }
+        let state = Arc::new(AtomicUsize::new(0));
+        let server = [false, true].map(|count| iris_handle(vec![base_declarations(count)]));
+        let server = Server(server.map(|iris| iris.unwrap().unwrap()), state.clone());
+        let workspace = Workspace::native(Some(Box::new(server)), None);
+        workspace.open(
+            "Sub.cls".to_string(),
+            "Class Demo.Sub Extends Lib.Base {\n}\n".to_string(),
+        );
+        let uri = "Asks.mac".to_string();
+        workspace.open(
+            uri.clone(),
+            "ROUTINE Asks\n\t&sql(CALL Demo.Sub_Count())\n\tQuit\n".to_string(),
+        );
+        let reported = || {
+            workspace
+                .diagnostics(uri.clone())
+                .iter()
+                .any(|d| d.code == "A2957")
+        };
+        assert!(reported());
+        state.store(1, Ordering::Relaxed);
+        assert!(!reported());
     }
 
     // `%flag` inside the pasted argument is the caller's variable, not `Has`'s second parameter.
