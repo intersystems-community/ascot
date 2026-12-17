@@ -1339,28 +1339,61 @@ impl<'a> WorkspaceEnv<'a> {
         }
     }
 
-    // IRIS resolves an unqualified class name (`Extends AbstractModel`, `##class(Date)`) in the
-    // referencing class's own package and its `Import`s, searched together: a name in more than
-    // one is a compile error (MPP5070 for a body reference, #5373 for a property type or
-    // superclass). A routine's resolves against `User`, which is tried last here for a class too.
-    pub(crate) fn qualify_class_name(&self, name: &str, context: Option<&str>) -> String {
+    // IRIS 2026.2 looks for an unqualified class name (`Extends AbstractModel`, `##class(Date)`)
+    // in the referencing class's own package and its `Import`s, and nowhere else: a routine's
+    // in `User`. A name that more than one of them has is refused (see `AmbiguousClassName`).
+    // Returns the class meant, and the other packages' classes of that name.
+    fn qualify_class(&self, name: &str, context: Option<&str>) -> (String, Vec<String>) {
         let mut name = name.to_string();
         normalize_class_name(&mut name);
         if name.contains('.') {
-            return name;
+            return (name, vec![]);
         }
-        let mut candidates = vec![];
-        if let Some(context) = context {
-            if let Some((package, _)) = context.rsplit_once('.') {
-                candidates.push(format!("{package}.{name}"));
+        let mut packages = vec![];
+        match context {
+            Some(context) => {
+                packages.extend(
+                    context
+                        .rsplit_once('.')
+                        .map(|(package, _)| package.to_string()),
+                );
+                for import in self.imports(context) {
+                    if !packages.contains(&import) {
+                        packages.push(import);
+                    }
+                }
             }
-            candidates.extend(self.imports(context).iter().map(|p| format!("{p}.{name}")));
+            None => packages.push("User".to_string()),
         }
-        candidates.push(format!("User.{name}"));
-        candidates
-            .into_iter()
-            .find(|candidate| self.class_exists(candidate))
-            .unwrap_or(name)
+        let mut found = (packages.iter())
+            .map(|package| format!("{package}.{name}"))
+            .filter(|candidate| self.class_exists(candidate));
+        let cls = found.next();
+        let others = found.collect();
+        (cls.unwrap_or(name), others)
+    }
+
+    pub(crate) fn qualify_class_name(&self, name: &str, context: Option<&str>) -> String {
+        self.qualify_class(name, context).0
+    }
+
+    // The class a name written at `range` means, with a report when it is ambiguous.
+    pub(crate) fn written_class(
+        &self,
+        name: &str,
+        context: Option<&str>,
+        range: bindings::Range,
+    ) -> String {
+        let (cls, others) = self.qualify_class(name, context);
+        if !others.is_empty() {
+            let name = name.to_string();
+            let classes = format!("{cls}, {}", others.join(", "));
+            self.add_soft_error(
+                TypeErrorKind::AmbiguousClassName { name, classes }.into(),
+                range,
+            );
+        }
+        cls
     }
 
     // The `Import`s of the context, then of the ancestors it inherits them from. Finding the
@@ -2346,6 +2379,12 @@ impl<'a> CodeEnv<'a> {
         self.base
             .base
             .qualify_class_name(name, self.this.map(|this| this.name.as_str()))
+    }
+
+    pub(crate) fn written_class(&self, name: &str, range: bindings::Range) -> String {
+        self.base
+            .base
+            .written_class(name, self.this.map(|this| this.name.as_str()), range)
     }
 
     // The labels of a brace-delimited body on top of the enclosing ones; a nested label shadows

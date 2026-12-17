@@ -4176,7 +4176,7 @@ impl<T: Print> CheckExprInner for ParenedExpr<T> {
                 // lost to auto-deref (`AtomicExpr::to_power_ty` itself never sees a range) —
                 // peek here to record the go-to-definition reference alongside it.
                 if let AtomicExpr::Class { cls, .. } = normal.deref().deref() {
-                    let name = env.qualify_class_name(&cls.deref().print());
+                    let name = env.written_class(&cls.deref().print(), env.range(normal.deref()));
                     env.named_class(&name, env.range(normal.deref()));
                 }
                 // Same trick, for a bare local-variable read's hover type — `subs: None` only,
@@ -4857,7 +4857,7 @@ pub(crate) fn check_cls(
     // A superclass is checked where it is named, like a `##class()` or a declared type; past one
     // nobody can see, a member lookup ends in a hint rather than an error (see `find`).
     for (later, sup) in cls.extends.iter().enumerate() {
-        let name = env.base.qualify_class_name(&sup.it, Some(&cls.name.it));
+        let name = (env.base).written_class(&sup.it, Some(&cls.name.it), sup.range);
         env.base.check_declared_class(&name, sup.range);
         if let (1.., Some(Some(class_type))) = (later, env.base.class_type(&name)) {
             let (cls, class_type) = (name.clone(), crate::declared::spelled(&class_type));
@@ -5000,7 +5000,7 @@ pub(crate) fn check_cls(
             diagnostics.push(member_keyword_issue(member, issue).into());
         }
         for written in &member.type_names {
-            let name = env.base.qualify_class_name(&written.it, Some(&cls.name.it));
+            let name = (env.base).written_class(&written.it, Some(&cls.name.it), written.range);
             let known = env.base.check_declared_class(&name, written.range);
             // "Do not use the %Collection classes directly as the type of a property." (IRIS
             // documentation, Defining Collection Properties, KEY=GOBJ_propcoll)
