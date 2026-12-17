@@ -5563,6 +5563,7 @@ impl From<TypeError> for bindings::Diagnostic {
             severity: value.kind.severity(),
             code: value.kind.code().to_string(),
             code_description: value.kind.code_description(),
+            tags: value.kind.tags(),
         }
     }
 }

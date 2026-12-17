@@ -845,9 +845,20 @@ impl WorkspaceStruct {
                         }
                         HMacroCommand::IfDef(..) | HMacroCommand::IfNDef(..) => {
                             let defined = definitions.contains_key(&macro_name_in(input));
-                            let keep =
-                                defined == matches!(command.deref(), HMacroCommand::IfDef(..));
-                            self.resolve_branch(definitions, todos, dones, keep)?;
+                            let (keep, reason) =
+                                if matches!(command.deref(), HMacroCommand::IfDef(..)) {
+                                    (defined, "the macro is not defined")
+                                } else {
+                                    (!defined, "the macro is defined")
+                                };
+                            self.resolve_branch(
+                                definitions,
+                                todos,
+                                dones,
+                                Some(keep),
+                                &origin,
+                                reason,
+                            )?;
                         }
                         HMacroCommand::Undef(..) => {
                             let name = macro_name_in(input);
@@ -1185,8 +1196,8 @@ impl WorkspaceStruct {
         let expanded = self.expand_text(definitions, &written, None)?.text;
         let (written, expanded) = (condition(&written), condition(&expanded));
         let decided = match expanded {
-            "1" => true,
-            "0" => false,
+            "1" => Some(true),
+            "0" => Some(false),
             _ => {
                 let expansion = (expanded != written).then(|| expanded.to_string());
                 dones.note_unresolved(
@@ -1197,32 +1208,51 @@ impl WorkspaceStruct {
                     },
                     &item.1,
                 );
-                true
+                None
             }
         };
-        self.resolve_branch(definitions, todos, dones, decided)
+        self.resolve_branch(
+            definitions,
+            todos,
+            dones,
+            decided,
+            &item.1,
+            "its condition is 0",
+        )
     }
 
     // Keeps a taken branch (discarding the rest of the chain); drops
-    // a dropped one and tries the closing `#elseif` in turn.
+    // a dropped one, at the directive `opener` for `reason`, and tries the closing `#elseif` in
+    // turn. An undecided branch (no `taken`) is kept, and the rest of its chain is not reported.
     fn resolve_branch(
         &self,
         definitions: &mut Definitions<'_>,
         todos: &mut TodoList<'_>,
         dones: &mut DoneList,
-        taken: bool,
+        taken: Option<bool>,
+        opener: &Origin,
+        reason: &'static str,
     ) -> Result<(), tygr::Error> {
-        if taken {
+        if taken != Some(false) {
             let mut branch = Vec::new();
             let mut end = scan_branch(todos, |item| branch.push(item));
-            while !matches!(end, BranchEnd::EndIf) {
-                end = scan_branch(todos, |_| {});
+            loop {
+                let opener = match end {
+                    BranchEnd::EndIf => break,
+                    BranchEnd::Else(origin) => origin,
+                    BranchEnd::Elseif(elseif) => elseif.1,
+                };
+                end = if taken.is_some() {
+                    dones.skip_branch(todos, &opener, "an earlier branch is taken")
+                } else {
+                    scan_branch(todos, |_| {})
+                };
             }
             todos.push_items(branch);
             return Ok(());
         }
-        match scan_branch(todos, |_| {}) {
-            BranchEnd::EndIf | BranchEnd::Else => Ok(()),
+        match dones.skip_branch(todos, opener, reason) {
+            BranchEnd::EndIf | BranchEnd::Else(_) => Ok(()),
             BranchEnd::Elseif(elseif) => self.resolve_if(definitions, todos, dones, *elseif),
         }
     }
@@ -1315,6 +1345,7 @@ impl WorkspaceStruct {
 
     // `header` is pushed verbatim, unexpanded, ahead of the expanded `body` -- like
     // `expand_rtn_helper` pushes a routine's own header -- so both share one coordinate space.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn expand_method_body<'b>(
         &self,
         uri: &str,
@@ -1536,6 +1567,31 @@ impl DoneList {
         self.unresolved.push((kind, origin.clone()));
     }
 
+    // Drops the branch that the directive at `opener` opens, and reports its code as not compiled
+    // when the document itself holds it.
+    fn skip_branch<'a>(
+        &mut self,
+        todos: &mut TodoList<'a>,
+        opener: &Origin,
+        reason: &'static str,
+    ) -> BranchEnd<'a> {
+        let mut code: Option<std::ops::Range<usize>> = None;
+        let end = scan_branch(todos, |(unit, origin, _)| {
+            let text = unit.print();
+            if !text.trim().is_empty() {
+                let at = |len: usize| origin.range.start + len;
+                let start = at(text.len() - text.trim_start().len());
+                let start = code.as_ref().map_or(start, |code| code.start);
+                code = Some(start..at(text.trim_end().len()));
+            }
+        });
+        if let Some(code) = code.filter(|_| opener.uri.is_none() && opener.depth == 0) {
+            let kind = TypeErrorKind::SkippedBranch { reason };
+            self.unresolved.push((kind, opener.with_range(code)));
+        }
+        end
+    }
+
     fn push(&mut self, text: &str, origin: &Origin, precise: bool) {
         if text.is_empty() {
             return;
@@ -1689,8 +1745,8 @@ fn precise_items<'a>(
 // What closes a decided-false `#if`/`#elseif` branch, as found by `scan_branch`.
 enum BranchEnd<'a> {
     EndIf,
-    // Its body is left in `todos` to flow normally.
-    Else,
+    // The directive's place. Its body is left in `todos` to flow normally.
+    Else(Origin),
     // The directive itself, for `resolve_if`; boxed, being far larger than the other ends.
     Elseif(Box<TodoItem<'a>>),
 }
@@ -1706,7 +1762,7 @@ fn scan_branch<'a>(todos: &mut TodoList<'a>, mut keep: impl FnMut(TodoItem<'a>))
         };
         match command.deref() {
             HMacroCommand::EndIf(..) if level == 0 => return BranchEnd::EndIf,
-            HMacroCommand::Else(..) if level == 0 => return BranchEnd::Else,
+            HMacroCommand::Else(..) if level == 0 => return BranchEnd::Else(item.1),
             HMacroCommand::Elseif(..) if level == 0 => return BranchEnd::Elseif(Box::new(item)),
             // Only `#endif` closes a nested `#if` — an `#elseif`/`#else` at level > 0 is just
             // one of *its* own branches, not a terminator, so it doesn't reduce the level.
