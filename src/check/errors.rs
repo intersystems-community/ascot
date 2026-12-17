@@ -1127,10 +1127,14 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "A Caché Direct callback raises <_CALLBACK SYNTAX>: IRIS has no client to call"]
     CacheDirectCallback,
-    /// The code uses a form the IRIS documentation does not give, though IRIS compiles it. Two such
-    /// forms are `list Of` before a relationship's class, and an empty entry in `Extends`, `Import`
-    /// or `Include`. The relationship is what it would be without `list Of`, and the empty entry
-    /// has no effect. Write the documented form.
+    /// The code uses a form the IRIS documentation does not give, though IRIS compiles it. Such
+    /// forms are `list Of` before a relationship's class, an empty entry in `Extends`, `Import`
+    /// or `Include`, and a class name without a package. The relationship is what it would be
+    /// without `list Of`, and the empty entry has no effect. The IRIS documentation,
+    /// [Top Level Class Syntax](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROBJ_class_syntax),
+    /// says: "package (required) is a valid package name". IRIS puts a class named without one in
+    /// the package `User`, or `%Library` when the name starts with `%`: `Class Orders` declares
+    /// `User.Orders`. Write the documented form.
     ///
     /// ```objectscript compiles
     /// Class Demo.UndocumentedSyntax Extends (, %Persistent) //! A6194
@@ -1146,6 +1150,15 @@ type_error_kinds! {
     /// {
     ///
     /// Relationship Parent As Demo.UndocumentedSyntax [ Cardinality = one, Inverse = Items ];
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript compiles
+    /// Class Orders //! A6194
+    /// {
+    ///
+    /// Parameter LIMIT = 100;
     ///
     /// }
     /// ```
