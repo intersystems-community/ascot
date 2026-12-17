@@ -236,7 +236,7 @@ pub(crate) struct ClassKeywords {
     pub(crate) no_extent: bool,
     pub(crate) procedure_block: Option<bool>,
     pub(crate) property_class: Vec<String>,
-    pub(crate) sql_table_name: Option<String>,
+    pub(crate) sql_table_name: Option<WithRange<String>>,
     pub(crate) sql_row_id_name: Option<String>,
 }
 
@@ -307,7 +307,9 @@ pub enum MemberKindSpecificDetails {
         // `[ InitialExpression = v ]` when `v` is a constant.
         initial: Option<WithRange<Const>>,
         // `[ SqlFieldName = n ]`: the column's name in place of the property's.
-        sql_field_name: Option<String>,
+        sql_field_name: Option<WithRange<String>>,
+        // `[ Transient ]` or `[ Calculated ]`, and not `[ SqlComputed ]`: no column (IRIS 2026.2).
+        transient: bool,
         // A relationship's; `None` for a property.
         cardinality: Option<bindings::Cardinality>,
     },
@@ -656,31 +658,30 @@ fn is_final(member: &cos::Member) -> bool {
 
 type Header = (WithRange<String>, bool, Vec<WithRange<KeywordIssue>>);
 
-// A member's name, whether it or its class is deprecated, and its keyword list's issues.
-fn header(member: &cos::Member, deprecated: bool, olc: &OLC) -> Header {
+// A member's name, whether it is deprecated, and its keyword list's issues.
+fn header(member: &cos::Member, olc: &OLC) -> Header {
     fn of<K: Grammar + HasMemberKeyword>(
         name: &cos::QuotableClassMemberName,
         keywords: Option<&KeywordList<FailableKeyword<K>>>,
-        deprecated: bool,
         olc: &OLC,
     ) -> Header {
         (
             with_range_member_name(name, olc),
-            deprecated || is_deprecated(keywords),
+            is_deprecated(keywords),
             keyword_issues_in(keywords, olc),
         )
     }
     match member {
-        cos::Member::ForeignKey(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::Index(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::Method(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::Parameter(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::Projection(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::Property(m) => of(m.name(), m.keywords().as_ref(), deprecated, olc),
-        cos::Member::Query(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::Storage(m) => (with_range_member_name(&m.name, olc), deprecated, vec![]),
-        cos::Member::Trigger(m) => of(&m.name, m.keywords.as_ref(), deprecated, olc),
-        cos::Member::XData(m) => of(m.name(), m.keywords(), deprecated, olc),
+        cos::Member::ForeignKey(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::Index(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::Method(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::Parameter(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::Projection(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::Property(m) => of(m.name(), m.keywords().as_ref(), olc),
+        cos::Member::Query(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::Storage(m) => (with_range_member_name(&m.name, olc), false, vec![]),
+        cos::Member::Trigger(m) => of(&m.name, m.keywords.as_ref(), olc),
+        cos::Member::XData(m) => of(m.name(), m.keywords(), olc),
     }
 }
 
@@ -772,6 +773,7 @@ impl TryFrom<&str> for ClassDetails {
             .collect();
         let include_range = cls.include().map(|include| olc.range(&include.files));
         let mut keywords = ClassKeywords::default();
+        let mut storage_strategy = "Default".to_string();
         for keyword in typed(cls.keyword_list.as_ref()) {
             use cos::ClassKeyword::*;
             match keyword {
@@ -789,8 +791,12 @@ impl TryFrom<&str> for ClassDetails {
                 PropertyClass(v) => {
                     keywords.property_class = v.value.classes().iter().map(|c| c.print()).collect()
                 }
-                SqlTableName(v) => keywords.sql_table_name = sql_name(&v.value),
+                SqlTableName(v) => {
+                    let name = sql_name(&v.value);
+                    keywords.sql_table_name = name.map(|n| WithRange::new(n, olc.range(&v.value)))
+                }
                 SqlRowIdName(v) => keywords.sql_row_id_name = sql_name(&v.value),
+                StorageStrategy(v) => storage_strategy = v.value.print(),
                 _ => {}
             }
         }
@@ -832,7 +838,15 @@ impl TryFrom<&str> for ClassDetails {
             let undocumented_member = undocumented_in(&member, &olc);
             let type_names = type_names(&member, &olc);
             let final_ = is_final(&member);
-            let (name, deprecated, keyword_issues) = header(&member, keywords.deprecated, &olc);
+            let (name, deprecated, keyword_issues) = header(&member, &olc);
+            // Measured on IRIS 2026.2: the class keyword wins over the storage definition's, and
+            // the definition `StorageStrategy` names, `Default` without it, is the one that counts.
+            if let cos::Member::Storage(storage) = &*member
+                && name.it == storage_strategy
+                && keywords.sql_row_id_name.is_none()
+            {
+                keywords.sql_row_id_name = storage.text("SqlRowIdName");
+            }
             let kind = process_member(&olc, src, member, class_procedure_block);
             members.insert(WithRange {
                 it: MemberDetails {
@@ -984,7 +998,16 @@ fn process_member(
                 multidimensional: typed(keywords.as_ref()).any(|keyword| {
                     matches!(keyword, cos::PropertyKeyword::MultiDimensional(flag) if flag.is_set())
                 }),
-                sql_field_name: sql_field_name(keywords.as_ref()),
+                sql_field_name: sql_field_name(keywords.as_ref(), olc),
+                transient: {
+                    use cos::PropertyKeyword::*;
+                    let any = |set: fn(&cos::PropertyKeyword) -> bool| {
+                        typed(keywords.as_ref()).any(set)
+                    };
+                    (any(|k| matches!(k, Transient(flag) if flag.is_set()))
+                        || any(|k| matches!(k, Calculated(flag) if flag.is_set())))
+                        && !any(|k| matches!(k, SqlComputed(flag) if flag.is_set()))
+                },
                 cardinality: None,
             },
             cos::Property::Relationship {
@@ -1013,7 +1036,8 @@ fn process_member(
                     collection: None,
                     initial: None,
                     multidimensional: false,
-                    sql_field_name: sql_field_name(keywords.as_ref()),
+                    sql_field_name: sql_field_name(keywords.as_ref(), olc),
+                    transient: false,
                     cardinality,
                 }
             }
@@ -1030,7 +1054,11 @@ fn process_member(
                         match keyword {
                             cos::QueryKeyword::SqlProc(flag) => sql.procedure = flag.is_set(),
                             cos::QueryKeyword::SqlName(v) => sql.name = sql_name(&v.value),
-                            cos::QueryKeyword::SqlView(flag) => sql.view = flag.is_set(),
+                            // IRIS 2026.2, measured: no view of a class query without text,
+                            // whatever its type (ERROR #5263).
+                            cos::QueryKeyword::SqlView(flag) => {
+                                sql.view = flag.is_set() && query.has_text()
+                            }
                             cos::QueryKeyword::SqlViewName(v) => sql.view_name = sql_name(&v.value),
                             _ => {}
                         }
@@ -1152,9 +1180,12 @@ fn sql_name(value: &cos::KeywordSqlName) -> Option<String> {
 // IRIS takes the first `SqlFieldName` of several, an empty one too.
 fn sql_field_name(
     keywords: Option<&cos::KeywordList<cos::FailableKeyword<cos::PropertyKeyword>>>,
-) -> Option<String> {
+    olc: &OLC,
+) -> Option<WithRange<String>> {
     typed(keywords).find_map(|keyword| match keyword {
-        cos::PropertyKeyword::SqlFieldName(v) => Some(sql_name(&v.value)),
+        cos::PropertyKeyword::SqlFieldName(v) => {
+            Some(sql_name(&v.value).map(|name| WithRange::new(name, olc.range(&v.value))))
+        }
         _ => None,
     })?
 }

@@ -2712,7 +2712,7 @@ pub enum ClassKeyword {
     SqlCategory(Valued<StringEqCI!("SqlCategory"), KeywordValue>),
     SqlRowIdName(Valued<StringEqCI!("SqlRowIdName"), KeywordSqlName>),
     SqlRowIdPrivate(Flag<StringEqCI!("SqlRowIdPrivate")>),
-    SqlTableName(Valued<StringEqCI!("SqlTableName"), KeywordSqlName>),
+    SqlTableName(Valued<StringEqCI!("SqlTableName"), Ranged<KeywordSqlName>>),
     StorageStrategy(Valued<StringEqCI!("StorageStrategy"), KeywordText>),
     System(Valued<StringEqCI!("System"), KeywordValue>),
     ViewQuery(Valued<StringEqCI!("ViewQuery"), KeywordValue>),
@@ -2830,7 +2830,7 @@ pub enum PropertyKeyword {
     SqlComputeCode(Valued<StringEqCI!("SqlComputeCode"), KeywordValue>),
     SqlComputed(Flag<StringEqCI!("SqlComputed")>),
     SqlComputeOnChange(Valued<StringEqCI!("SqlComputeOnChange"), KeywordValue>),
-    SqlFieldName(Valued<StringEqCI!("SqlFieldName"), KeywordSqlName>),
+    SqlFieldName(Valued<StringEqCI!("SqlFieldName"), Ranged<KeywordSqlName>>),
     SqlListDelimiter(Valued<StringEqCI!("SqlListDelimiter"), KeywordText>),
     SqlListType(Valued<StringEqCI!("SqlListType"), KeywordValue>),
     Transient(Flag<StringEqCI!("Transient")>),
@@ -3495,15 +3495,101 @@ pub struct Query {
     body: MemberBody,
 }
 
+impl Query {
+    pub fn has_text(&self) -> bool {
+        let blank = |c: char| c.is_whitespace() || c == '{' || c == '}';
+        !self.body.print().trim_matches(blank).is_empty()
+    }
+}
+
 #[derive(Grammar)]
 pub struct Storage {
     keyword: Raw<(StringEqCI!("Storage"), Space1)>,
     pub name: QuotableClassMemberName,
     pub keywords: Option<KeywordList>,
     open: Raw<(Space, StringEq!("{"), Space)>,
-    content: XML,
+    pub content: Vec<Suffix<StorageElement, Space>>,
     close: Raw<(Space, StringEq!("}"))>,
 }
+
+impl Storage {
+    /// The trimmed text of the top-level element `name`, if it has any.
+    pub fn text(&self, name: &str) -> Option<String> {
+        // Measured on IRIS 2026.2: a name matches in any case, and the last of several counts.
+        let mut named = self
+            .content
+            .iter()
+            .filter(|element| element.name.eq_ignore_ascii_case(name));
+        let nodes = named.next_back()?.content.as_ref().right()?.nodes.iter();
+        let text = nodes.map(|node| match node {
+            StorageNode::Element(_) => "",
+            StorageNode::CData(_, text, _) => &text.0,
+            StorageNode::Text(text) => text,
+        });
+        Some(text.collect::<String>().trim().to_string()).filter(|text| !text.is_empty())
+    }
+}
+
+#[derive(Grammar)]
+#[tygr(validated)]
+pub struct StorageElement {
+    open: StringEq!("<"),
+    pub name: StorageName,
+    pub attributes: Vec<Prefix<Space1, StorageAttribute>>,
+    space: Space,
+    pub content: Either<StringEq!("/>"), StorageContent>,
+}
+
+impl Validate for StorageElement {
+    const REQUIREMENT: &'static str = "close with the name it opens with";
+    fn validate(&self) -> bool {
+        match &self.content {
+            Either::Left(_) => true,
+            Either::Right(content) => *content.name == *self.name,
+        }
+    }
+}
+
+type StorageName = StringOf1<IsLetterOrNumber>;
+
+#[derive(Grammar)]
+pub struct StorageAttribute {
+    pub name: StorageName,
+    eq: Raw<(Space, StringEq!("="), Space)>,
+    pub value: StorageValue,
+}
+
+#[derive(Grammar)]
+pub enum StorageValue {
+    DQ(DQ, StringOf<IsStorageDQ>, DQ),
+    SQ(SQ, StringOf<IsStorageSQ>, SQ),
+}
+
+char_class!(pub IsStorageDQ, "not `\"`, `<` or `&`", |ch| !matches!(ch, '"' | '<' | '&'));
+char_class!(pub IsStorageSQ, "not `'`, `<` or `&`", |ch| !matches!(ch, '\'' | '<' | '&'));
+
+#[derive(Grammar)]
+pub struct StorageContent {
+    open: StringEq!(">"),
+    pub nodes: Vec<StorageNode>,
+    close: StringEq!("</"),
+    name: StorageName,
+    end: Raw<(Space, StringEq!(">"))>,
+}
+
+// Measured on IRIS 2026.2: no comments and no entities, so `&` and `>` are text.
+#[derive(Grammar)]
+pub enum StorageNode {
+    Element(StorageElement),
+    CData(
+        StringEq!("<![CDATA["),
+        Raw<Vec<(NotFollowedBy<StringEq!("]]>")>, AnyChar)>>,
+        StringEq!("]]>"),
+    ),
+    Text(StringOf1<IsStorageText>),
+}
+
+char_class!(pub IsStorageText, "not `<`", |ch| ch != '<');
 
 #[derive(Grammar)]
 pub struct Trigger {
@@ -3663,13 +3749,10 @@ impl Member {
             Member::Query(Query { body, .. }) | Member::Trigger(Trigger { body, .. }) => {
                 printed(&[self]) - printed(&[body])
             }
-            Member::Storage(Storage {
-                open,
-                content,
-                close,
-                ..
-            })
-            | Member::XData(XData::XML(XDataOfXML {
+            Member::Storage(storage) => {
+                printed(&[self]) - printed(&[&storage.open, &storage.content, &storage.close])
+            }
+            Member::XData(XData::XML(XDataOfXML {
                 open,
                 content,
                 close,

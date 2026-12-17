@@ -23,6 +23,7 @@ use crate::bindings::{
     MemberInfo, MemberKind, NormalArg, ParameterInfo, PropertyInfo, RefMode, RelationshipInfo,
     RoutineInfo, Signature, Source, SqlProjection, VariadicArg,
 };
+use crate::check::sql::resolve::default_procedure_name;
 use crate::check::types::{quoted, unquoted};
 use crate::cos::{self, LocalVariableName, OSString, Space, Type};
 use crate::{DocKind, Name};
@@ -600,7 +601,9 @@ pub(crate) fn class_infos(
 ) -> Result<HashMap<String, ClassInfo>, String> {
     let sql = format!(
         "SELECT Name, Description, Super, IncludeCode, Import, ClassType, Deprecated, Abstract, Final, \
-         Inheritance, _Language, ProcedureBlock, PropertyClass, SqlTableName, SqlRowIdName FROM \
+         Inheritance, _Language, ProcedureBlock, PropertyClass, SqlTableName, (SELECT SqlRowIdName \
+         FROM %Dictionary.CompiledStorage WHERE parent = %Dictionary.CompiledClass.Name AND Name = \
+         %Dictionary.CompiledClass.StorageStrategy) AS SqlRowIdName FROM \
          %Dictionary.CompiledClass WHERE Name {filter}"
     );
     let rows = conn.rows(&sql, params)?;
@@ -966,11 +969,7 @@ fn property_type(
 // A method's or query's `SqlProc`/`SqlView`, with the names the dictionary reports beside the
 // defaults it fills in: `Class_Member`, a leading `%` as `sys_`, and the query's own name.
 fn sql_projection(row: &MemberRow) -> Option<SqlProjection> {
-    let class = row.parent.rsplit('.').next().unwrap_or_default();
-    let default_name = match row.name.strip_prefix('%') {
-        Some(rest) => format!("{class}_sys_{rest}"),
-        None => format!("{class}_{}", row.name),
-    };
+    let default_name = default_procedure_name(&row.parent, &row.name);
     let (procedure, view) = (is_truthy(&row.sql_proc), is_truthy(&row.sql_view));
     (procedure || view).then(|| SqlProjection {
         procedure,

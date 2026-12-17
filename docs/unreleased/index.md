@@ -7,6 +7,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | Code | Message |
 | --- | --- |
 | [A1073](A1073.md) | Label '{label}' is outside this procedure block, which GOTO cannot leave |
+| [A1431](A1431.md) | The IRIS documentation forbids a %Collection class as a property's type: IRIS creates and saves no collection for '{cls}'; declare the property 'As list Of' or 'As array Of' a type |
 | [A1727](A1727.md) | Syntax error {scope}: {detail} |
 | [A1935](A1935.md) | Too many arguments: '{name}' takes {takes}; the statement fails when it runs |
 | [A2357](A2357.md) | '{name}' is not a parameter of {class}{hint} |
@@ -40,6 +41,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A5268](A5268.md) | {function} takes no by-reference argument |
 | [A5272](A5272.md) | Cannot change final {kind} '{name}' of {cls} |
 | [A5431](A5431.md) | A Caché Direct callback raises `<_CALLBACK SYNTAX>`: IRIS has no client to call |
+| [A5491](A5491.md) | A relationship's class must be persistent, and '{cls}' has class type {class_type}, which IRIS refuses (ERROR #{error}) |
 | [A5523](A5523.md) | Too many arguments: the callee takes {takes} |
 | [A5789](A5789.md) | CONTINUE is not within a loop |
 | [A5967](A5967.md) | {source} is incompatible with {target} |
@@ -70,7 +72,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A8073](A8073.md) | Syntax error {scope}: {detail} |
 | [A8496](A8496.md) | Property '{name}' is not MultiDimensional, so it takes no subscripts |
 | [A8820](A8820.md) | SET $VECTOR needs its third argument, the type |
-| [A8823](A8823.md) | Stored procedure '{name}' is also projected from {kind} '{other}' |
+| [A8823](A8823.md) | The SQL name '{name}' is already taken by {kind} '{other}' |
 | [A8892](A8892.md) | Variable '{name}' is {ty1} in one branch but {ty2} in another |
 | [A8914](A8914.md) | Cannot reference instance member '{name}' from a class method |
 | [A9180](A9180.md) | Cannot assign {source} to '{name}' declared as {target} |
@@ -94,10 +96,13 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A4344](A4344.md) | An error here re-enters the handler {var} still names |
 | [A4418](A4418.md) | {call} is a legacy $ZUTIL call{replacement} |
 | [A4476](A4476.md) | Output formal argument '{name}' is never assigned |
+| [A4608](A4608.md) | {what} '{name}' is an SQL reserved word: SQL must quote it{advice} |
 | [A4718](A4718.md) | Cannot find member '{mem}' in {cls}, an abstract class whose subclass here may have it{suggestions} |
 | [A5127](A5127.md) | Parameter '{name}' is {meta_type}, but its value {value} is not {wanted} |
 | [A5156](A5156.md) | ${function} is documented to take at most {documented} argument(s), but was given {given}; IRIS tolerates the extra |
+| [A5306](A5306.md) | Cannot find parameter '{mem}' in {cls}, so the read gives ""{suggestions} |
 | [A5579](A5579.md) | Passing {actual} argument to '{name}', which is {wanted} formal argument |
+| [A5713](A5713.md) | The IRIS documentation says "Relationships can only be defined for persistent classes", and '{cls}' is not persistent |
 | [A5718](A5718.md) | Variable '{name}' is assigned but never read |
 | [A6194](A6194.md) | {what} is not documented, though IRIS compiles it |
 | [A6203](A6203.md) | '{entry}' is not a class keyword as written, though IRIS compiles it |
@@ -107,6 +112,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A6705](A6705.md) | Too few arguments: '{next_arg}' may be required |
 | [A6826](A6826.md) | This '{ty}' value may be undefined{expr} |
 | [A7155](A7155.md) | ObjectScript evaluates operators strictly left to right, without precedence; this may not compute what you expect |
+| [A7318](A7318.md) | {what} is deprecated |
 | [A7408](A7408.md) | Label '{label}' is inside braces, where ascot does not follow labels, so the checks after it may be incomplete |
 | [A7548](A7548.md) | No QUIT or RETURN at the end of the body |
 | [A7731](A7731.md) | {value} doesn't match the pattern of {what} |
@@ -141,6 +147,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A3794](A3794.md) | The labels of routine '{routine}' aren't known, so calls into it can't be checked precisely |
 | [A3913](A3913.md) | {what} is beyond what ascot checks |
 | [A4043](A4043.md) | Type checking not implemented for '{what}' |
+| [A4172](A4172.md) | '.#' on a string reads a parameter of the class the string names: write $Parameter(class, "NAME") |
 | [A4269](A4269.md) | Inherited formal argument '{name}' is never read |
 | [A4471](A4471.md) | Cannot look up {lookup} on the IRIS instance ({reason}), so it is taken on trust |
 | [A4556](A4556.md) | Do discards the {class} this call returns |

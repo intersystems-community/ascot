@@ -284,6 +284,33 @@ type_error_kinds! {
         suggestions: Suggestions,
         dynamic: DynamicGet,
     },
+    /// The code reads a class parameter from an object or a named class, as in `obj.#LIMIT` or
+    /// `##class(Demo.Config).#LIMIT`, and neither that class nor any superclass declares it. The
+    /// nearest declared names follow as suggestions. IRIS compiles the read and it gives `""` when
+    /// the code runs, unlike `..#LIMIT`, which IRIS refuses to compile. Spell the class parameter
+    /// as the class declares it, or declare it.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.MissingParameter
+    /// {
+    ///
+    /// Parameter LIMIT = 10;
+    ///
+    /// ClassMethod Read() As %String
+    /// {
+    ///     Quit ##class(Demo.MissingParameter).#LIMT //! A5306
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A5306"]
+    #[severity = Warning]
+    #[message = "Cannot find parameter '{mem}' in {cls}, so the read gives \"\"{suggestions}"]
+    CannotFindParameter {
+        cls: String,
+        mem: String,
+        suggestions: Suggestions,
+    },
     /// The value's declared class is abstract, and neither it nor any superclass declares the
     /// member. The nearest declared names follow as suggestions. When the code runs, the value is
     /// an instance of some subclass, which may have the member. IRIS compiles the reference and
@@ -382,6 +409,60 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Only the first superclass passes on its class type; the {class_type} class '{cls}' gives its members only"]
     LaterSuperclassClassType { cls: String, class_type: String },
+    /// A relationship names a class whose class type is not persistent. A relationship connects two
+    /// persistent objects, so IRIS refuses to compile the class: with `ERROR #5491` for a serial,
+    /// datatype, stream or literal class, and with `ERROR #5002` for a dynamic, index or view class.
+    /// Name a persistent class, or declare a property instead: `Property Home As Demo.Address`
+    /// embeds the serial object.
+    ///
+    /// ```objectscript
+    /// Class Demo.Address Extends %SerialObject
+    /// {
+    ///
+    /// Property City As %String;
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Person Extends %Persistent
+    /// {
+    ///
+    /// Relationship Home As Demo.Address [ Cardinality = one, Inverse = Residents ]; //! A5491
+    ///
+    /// }
+    /// ```
+    #[code = "A5491"]
+    #[severity = Error]
+    #[message = "A relationship's class must be persistent, and '{cls}' has class type {class_type}, which IRIS refuses (ERROR #{error})"]
+    RelationshipClassNotPersistent { cls: String, class_type: String, error: u16 },
+    /// A relationship names a class that has no class type, such as one that extends
+    /// `%RegisteredObject` or has no superclass. IRIS compiles it, but the documentation,
+    /// [Defining and Using Relationships](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=GOBJ_relationships),
+    /// says: "Relationships can only be defined for persistent classes." Of the class a
+    /// relationship names it says: "This must be a persistent class." Make the class persistent.
+    ///
+    /// ```objectscript
+    /// Class Demo.Invoice Extends %Persistent
+    /// {
+    ///
+    /// Relationship Lines As Demo.InvoiceLine [ Cardinality = many, Inverse = Invoice ]; //! A5713
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.InvoiceLine Extends %RegisteredObject
+    /// {
+    ///
+    /// Relationship Invoice As Demo.Invoice [ Cardinality = one, Inverse = Lines ];
+    ///
+    /// }
+    /// ```
+    #[code = "A5713"]
+    #[severity = Warning]
+    #[message = "The IRIS documentation says \"Relationships can only be defined for persistent classes\", and '{cls}' is not persistent"]
+    RelationshipClassNoClassType { cls: String },
     /// The class redeclares a method, property or class parameter that a superclass declares
     /// `[ Final ]`. IRIS refuses to compile the class (`ERROR #5272`). Remove the redeclaration, or
     /// drop `Final` from the superclass's member.
@@ -417,6 +498,46 @@ type_error_kinds! {
         name: String,
         cls: String,
     },
+    /// The code refers to a class, method, property or class parameter that is declared
+    /// `[ Deprecated ]`: its author asks that new code not use it, and may remove it. IRIS compiles
+    /// and runs the reference like any other. Use what the documentation of the class or member
+    /// names instead. A reference that stands in a deprecated class or member is not reported. A
+    /// member stays deprecated in a subclass that inherits it. An override without the keyword is
+    /// not deprecated, though its `##super` calls the deprecated method, and neither are the
+    /// members or the subclasses of a deprecated class.
+    ///
+    /// ```objectscript
+    /// Class Demo.Mailer Extends %RegisteredObject
+    /// {
+    ///
+    /// ClassMethod Send(address As %String) As %Boolean [ Deprecated ]
+    /// {
+    ///     Quit ..Deliver(address)
+    /// }
+    ///
+    /// ClassMethod Deliver(address As %String) As %Boolean
+    /// {
+    ///     Quit address [ "@"
+    /// }
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Welcome Extends %RegisteredObject
+    /// {
+    ///
+    /// ClassMethod Greet(address As %String) As %Boolean
+    /// {
+    ///     Quit ##class(Demo.Mailer).Send(address) //! A7318
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A7318"]
+    #[severity = Warning]
+    #[message = "{what} is deprecated"]
+    Deprecated { what: String },
     /// The method overrides one a superclass declares, but its formal arguments differ. It drops
     /// one, adds one without a default, or takes one differently (by value, `ByRef`, `Output`).
     /// IRIS compiles and runs the override. A caller that knows only the superclass passes the
@@ -1099,6 +1220,30 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "{what} is not documented, though IRIS compiles it"]
     UndocumentedSyntax { what: String },
+    /// A property's type is a class of the `%Collection` package, such as `%Collection.ListOfDT`.
+    /// The IRIS documentation,
+    /// [Defining Collection Properties](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=GOBJ_propcoll),
+    /// says: "Do not use the %Collection classes directly as the type of a property." IRIS uses
+    /// these classes for the collection it makes of a property declared `As list Of Type` or
+    /// `As array Of Type`. IRIS compiles the class, but the property is no collection: it is
+    /// empty in a new object, so `Colors.Insert` raises `<INVALID OREF>`, and `%Save` stores
+    /// nothing of a collection assigned to it. Declare the property `As list Of Type` or
+    /// `As array Of Type`.
+    ///
+    /// ```objectscript raises=<INVALID OREF> do ##class(Demo.Palette).%New().Colors.Insert("red")
+    /// Class Demo.Palette Extends %Persistent
+    /// {
+    ///
+    /// Property Colors As %Collection.ListOfDT; //! A1431
+    ///
+    /// Property Shades As list Of %String;
+    ///
+    /// }
+    /// ```
+    #[code = "A1431"]
+    #[severity = Error]
+    #[message = "The IRIS documentation forbids a %Collection class as a property's type: IRIS creates and saves no collection for '{cls}'; declare the property 'As list Of' or 'As array Of' a type"]
+    CollectionClassAsPropertyType { cls: String },
     /// A property's type carries a parameter the type class does not declare. The `( ... )` after
     /// the type sets property parameters, such as `MAXLEN` of `%String`. The name is misspelled, or
     /// it is a property keyword, which belongs in the `[ ... ]` list. IRIS refuses to compile the
@@ -1302,6 +1447,38 @@ type_error_kinds! {
         field: String,
         tables: String,
         suggestions: Suggestions,
+    },
+    /// A persistent class gives its table or a column a name that is an SQL reserved word, such as
+    /// `Check`, `Date`, `Group` or `User`. The table takes the class's short name, or its
+    /// `SqlTableName` instead, and a column takes the property's name, or its `SqlFieldName`
+    /// instead. IRIS compiles the class, but a statement that writes the name as it is fails to
+    /// prepare, with SQLCODE -1 or -12: `SELECT Date FROM Demo."Check"` fails where
+    /// `SELECT "Date" FROM Demo."Check"` works. A property without a column gets no warning: a
+    /// multidimensional one, a `Transient` or `Calculated` one that is not `SqlComputed`, and the
+    /// `many` or `children` side of a relationship. Give the table or column another name with
+    /// `SqlTableName` or `SqlFieldName`, or quote the name in every statement.
+    ///
+    /// ```objectscript
+    /// Class Demo.Check Extends %Persistent //! A4608
+    /// {
+    ///
+    /// Property Date As %Date; //! A4608
+    ///
+    /// Property Payee As %String [ SqlFieldName = To ]; //! A4608
+    ///
+    /// Property Amount As %Numeric;
+    ///
+    /// Property Signed As %Date [ SqlFieldName = SignedOn ];
+    ///
+    /// }
+    /// ```
+    #[code = "A4608"]
+    #[severity = Warning]
+    #[message = "{what} '{name}' is an SQL reserved word: SQL must quote it{advice}"]
+    SqlReservedName {
+        what: String,
+        name: String,
+        advice: String,
     },
     /// The label in `label.column` or `label.*` is neither a table of the statement nor an alias of
     /// one. A table given an alias goes by the alias alone. IRIS compiles the class or routine, and
@@ -2157,6 +2334,28 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Parameter '{name}' is a constant: it takes no arguments"]
     ParameterIsConstant { name: String },
+    /// The code reads a class parameter with `.#` on a string, as in `name.#LIMIT`. IRIS takes the
+    /// string as the name of the class to read from, and raises `<CLASS DOES NOT EXIST>` when no
+    /// class has that name. `$Parameter` says the same in the open: write
+    /// `$Parameter(name, "LIMIT")`, or `##class(Demo.Config).#LIMIT` when the class is fixed.
+    ///
+    /// ```objectscript
+    /// Class Demo.ParameterOfString
+    /// {
+    ///
+    /// Parameter LIMIT = 10;
+    ///
+    /// ClassMethod Read(name As %String) As %String
+    /// {
+    ///     Return name.#LIMIT //! A4172
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A4172"]
+    #[severity = Information]
+    #[message = "'.#' on a string reads a parameter of the class the string names: write $Parameter(class, \"NAME\")"]
+    ParameterOfString,
     /// The call passes no argument for a formal argument that has no default value and is not
     /// `Output`. IRIS compiles the call, but the formal argument is undefined in the callee.
     /// Reading it there raises `<UNDEFINED>` unless the callee tests `$Data` or reads it with
@@ -3206,8 +3405,9 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "Class '{name}' is also declared in {other_uri}"]
     DuplicateClassName { name: String, other_uri: String },
-    /// Two class methods or class queries marked `SqlProc` project a stored procedure under one
-    /// name in one schema. The name is `Class_Member`, or the member's `SqlName` instead, and a
+    /// Two class methods or class queries take one SQL name in one schema: a member marked
+    /// `SqlProc`, and a class query without it too, as in the second example, although SQL cannot
+    /// call that one. The name is `Class_Member`, or the member's `SqlName` instead, and a
     /// subclass projects each member it inherits as `Subclass_Member`. SQL ignores letter case in
     /// these names. IRIS refuses to compile the class (`ERROR #5083` in the example). When the two
     /// are in different classes, IRIS refuses the one it compiles second. When two methods of one
@@ -3218,6 +3418,13 @@ type_error_kinds! {
     /// In one class, the later declaration is marked, or the class's name when both are inherited.
     /// In two classes, both are marked. A member that may project no procedure is not counted, such
     /// as a method generator or a member of a class that is not in the workspace.
+    ///
+    /// Tables and views share names of their own. A persistent class takes its `SqlTableName`, else
+    /// its own name, for its table; a class query marked `SqlView` takes its `SqlViewName`, else
+    /// its own name, and a subclass takes each view it inherits again. IRIS refuses the class that
+    /// finds the name taken (`ERROR #5523` for its table, `ERROR #5521` for its view as in the
+    /// third example); compiling two classes together, it may accept both and project one view
+    /// only. The class's name is marked for its table or a view it inherits.
     ///
     /// ```objectscript
     /// Class Demo.Invoice
@@ -3235,9 +3442,38 @@ type_error_kinds! {
     ///
     /// }
     /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Shipment
+    /// {
+    ///
+    /// Query Pending() As %SQLQuery
+    /// {
+    /// SELECT 1 AS Parcels
+    /// }
+    ///
+    /// ClassMethod Waiting() As %Integer [ SqlName = Shipment_Pending, SqlProc ] //! A8823
+    /// {
+    ///     Quit 1
+    /// }
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Parcel Extends %Persistent
+    /// {
+    ///
+    /// Query Parcel() As %SQLQuery [ SqlView ] //! A8823
+    /// {
+    /// SELECT 1 AS Weight
+    /// }
+    ///
+    /// }
+    /// ```
     #[code = "A8823"]
     #[severity = Error]
-    #[message = "Stored procedure '{name}' is also projected from {kind} '{other}'"]
+    #[message = "The SQL name '{name}' is already taken by {kind} '{other}'"]
     SqlProcedureNameDuplicated { name: String, kind: SqlMemberKind, other: String },
     /// A method body, or an argument default in `{braces}`, does not parse. When the body does not
     /// parse, ascot checks nothing in it. IRIS refuses to compile the class
@@ -3783,10 +4019,11 @@ impl std::fmt::Display for SqlProcedureUse {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SqlMemberKind {
     Method,
     Query,
+    Class,
 }
 
 impl std::fmt::Display for SqlMemberKind {
@@ -3794,6 +4031,7 @@ impl std::fmt::Display for SqlMemberKind {
         f.write_str(match self {
             SqlMemberKind::Method => "method",
             SqlMemberKind::Query => "class query",
+            SqlMemberKind::Class => "class",
         })
     }
 }
@@ -4098,7 +4336,7 @@ impl TypeError {
             TypeErrorKind::SqlProcedureNameDuplicated { name, kind, other },
             range,
             projected
-                .map(|location| related(location, "Also projected here"))
+                .map(|location| related(location, "Taken here"))
                 .unwrap_or_default(),
         )
     }
