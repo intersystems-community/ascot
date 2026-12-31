@@ -1339,15 +1339,14 @@ impl<'a> WorkspaceEnv<'a> {
         }
     }
 
-    // IRIS 2026.2 looks for an unqualified class name (`Extends AbstractModel`, `##class(Date)`)
-    // in the referencing class's own package and its `Import`s, and nowhere else: a routine's
-    // in `User`. A name that more than one of them has is refused (see `AmbiguousClassName`).
-    // Returns the class meant, and the other packages' classes of that name.
-    fn class_name_matches(&self, name: &str, context: Option<&str>) -> (String, Vec<String>) {
-        let mut name = name.to_string();
-        normalize_class_name(&mut name);
-        if name.contains('.') {
-            return (name, vec![]);
+    // The classes a class name without a package (`Extends AbstractModel`, `##class(Date)`) can
+    // mean. IRIS 2026.2 looks in the referencing class's own package and its `Import`s, and
+    // nowhere else: a routine's in `User`. A name that more than one of them has is refused (see
+    // `AmbiguousClassName`). A name with a package is complete: an import does not extend
+    // `Sub.Thing` to `Pkg.Sub.Thing` (measured).
+    fn class_name_matches(&self, name: &str, context: Option<&str>) -> Vec<String> {
+        if name.contains('.') || name.starts_with('%') {
+            return vec![];
         }
         let mut packages = vec![];
         match context {
@@ -1365,16 +1364,17 @@ impl<'a> WorkspaceEnv<'a> {
             }
             None => packages.push("User".to_string()),
         }
-        let mut found = (packages.iter())
+        (packages.iter())
             .map(|package| format!("{package}.{name}"))
-            .filter(|candidate| self.class_exists(candidate));
-        let cls = found.next();
-        let others = found.collect();
-        (cls.unwrap_or(name), others)
+            .filter(|candidate| self.class_exists(candidate))
+            .collect()
     }
 
     pub(crate) fn qualify_class_name(&self, name: &str, context: Option<&str>) -> String {
-        self.class_name_matches(name, context).0
+        let mut name = name.to_string();
+        normalize_class_name(&mut name);
+        let mut matches = self.class_name_matches(&name, context).into_iter();
+        matches.next().unwrap_or(name)
     }
 
     // Qualifies the class name at `range` and reports it when it is ambiguous.
@@ -1384,16 +1384,17 @@ impl<'a> WorkspaceEnv<'a> {
         context: Option<&str>,
         range: bindings::Range,
     ) -> String {
-        let (cls, others) = self.class_name_matches(name, context);
-        if !others.is_empty() {
+        let matches = self.class_name_matches(name, context);
+        if matches.len() > 1 {
             let name = name.to_string();
-            let classes = format!("{cls}, {}", others.join(", "));
+            let classes = matches.join(", ");
             self.add_soft_error(
                 TypeErrorKind::AmbiguousClassName { name, classes }.into(),
                 range,
             );
         }
-        cls
+        let mut matches = matches.into_iter();
+        (matches.next()).unwrap_or_else(|| self.qualify_class_name(name, context))
     }
 
     // The `Import`s of the context, then of the ancestors it inherits them from. Finding the
