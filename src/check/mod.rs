@@ -5382,7 +5382,7 @@ fn check_property_or_parameter_declaration(
                 // An assignment converts any value to a datatype class, so it fits. A parameter
                 // keeps its value as written (measured on IRIS 2026.2): the literal's own type
                 // has to be the declared one, `0` and `1` being booleans too.
-                let source = (PowerTy::constant(literal).to_ty(&env.base)).unwrap_or_default();
+                let source = (PowerTy::constant(literal).to_ty(env.base)).unwrap_or_default();
                 let target = types::parameter_ty(&meta_type);
                 let boolean = Ty::from("%Library.Boolean");
                 let fits = target == Ty::Any
