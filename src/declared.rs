@@ -495,7 +495,7 @@ impl DeclaredClass {
 
     /// What a live instance would report for this class, or `None` if its source doesn't parse.
     pub fn to_class_info(&self, name: &str) -> Option<ClassInfo> {
-        let details = ClassDetails::try_from(self.source().as_str()).ok()?;
+        let details = self.source().parse::<ClassDetails>().ok()?;
         let mut info = ClassInfo::from(&details);
         info.name = name.to_string();
         info.storage = self.storage.clone();
