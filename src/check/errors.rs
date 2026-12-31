@@ -592,34 +592,42 @@ type_error_kinds! {
         cls: String,
         difference: OverrideDifference,
     },
-    /// The parameter redeclares one a superclass declares and writes another `As` type, or a type
-    /// where the superclass writes none. The superclass's methods read the parameter as the
-    /// superclass declares it and get this class's value. IRIS compiles the class. Write the
-    /// superclass's type or none: without one the parameter keeps the superclass's.
+    /// A subclass redeclares a class parameter of a superclass with a different `As` type, or with
+    /// a type where the superclass writes none. The superclass's methods read the parameter as the
+    /// superclass declares it, and get the subclass's value. IRIS compiles the class. In the
+    /// subclass, write the superclass's type or none: without one the parameter keeps it.
     ///
     /// ```objectscript compiles
-    /// Class Demo.OverrideParameterType Extends %Persistent
+    /// Class Demo.Shape
     /// {
     ///
-    /// Parameter READONLY As BOOLEAN = 1; //! A2764
+    /// Parameter SIDES As INTEGER = 0;
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.Square Extends Demo.Shape
+    /// {
+    ///
+    /// Parameter SIDES As STRING = "four"; //! A2764
     ///
     /// }
     /// ```
     #[code = "A2764"]
     #[severity = Warning]
-    #[message = "Parameter '{name}' has type {has}, unlike in {cls}{declares}"]
+    #[message = "Parameter '{name}' is declared As {has} here, but {declares} in superclass {cls}"]
     OverrideParameterType {
         name: String,
-        cls: String,
         has: String,
-        declares: Detail,
+        declares: String,
+        cls: String,
     },
-    /// The parameter's value is not what its `As` type holds, written here or inherited: `STRING`,
-    /// `CLASSNAME` and `COSEXPRESSION` take a string in quotes, `INTEGER` digits with at most a
-    /// minus sign before them, and `BOOLEAN` `0` or `1`. A value in braces, which IRIS computes
-    /// when it compiles the class, is not checked. IRIS compiles the class and keeps the value as
-    /// written, `1E3` as those three characters, so code that reads the parameter gets a value of
-    /// another type than the declaration promises. Change the value or the type.
+    /// The value of a class parameter does not fit its `As` type, written on the parameter or
+    /// inherited from a superclass. The message gives the type as declared, the ObjectScript type
+    /// that stands for, and the value's type. IRIS compiles the class and keeps the value as
+    /// written, so code that reads the parameter gets a value of another type than the declaration
+    /// promises. Change the value or the type.
     ///
     /// ```objectscript compiles
     /// Class Demo.ParameterValueType Extends %RegisteredObject
@@ -627,18 +635,17 @@ type_error_kinds! {
     ///
     /// Parameter LIMIT As INTEGER = "ten"; //! A5127
     ///
-    /// Parameter TITLE As STRING = 5; //! A5127
-    ///
     /// }
     /// ```
     #[code = "A5127"]
     #[severity = Warning]
-    #[message = "Parameter '{name}' is {meta_type}, but its value {value} is not {wanted}"]
+    #[message = "Parameter '{name}' is declared As {meta_type} ({target}), but its value {value} is {source}"]
     ParameterValueType {
         name: String,
         meta_type: String,
+        target: Ty,
         value: String,
-        wanted: &'static str,
+        source: Ty,
     },
     /// A parameter declared `As COSEXPRESSION` holds an ObjectScript expression in quotes, which
     /// IRIS runs each time the parameter is read. This one has no value, an empty one, or one in

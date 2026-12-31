@@ -5322,11 +5322,12 @@ fn check_property_or_parameter_declaration(
         MemberKindSpecificDetails::Parameter { default, as_type } => {
             let name = &member.name.it;
             let mut declared = (env.base.inherited::<Parameters>(class_name, name))
-                .map(|found| (found.origin, found.member.ty.t))
-                .peekable();
-            let nearest = declared.peek().map(|(cls, _)| cls.clone());
-            // The nearest type a superclass writes, which a declaration without one keeps.
-            let inherited = declared.find_map(|(cls, declares)| Some((cls, declares?)));
+                .map(|found| (found.origin, found.member.ty.t));
+            let nearest = declared.next();
+            // A declaration without a type keeps the nearest one a superclass writes.
+            let superclass = (nearest.clone().into_iter().chain(declared))
+                .find(|(_, declares)| declares.is_some())
+                .or(nearest);
             if let Some(meta_type) = as_type
                 && !contains_ci(PARAMETER_TYPE_KEYWORDS, meta_type)
             {
@@ -5338,26 +5339,27 @@ fn check_property_or_parameter_declaration(
                     .at(member.range)
                     .into(),
                 );
-            } else if let Some(has) = as_type
-                && let Some(nearest) = nearest
-                && !matches!(&inherited, Some((_, declares)) if declares.eq_ignore_ascii_case(has))
+            } else if let (Some(has), Some((cls, declares))) = (as_type, &superclass)
+                && !(declares.as_ref()).is_some_and(|declares| declares.eq_ignore_ascii_case(has))
             {
-                let (cls, declares) = match inherited.clone() {
-                    Some((cls, declares)) => (cls, Some(declares)),
-                    None => (nearest, None),
+                let declares = match declares {
+                    Some(declares) => format!("As {declares}"),
+                    None => "without a type".to_string(),
                 };
                 diagnostics.push(
                     TypeErrorKind::OverrideParameterType {
                         name: name.clone(),
-                        cls,
                         has: has.clone(),
-                        declares: Detail(declares),
+                        declares,
+                        cls: cls.clone(),
                     }
                     .at(member.name.range)
                     .into(),
                 );
             }
-            let meta_type = as_type.clone().or(inherited.map(|(_, declares)| declares));
+            let meta_type = as_type
+                .clone()
+                .or(superclass.and_then(|(_, declares)| declares));
             // Measured on IRIS 2026.2: the class does not compile (#1054).
             let no_expression = |value: &WithRange<String>| {
                 value.it.starts_with('{') || value.it.trim_matches(['"', ' ']).is_empty()
@@ -5373,28 +5375,27 @@ fn check_property_or_parameter_declaration(
                         .at(range)
                         .into(),
                 );
-            } else if let (Some(meta_type), Some(value)) = (meta_type, default) {
-                // Measured on IRIS 2026.2: the value is kept as written, `1E3` and `+5` too.
-                let digits = value.it.strip_prefix('-').unwrap_or(&value.it);
-                let integer = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
-                let unquoted = (!value.it.starts_with('"')).then_some("a quoted string");
-                let meta_type = meta_type.to_uppercase();
-                // What the InterSystems language server takes for each type.
-                let wanted = match meta_type.as_str() {
-                    // IRIS computes it when it compiles the class.
-                    _ if value.it.starts_with('{') => None,
-                    "STRING" | "CLASSNAME" | "COSEXPRESSION" => unquoted,
-                    "INTEGER" => (!integer).then_some("an integer"),
-                    "BOOLEAN" => (!matches!(&*value.it, "0" | "1")).then_some("0 or 1"),
-                    _ => None,
-                };
-                if let Some(wanted) = wanted {
+            } else if let (Some(meta_type), Some(value)) = (meta_type, default)
+                && let digits = value.it.strip_prefix('-').unwrap_or(&value.it)
+                && let Some(literal) = Const::from_literal(digits)
+            {
+                // An assignment converts any value to a datatype class, so it fits. A parameter
+                // keeps its value as written (measured on IRIS 2026.2): the literal's own type
+                // has to be the declared one, `0` and `1` being booleans too.
+                let source = (PowerTy::constant(literal).to_ty(&env.base)).unwrap_or_default();
+                let target = types::parameter_ty(&meta_type);
+                let boolean = Ty::from("%Library.Boolean");
+                let fits = target == Ty::Any
+                    || source == target
+                    || (target == boolean && matches!(&*value.it, "0" | "1"));
+                if !fits {
                     diagnostics.push(
                         TypeErrorKind::ParameterValueType {
                             name: name.clone(),
-                            meta_type,
+                            meta_type: meta_type.to_uppercase(),
+                            target,
                             value: value.it.clone(),
-                            wanted,
+                            source,
                         }
                         .at(value.range)
                         .into(),
