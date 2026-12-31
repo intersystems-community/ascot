@@ -819,6 +819,7 @@ impl TryFrom<&str> for ClassDetails {
             }
         }
         if unpackaged {
+            // Class Definitions, Top Level Class Syntax: "package (required) is a valid package name".
             let what = "A class name without a package".to_string();
             undocumented.push(WithRange::new(what, name.range));
         }
