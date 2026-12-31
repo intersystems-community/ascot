@@ -1343,7 +1343,7 @@ impl<'a> WorkspaceEnv<'a> {
     // in the referencing class's own package and its `Import`s, and nowhere else: a routine's
     // in `User`. A name that more than one of them has is refused (see `AmbiguousClassName`).
     // Returns the class meant, and the other packages' classes of that name.
-    fn qualify_class(&self, name: &str, context: Option<&str>) -> (String, Vec<String>) {
+    fn class_name_matches(&self, name: &str, context: Option<&str>) -> (String, Vec<String>) {
         let mut name = name.to_string();
         normalize_class_name(&mut name);
         if name.contains('.') {
@@ -1374,17 +1374,17 @@ impl<'a> WorkspaceEnv<'a> {
     }
 
     pub(crate) fn qualify_class_name(&self, name: &str, context: Option<&str>) -> String {
-        self.qualify_class(name, context).0
+        self.class_name_matches(name, context).0
     }
 
-    // The class a name written at `range` means, with a report when it is ambiguous.
-    pub(crate) fn written_class(
+    // Qualifies the class name at `range` and reports it when it is ambiguous.
+    pub(crate) fn check_class_name(
         &self,
         name: &str,
         context: Option<&str>,
         range: bindings::Range,
     ) -> String {
-        let (cls, others) = self.qualify_class(name, context);
+        let (cls, others) = self.class_name_matches(name, context);
         if !others.is_empty() {
             let name = name.to_string();
             let classes = format!("{cls}, {}", others.join(", "));
@@ -2381,10 +2381,10 @@ impl<'a> CodeEnv<'a> {
             .qualify_class_name(name, self.this.map(|this| this.name.as_str()))
     }
 
-    pub(crate) fn written_class(&self, name: &str, range: bindings::Range) -> String {
+    pub(crate) fn check_class_name(&self, name: &str, range: bindings::Range) -> String {
         self.base
             .base
-            .written_class(name, self.this.map(|this| this.name.as_str()), range)
+            .check_class_name(name, self.this.map(|this| this.name.as_str()), range)
     }
 
     // The labels of a brace-delimited body on top of the enclosing ones; a nested label shadows
