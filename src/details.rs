@@ -749,10 +749,10 @@ impl ClassDetails {
     }
 }
 
-impl TryFrom<&str> for ClassDetails {
-    type Error = tygr::Error;
+impl std::str::FromStr for ClassDetails {
+    type Err = tygr::Error;
 
-    fn try_from(src: &str) -> Result<ClassDetails, Self::Error> {
+    fn from_str(src: &str) -> Result<ClassDetails, Self::Err> {
         let cls = cos::ClassDefinition::parse(src)?;
         let olc = OLC::new(src);
         let gaps = std::iter::once(&cls.gap_start).chain(cls.directives.iter().map(|d| d.gap()));
