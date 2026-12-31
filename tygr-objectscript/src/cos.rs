@@ -2690,9 +2690,9 @@ pub enum ClassKeyword {
     ClassType(Valued<StringEqCI!("ClassType"), Either<ClassType, StringEq!("\"\"")>>),
     ClientDataType(Valued<StringEqCI!("ClientDataType"), KeywordValue>),
     ClientName(Valued<StringEqCI!("ClientName"), KeywordText>),
-    CompileAfter(Valued<StringEqCI!("CompileAfter"), KeywordValue>),
+    CompileAfter(Valued<StringEqCI!("CompileAfter"), ClassList>),
     DdlAllowed(Flag<StringEqCI!("DdlAllowed")>),
-    DependsOn(Valued<StringEqCI!("DependsOn"), KeywordValue>),
+    DependsOn(Valued<StringEqCI!("DependsOn"), ClassList>),
     Deprecated(Flag<StringEqCI!("Deprecated")>),
     Final(Flag<StringEqCI!("Final")>),
     GeneratedBy(Valued<StringEqCI!("GeneratedBy"), KeywordText>),
@@ -3024,7 +3024,7 @@ pub struct ForeignKey {
     pub name: QuotableClassMemberName,
     key_props: FKKeyProps,
     refs_keyword: Raw<(Space1, StringEqCI!("References"), Space1)>,
-    ref_class: ClassName,
+    pub ref_class: Ranged<ClassName>,
     ref_index: Option<RefIndex>,
     pub keywords: Option<KeywordList<FailableKeyword<ForeignKeyKeyword>>>,
     semicolon: Raw<(Space, StringEq!(";"))>,
@@ -3067,6 +3067,10 @@ impl Index {
                 .chain(properties.rest.iter().map(|(_, property)| property))
                 .collect(),
         })
+    }
+
+    pub fn index_class(&self) -> Option<&Type> {
+        self.on_clause.as_ref()?.index_class.as_deref()
     }
 }
 
@@ -3445,7 +3449,7 @@ pub struct Parameter {
 pub struct Projection {
     keyword: Raw<(StringEqCI!("Projection"), Space1)>,
     pub name: QuotableClassMemberName,
-    as_type: Option<As<Type>>,
+    pub as_type: Option<As<Type>>,
     pub keywords: Option<KeywordList<FailableKeyword<ProjectionKeyword>>>,
     semicolon: Raw<(Space, StringEq!(";"))>,
 }
