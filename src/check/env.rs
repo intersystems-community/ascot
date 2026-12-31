@@ -53,6 +53,8 @@ pub(crate) trait Namespace {
     type Ty: ClassNames + Default;
     // Where its members are declared.
     const NS: MemberNs;
+    // Measured on IRIS 2026.2: a missing one reads as `""` instead of failing.
+    const MISSING_IS_EMPTY: bool = false;
     // The type of a member a workspace class declares, and whether it's instance-only.
     fn declared(member: &WithRange<MemberDetails>, uri: &str) -> Option<(Self::Ty, bool)>;
     // Likewise for one IRIS reports, corrected by the mask.
@@ -73,7 +75,9 @@ pub(crate) trait Namespace {
     }
 }
 
-pub(crate) struct Parameters;
+// `..#NAME` is resolved when the class compiles; `x.#NAME` when it runs, as `$Parameter` is.
+pub(crate) struct Parameters<const AT_RUN: bool = false>;
+pub(crate) type RunParameters = Parameters<true>;
 pub(crate) struct Properties<A>(PhantomData<A>);
 pub(crate) struct Methods;
 
@@ -112,9 +116,10 @@ fn serves(hook: &TyProcedure, name_arg: usize, mem: &str) -> bool {
     .is_none_or(|pattern| crate::check::pattern::matches(&pattern, mem) != Some(false))
 }
 
-impl Namespace for Parameters {
+impl<const AT_RUN: bool> Namespace for Parameters<AT_RUN> {
     type Ty = Ty;
     const NS: MemberNs = MemberNs::Parameter;
+    const MISSING_IS_EMPTY: bool = AT_RUN;
 
     fn declared(member: &WithRange<MemberDetails>, _: &str) -> Option<(Ty, bool)> {
         let MemberKindSpecificDetails::Parameter { ty, .. } = &member.kind else {
@@ -1053,6 +1058,13 @@ impl<'a> WorkspaceEnv<'a> {
             // `##class(X)` names X itself, not some subclass's instance: what it lacks is missing.
             if obj.is_ins() && self.is_abstract(obj.name()) {
                 TypeErrorKind::CannotFindMemberOnAbstract {
+                    cls: obj.to_string(),
+                    mem,
+                    suggestions: Suggestions(suggestions),
+                }
+                .into()
+            } else if N::MISSING_IS_EMPTY {
+                TypeErrorKind::CannotFindParameter {
                     cls: obj.to_string(),
                     mem,
                     suggestions: Suggestions(suggestions),
