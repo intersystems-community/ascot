@@ -87,8 +87,9 @@ pub(crate) trait Resolver {
     fn schemas(&self, _: usize) -> Vec<String> {
         vec!["SQLUser".to_string()]
     }
-    fn table(&self, schema: &str, table: &str) -> Lookup<Option<Columns>>;
-    fn procedure(&self, schema: &str, name: &str) -> Lookup<Option<ProcInfo>>;
+    // Each as named at the range.
+    fn table(&self, schema: &str, table: &str, at: &Range<usize>) -> Lookup<Option<Columns>>;
+    fn procedure(&self, schema: &str, name: &str, at: &Range<usize>) -> Lookup<Option<ProcInfo>>;
     // The tables, or the stored procedures, the workspace projects, each with its schema.
     fn names(&self, _procedures: bool) -> Vec<(String, String)> {
         vec![]
@@ -731,7 +732,7 @@ mod tests {
     struct Mock(std::cell::RefCell<Vec<String>>);
 
     impl Resolver for Mock {
-        fn table(&self, schema: &str, table: &str) -> Lookup<Option<Columns>> {
+        fn table(&self, schema: &str, table: &str, _: &Range<usize>) -> Lookup<Option<Columns>> {
             let columns = |names: &[&str]| {
                 Some(Columns {
                     names: names.iter().map(|n| n.to_string()).collect(),
@@ -746,17 +747,19 @@ mod tests {
             }
         }
 
-        fn procedure(&self, _: &str, name: &str) -> Lookup<Option<ProcInfo>> {
+        fn procedure(&self, _: &str, name: &str, _: &Range<usize>) -> Lookup<Option<ProcInfo>> {
             match name.to_ascii_uppercase().as_str() {
                 "T_COUNT" => Lookup::Found(Some(ProcInfo {
                     is_query: false,
                     takes: 0,
                     variadic: false,
+                    member: Default::default(),
                 })),
                 "T_BYNAME" => Lookup::Found(Some(ProcInfo {
                     is_query: true,
                     takes: 1,
                     variadic: false,
+                    member: Default::default(),
                 })),
                 _ => Lookup::Missing,
             }
