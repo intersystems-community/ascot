@@ -804,7 +804,7 @@ impl WorkspaceStruct {
         let details = doc
             .details
             .get_or_insert_with(|| match kind {
-                DocKind::Cls => ClassDetails::try_from(text)
+                DocKind::Cls => (text.parse::<ClassDetails>())
                     .map(|details| DocDetails::Cls(Arc::new(details), None))
                     .map_err(syntax_error),
                 DocKind::Rtn => {
@@ -3179,10 +3179,9 @@ SELECT 1
 
     #[test]
     fn a_class_declaration_is_read_whole() {
-        let details = ClassDetails::try_from(
-            "/// Doc\nClass T.K Extends (%Persistent, %XML.Adaptor) [ Abstract, ClassType = persistent, ClientName = TK, CompileAfter = (A.B, C.D), DdlAllowed, Deprecated, Final, Inheritance = right, Language = tsql, Not NoExtent, Owner = _SYSTEM, Not ProcedureBlock, PropertyClass = (P.Q, R.S), SqlTableName = T_K, System = 3, Bogus, ClassType = Persistent, Inheritance = middle, CompileAfter = , Finalfoo, Abstract = 0 ]\n{\n}\n",
-        )
-        .unwrap();
+        let details: ClassDetails = "/// Doc\nClass T.K Extends (%Persistent, %XML.Adaptor) [ Abstract, ClassType = persistent, ClientName = TK, CompileAfter = (A.B, C.D), DdlAllowed, Deprecated, Final, Inheritance = right, Language = tsql, Not NoExtent, Owner = _SYSTEM, Not ProcedureBlock, PropertyClass = (P.Q, R.S), SqlTableName = T_K, System = 3, Bogus, ClassType = Persistent, Inheritance = middle, CompileAfter = , Finalfoo, Abstract = 0 ]\n{\n}\n"
+            .parse()
+            .unwrap();
         let k = &details.keywords;
         assert!(k.deprecated);
         assert_eq!(k.class_type, Some(Some(bindings::ClassType::Persistent)));
@@ -3210,10 +3209,9 @@ SELECT 1
 
     #[test]
     fn an_index_declaration_is_read_whole() {
-        let details = ClassDetails::try_from(
-            "Class T.I Extends %Persistent\n{\nProperty Name As %String;\nProperty Age As %Integer;\nProperty Tags As list Of %String;\nIndex Full On (Name As Exact, Tags(ELEMENTS)) [ Data = (Name, Age), Condition = {Age > 5}, SqlName = FULL_IDX, Internal, Unique, Type = bitslice ];\nIndex Ext [ Extent ];\n}\n",
-        )
-        .unwrap();
+        let details: ClassDetails = "Class T.I Extends %Persistent\n{\nProperty Name As %String;\nProperty Age As %Integer;\nProperty Tags As list Of %String;\nIndex Full On (Name As Exact, Tags(ELEMENTS)) [ Data = (Name, Age), Condition = {Age > 5}, SqlName = FULL_IDX, Internal, Unique, Type = bitslice ];\nIndex Ext [ Extent ];\n}\n"
+            .parse()
+            .unwrap();
         let bindings::MemberKind::Index(full) =
             bindings::MemberInfo::from(details.member(details::MemberNs::Index, "Full").unwrap())
                 .kind
