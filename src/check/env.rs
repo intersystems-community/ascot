@@ -1339,19 +1339,20 @@ impl<'a> WorkspaceEnv<'a> {
         }
     }
 
-    // The classes a class name without a package (`Extends AbstractModel`, `##class(Date)`) can
-    // mean. IRIS 2026.2 looks in the referencing class's own package and its `Import`s, and
-    // nowhere else: a routine's in `User`. A name that more than one of them has is refused (see
-    // `AmbiguousClassName`). A name with a package means itself, and so does `%Name`, short
-    // for `%Library.Name`: an import does not extend `Sub.Thing` to `Pkg.Sub.Thing` (measured).
-    fn class_name_matches(&self, name: &str, context: Option<&str>) -> Vec<String> {
+    // The full names `name` can stand for. A name with a package is complete, and `%Name` is
+    // `%Library.Name`. Any other is looked for in the referencing class's own package and its
+    // `Import`s, a routine's in `User`, and nowhere else: an import does not extend `Sub.Thing`
+    // to `Pkg.Sub.Thing` (measured on IRIS 2026.2).
+    fn complete_class_name(
+        &self,
+        name: &str,
+        context: Option<&str>,
+    ) -> impl Iterator<Item = String> {
         let mut name = name.to_string();
         normalize_class_name(&mut name);
-        if name.contains('.') {
-            return vec![name];
-        }
         let mut packages = vec![];
         match context {
+            _ if name.contains('.') => {}
             Some(context) => {
                 packages.extend(
                     context
@@ -1366,35 +1367,46 @@ impl<'a> WorkspaceEnv<'a> {
             }
             None => packages.push("User".to_string()),
         }
-        (packages.iter())
-            .map(|package| format!("{package}.{name}"))
-            .filter(|candidate| self.class_exists(candidate))
-            .collect()
+        let complete = name.contains('.').then(|| name.clone());
+        let completed = packages
+            .into_iter()
+            .map(move |package| format!("{package}.{name}"));
+        complete.into_iter().chain(completed)
     }
 
     pub(crate) fn qualify_class_name(&self, name: &str, context: Option<&str>) -> String {
-        let mut matches = self.class_name_matches(name, context).into_iter();
-        matches.next().unwrap_or_else(|| name.to_string())
+        // A complete name means itself, whether or not the class is known.
+        let complete = name.contains('.') || name.starts_with('%');
+        (self.complete_class_name(name, context))
+            .find(|cls| complete || self.class_exists(cls))
+            .unwrap_or_else(|| name.to_string())
     }
 
-    // Qualifies the class name at `range` and reports it when it is ambiguous.
+    // Qualifies the class name at `range`. IRIS refuses a name that more than one package in
+    // scope has; a class whose lookup failed is not counted.
     pub(crate) fn check_class_name(
         &self,
         name: &str,
         context: Option<&str>,
         range: bindings::Range,
     ) -> String {
-        let matches = self.class_name_matches(name, context);
-        if matches.len() > 1 {
+        let classes: Vec<String> = (self.complete_class_name(name, context))
+            .filter(|cls| {
+                matches!(
+                    self.resolve(cls),
+                    Some(Class::Workspace(..) | Class::Iris(_))
+                )
+            })
+            .collect();
+        if classes.len() > 1 {
             let name = name.to_string();
-            let classes = matches.join(", ");
+            let classes = classes.join(", ");
             self.add_soft_error(
                 TypeErrorKind::AmbiguousClassName { name, classes }.into(),
                 range,
             );
         }
-        let mut matches = matches.into_iter();
-        matches.next().unwrap_or_else(|| name.to_string())
+        self.qualify_class_name(name, context)
     }
 
     // The `Import`s of the context, then of the ancestors it inherits them from. Finding the
