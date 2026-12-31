@@ -273,7 +273,7 @@ pub trait IrisContext: Send + Sync {
     fn get_inc(&self, name: &str) -> Result<Option<bindings::Source>, String>;
     fn get_rtn(&self, name: &str) -> Result<Option<bindings::RoutineInfo>, String>;
     /// The name of the namespace the context describes, when it has one.
-    fn namespace(&self) -> Option<String> {
+    fn default_namespace(&self) -> Option<String> {
         None
     }
     /// Whether the classes come with their SQL names (`SqlTableName`, `SqlFieldName`, `SqlProc`,
@@ -325,8 +325,8 @@ impl<T: IrisContext + ?Sized> IrisContext for std::sync::Arc<T> {
         (**self).get_rtn(name)
     }
 
-    fn namespace(&self) -> Option<String> {
-        (**self).namespace()
+    fn default_namespace(&self) -> Option<String> {
+        (**self).default_namespace()
     }
 
     fn sql_names_declared(&self) -> bool {
@@ -1156,8 +1156,8 @@ impl IrisContext for Chain {
     }
 
     // Sources of different namespaces describe none.
-    fn namespace(&self) -> Option<String> {
-        let mut names = self.0.iter().map(|source| source.namespace());
+    fn default_namespace(&self) -> Option<String> {
+        let mut names = self.0.iter().map(|source| source.default_namespace());
         let first = names.next()??;
         names
             .all(|name| name.as_ref() == Some(&first))

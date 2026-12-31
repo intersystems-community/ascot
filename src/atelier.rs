@@ -87,7 +87,7 @@ pub trait Atelier: Send + Sync {
         None
     }
     /// The namespace the requests go to, if the host says.
-    fn namespace(&self) -> Option<String> {
+    fn default_namespace(&self) -> Option<String> {
         None
     }
 }
@@ -155,8 +155,8 @@ impl IrisContext for AtelierContext {
         self.include(name, false)
     }
 
-    fn namespace(&self) -> Option<String> {
-        self.atelier.namespace()
+    fn default_namespace(&self) -> Option<String> {
+        self.atelier.default_namespace()
     }
 
     fn sql_names_declared(&self) -> bool {

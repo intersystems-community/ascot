@@ -167,7 +167,7 @@ impl Drop for RawAtelier {
 }
 
 impl Atelier for RawAtelier {
-    fn namespace(&self) -> Option<String> {
+    fn default_namespace(&self) -> Option<String> {
         Some(self.namespace.clone())
     }
 

@@ -84,7 +84,7 @@ impl IrisContext for Declarations {
         Ok(self.routines.get(name).cloned())
     }
 
-    fn namespace(&self) -> Option<String> {
+    fn default_namespace(&self) -> Option<String> {
         Some(self.namespace.clone())
     }
 

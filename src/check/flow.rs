@@ -1064,7 +1064,7 @@ impl<'a> Flow<'a> {
     // environment's own. Measured: IRIS upper-cases the name, and an empty one switches nowhere.
     pub(crate) fn switch_namespace(&mut self, name: &PowerTy) -> Result<(), QuasiTypeError> {
         let iris = self.shared.env.workspace.iris.as_ref();
-        let entry = iris.and_then(|iris| iris.namespace());
+        let entry = iris.and_then(|iris| iris.default_namespace());
         let bindings = self.bindings()?;
         match name.as_const().map(|name| name.as_string().to_uppercase()) {
             Some(name) if name.is_empty() => {}
