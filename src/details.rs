@@ -175,7 +175,7 @@ impl MemberNs {
     // named `X`, and IRIS compiles a same-named method beside it.
     pub(crate) fn of(kind: &MemberKindSpecificDetails) -> Self {
         match kind {
-            MemberKindSpecificDetails::Parameter { .. } => Self::Parameter,
+            MemberKindSpecificDetails::Parameter(_) => Self::Parameter,
             MemberKindSpecificDetails::Property { .. } => Self::Property,
             MemberKindSpecificDetails::MethodOrClassMethod(..)
             | MemberKindSpecificDetails::ClientMethod => Self::Method,
@@ -294,6 +294,13 @@ pub struct IndexKey {
     pub collation: Option<String>,
 }
 
+// A parameter as written.
+#[derive(Clone, Default)]
+pub struct ParameterDetails {
+    pub as_type: Option<cos::ParameterType>,
+    pub default: Option<WithRange<cos::ParameterValue>>,
+}
+
 pub enum MemberKindSpecificDetails {
     MethodOrClassMethod(Box<MethodDetails>),
     Property {
@@ -313,11 +320,7 @@ pub enum MemberKindSpecificDetails {
         // A relationship's; `None` for a property.
         cardinality: Option<bindings::Cardinality>,
     },
-    // As written: the value's text and the `As` keyword.
-    Parameter {
-        default: Option<WithRange<String>>,
-        as_type: Option<String>,
-    },
+    Parameter(ParameterDetails),
     ClientMethod,
     ForeignKey,
     Index(IndexDetails),
@@ -976,11 +979,11 @@ fn process_member(
             )
         }
         cos::Member::Parameter(parameter) => {
-            let default = parameter.default.as_deref();
-            MemberKindSpecificDetails::Parameter {
-                default: default.map(|v| WithRange::new(v.print(), olc.range(v))),
-                as_type: parameter.as_type.as_deref().map(Print::print),
-            }
+            let default = parameter.default.map(|v| (olc.range(&v.prefixed), v.prefixed));
+            MemberKindSpecificDetails::Parameter(ParameterDetails {
+                default: default.map(|(range, v)| WithRange::new(v.into_inner(), range)),
+                as_type: parameter.as_type.map(|t| t.ann),
+            })
         }
         cos::Member::Projection(_) => MemberKindSpecificDetails::Projection,
         cos::Member::Property(property) => match property {

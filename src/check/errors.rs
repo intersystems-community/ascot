@@ -625,9 +625,9 @@ type_error_kinds! {
     },
     /// The value of a class parameter does not fit its `As` type, written on the parameter or
     /// inherited from a superclass. The message gives the type as declared, the ObjectScript type
-    /// that stands for, and the value's type. IRIS compiles the class and keeps the value as
-    /// written, so code that reads the parameter gets a value of another type than the declaration
-    /// promises. Change the value or the type.
+    /// that stands for, and what the value is. IRIS compiles the class and keeps the value as
+    /// written, so `+5`, `5.0` and `"5"` are no integers, and code that reads the parameter gets
+    /// a value of another type than the declaration promises. Change the value or the type.
     ///
     /// ```objectscript compiles
     /// Class Demo.ParameterValueType Extends %RegisteredObject
@@ -645,7 +645,7 @@ type_error_kinds! {
         meta_type: String,
         target: Ty,
         value: String,
-        source: Ty,
+        source: &'static str,
     },
     /// A parameter declared `As COSEXPRESSION` holds an ObjectScript expression in quotes, which
     /// IRIS runs each time the parameter is read. This one has no value, an empty one, or one in

@@ -19,7 +19,7 @@ use std::{
     ops::Deref,
 };
 
-use tygr::OLC;
+use tygr::{OLC, Parse, Print};
 
 use crate::bindings::{InlayHint, MemberKind, ParameterInfo, RefMode};
 use crate::check::errors::*;
@@ -27,11 +27,12 @@ use crate::check::flow::{Flow, Join, OutputCell};
 use crate::check::types::*;
 pub use crate::details::Positions;
 use crate::details::{
-    MemberDetails, MemberKindSpecificDetails, MemberNs, RoutineElementDetails, WithRange,
+    MemberDetails, MemberKindSpecificDetails, MemberNs, ParameterDetails, RoutineElementDetails,
+    WithRange,
 };
 use crate::diagnostic_filter::Place;
 use crate::{
-    Definitions, DocKind, MacroDefinitions, Name, SourceMap, WorkspaceStruct, bindings,
+    Definitions, DocKind, MacroDefinitions, Name, SourceMap, WorkspaceStruct, bindings, cos,
     format::{Finding, Span},
     macro_expand::Fidelity,
 };
@@ -118,22 +119,28 @@ fn serves(hook: &TyProcedure, name_arg: usize, mem: &str) -> bool {
 
 // A parameter is held as written; `parameter_ty` types a read of it.
 impl<const AT_RUN: bool> Namespace for Parameters<AT_RUN> {
-    type Ty = ParameterInfo;
+    type Ty = ParameterDetails;
     const NS: MemberNs = MemberNs::Parameter;
     const MISSING_IS_EMPTY: bool = AT_RUN;
 
-    fn declared(member: &WithRange<MemberDetails>, _: &str) -> Option<(ParameterInfo, bool)> {
-        match MemberKind::from(&member.kind) {
-            MemberKind::Parameter(p) => Some((p, false)),
+    fn declared(member: &WithRange<MemberDetails>, _: &str) -> Option<(ParameterDetails, bool)> {
+        match &member.kind {
+            MemberKindSpecificDetails::Parameter(p) => Some((p.clone(), false)),
             _ => None,
         }
     }
 
-    fn reported(member: bindings::MemberInfo) -> Option<(ParameterInfo, bool)> {
-        match member.kind {
-            MemberKind::Parameter(p) => Some((p, false)),
-            _ => None,
-        }
+    // The one place a reported parameter's text becomes the grammar's type and value.
+    fn reported(member: bindings::MemberInfo) -> Option<(ParameterDetails, bool)> {
+        let MemberKind::Parameter(ParameterInfo { t, v }) = member.kind else {
+            return None;
+        };
+        let parameter = ParameterDetails {
+            as_type: t.and_then(|t| <cos::ParameterType>::parse(&t).ok()),
+            default: (v.and_then(|v| <cos::ParameterValue>::parse(&v).ok()))
+                .map(|v| WithRange::new(v, Default::default())),
+        };
+        Some((parameter, false))
     }
 }
 
@@ -1135,9 +1142,9 @@ impl<'a> WorkspaceEnv<'a> {
             .find_map(|(_, resolved)| match &resolved {
                 Some(Class::Workspace(_, details)) => {
                     match &details.member(MemberNs::Parameter, param)?.kind {
-                        crate::details::MemberKindSpecificDetails::Parameter {
-                            default, ..
-                        } => Some(default.as_ref().map(|v| v.it.clone())),
+                        MemberKindSpecificDetails::Parameter(p) => {
+                            Some(p.default.as_ref().map(|v| v.it.print()))
+                        }
                         _ => None,
                     }
                 }

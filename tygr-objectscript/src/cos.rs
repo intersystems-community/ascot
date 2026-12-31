@@ -37,10 +37,10 @@ char_class!(
     |ch| ch.is_whitespace() && ch != '\n'
 );
 
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 pub struct Digits(StringOf1<IsNumeric>);
 
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 pub struct Exponential {
     sign: StringEqCI!("E"),
     plus_minus: Option<PlusMinus>,
@@ -1736,7 +1736,7 @@ pub struct ReadTimeout {
     pub timeout: Expr,
 }
 
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 pub enum PlusMinus {
     Plus(StringEq!("+")),
     Minus(StringEq!("-")),
@@ -1985,9 +1985,9 @@ char_class!(pub IsLetterOrNumber, "letter or number", |c| c
     .is_ascii_alphanumeric());
 
 // https://docs.intersystems.com/iris20262/csp/docbook/DocBook.UI.Page.cls?KEY=RCOS_appx_identifiers#RCOS_appx_identifiers_class_members
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 pub struct ClassMemberName(Raw<ClassMemberNameStruct>);
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 pub struct ClassMemberNameStruct {
     first: IsLetterOrPercent,
     remaining: StringOf<IsLetterOrNumberIncludingUnicode>,
@@ -2083,7 +2083,7 @@ char_class!(pub IsNotDQOrNL, "not_doublequote_or_newline", |ch| {
     ch != '"' && ch != '\n'
 });
 
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 pub struct OSStringContent(Vec<Either<StringEq!("\"\""), IsNotDQOrNL>>);
 
 pub type OSString = Wrap<DQ, Raw<OSStringContent>, DQ>;
@@ -3385,7 +3385,7 @@ pub enum FormalDefaultValue {
     Expression(Expr),
 }
 
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 #[tygr(name = "literal")]
 pub enum Literal<N: Grammar = Number> {
     String(OSString),
@@ -3393,7 +3393,7 @@ pub enum Literal<N: Grammar = Number> {
 }
 
 // IRIS refuses `1.` and `1.E3` as a formal default, though not in an expression (2026.2).
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 #[tygr(inline)]
 pub enum FormalNumber {
     FromDigit(
@@ -3429,16 +3429,63 @@ impl<T: Grammar> Deref for As<T> {
     }
 }
 
-type DefaultValue = Prefix<Raw<(Space, StringEq!("="), Space)>, Ranged<OSExpr>>;
-
 #[derive(Grammar)]
 pub struct Parameter {
     keyword: Raw<(StringEqCI!("Parameter"), Space1)>,
     pub name: QuotableClassMemberName,
-    pub as_type: Option<As<Type>>,
+    pub as_type: Option<As<ParameterType>>,
     pub keywords: Option<KeywordList<FailableKeyword<ParameterKeyword>>>,
-    pub default: Option<DefaultValue>,
+    pub default: Option<Prefix<Raw<(Space, StringEq!("="), Space)>, Ranged<ParameterValue>>>,
     semicolon: Raw<(Space, StringEq!(";"))>,
+}
+
+// Measured on IRIS 2026.2: a literal, kept as written, or braces whose text IRIS computes when it
+// compiles the class; any other expression is refused (#5559), `1.` and `- 5` too.
+#[derive(Grammar, Clone)]
+pub enum ParameterValue {
+    Braces(Brace<Ranged<OSText>>),
+    Literal(Literal<FormalNumber>),
+}
+
+macro_rules! parameter_types {
+    ($names:ident; $($arm:ident: $name:literal;)*) => {
+        // KEY=ROBJ_parameter_syntax. Measured on IRIS 2026.2: any other single name compiles
+        // too, for the checker to report; a dotted class name or a collection is refused (#5559).
+        #[derive(Grammar, Clone)]
+        pub enum ParameterType {
+            $($arm(StringEqCI!($name), KeywordEnd),)*
+            Other(ClassMemberName),
+        }
+
+        pub const $names: &[&str] = &[$($name),*];
+    };
+}
+
+parameter_types! {
+    PARAMETER_TYPE_NAMES;
+    Boolean: "BOOLEAN";
+    ClassName: "CLASSNAME";
+    CosCode: "COSCODE";
+    CosExpression: "COSEXPRESSION";
+    CosIdentifier: "COSIDENTIFIER";
+    Integer: "INTEGER";
+    Sql: "SQL";
+    SqlIdentifier: "SQLIDENTIFIER";
+    String: "STRING";
+    Text: "TEXT";
+    ConfigValue: "CONFIGVALUE";
+}
+
+// The same type, however each is spelled.
+impl PartialEq for ParameterType {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Other(name), Self::Other(other)) => {
+                name.print().eq_ignore_ascii_case(&other.print())
+            }
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
 }
 
 #[derive(Grammar)]

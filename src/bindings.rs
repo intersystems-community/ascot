@@ -38,7 +38,6 @@ mod wit_bind {
             "iris:ascot/common/position": [#[derive(Default, PartialOrd, Ord)]],
             "iris:ascot/common/range": [#[derive(Default, PartialOrd, Ord)]],
             "iris:ascot/common/class-info": [#[derive(Default)]],
-            "iris:ascot/common/parameter-info": [#[derive(Default)]],
             "iris:ascot/common/routine-info": [#[derive(Default)]],
             "iris:ascot/common/sql-projection": [#[derive(Default)]],
         },
@@ -70,6 +69,8 @@ impl bindings::Location {
 }
 
 use std::ops::Deref;
+
+use tygr::Print;
 
 pub use wit_bind::*;
 
@@ -268,10 +269,10 @@ impl From<&details::MemberKindSpecificDetails> for wit_bind::MemberKind {
                 })
             }
             // The meta-type as written (`INTEGER`), which is what IRIS reports too.
-            MemberKindSpecificDetails::Parameter { as_type, default } => {
+            MemberKindSpecificDetails::Parameter(parameter) => {
                 MemberKind::Parameter(wit_bind::ParameterInfo {
-                    t: as_type.clone(),
-                    v: default.as_ref().map(|v| v.it.clone()),
+                    t: parameter.as_type.as_ref().map(Print::print),
+                    v: parameter.default.as_ref().map(|v| v.it.print()),
                 })
             }
             MemberKindSpecificDetails::ForeignKey => MemberKind::ForeignKey,

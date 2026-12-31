@@ -143,7 +143,7 @@ use crate::{
     cos::{self, *},
     details::{
         self, DefaultValue, MemberDetails, MemberKindSpecificDetails, MemberNs, MethodDetails,
-        WithRange,
+        ParameterDetails, WithRange,
     },
     macro_expand::Fidelity,
 };
@@ -529,16 +529,45 @@ fn check_method_body<'a>(
 
 // The type of a read of a parameter: its `As` type's, and without one its value's when that
 // is one literal.
-fn parameter_ty(env: &WorkspaceEnv, parameter: &bindings::ParameterInfo) -> Ty {
-    let literal = parameter.v.as_deref().and_then(Const::from_literal);
-    match (&parameter.t, literal) {
-        (Some(meta_type), _) => types::parameter_ty(meta_type),
+fn parameter_ty(env: &WorkspaceEnv, parameter: &ParameterDetails) -> Ty {
+    let literal = (parameter.default.as_ref()).and_then(|v| Const::from_literal(&v.it.print()));
+    match (&parameter.as_type, literal) {
+        (Some(as_type), _) => types::parameter_ty(as_type),
         // IRIS's dictionary reports `""` like no value.
         (None, Some(literal)) if !literal.as_string().is_empty() => {
             PowerTy::constant(literal).to_ty(env).unwrap_or_default()
         }
         _ => Ty::Any,
     }
+}
+
+// Whether a parameter declared `as_type` takes `value`, which IRIS keeps as written (measured
+// on 2026.2).
+fn holds(as_type: &cos::ParameterType, value: &ParameterValue) -> bool {
+    use cos::ParameterType as P;
+    match (as_type, value) {
+        (P::Other(_) | P::ConfigValue(..), _) => true,
+        (P::CosExpression(..), ParameterValue::Literal(cos::Literal::String(text))) => {
+            !text.print().trim_matches(['"', ' ']).is_empty()
+        }
+        (P::CosExpression(..), _) => false,
+        (_, ParameterValue::Braces(_)) => true,
+        (P::Integer(..), _) => is_integer(value),
+        (P::Boolean(..), _) => matches!(&*value.print(), "0" | "1"),
+        (_, ParameterValue::Literal(literal)) => matches!(literal, cos::Literal::String(_)),
+    }
+}
+
+// `5` and `-5`; not `+5`, `5.0` or `5E0`, which stay as written.
+fn is_integer(value: &ParameterValue) -> bool {
+    use cos::{FormalNumber::FromDigit, PlusMinus::Minus};
+    matches!(
+        value,
+        ParameterValue::Literal(cos::Literal::Number(
+            None | Some(Minus(_)),
+            FromDigit(_, None, None)
+        ))
+    )
 }
 
 fn declare_dims<'a>(
@@ -3448,7 +3477,7 @@ fn read_member(
 }
 
 // What `..#name` holds or, with `RunParameters`, `obj.#name` and `$Parameter(obj, "name")`.
-fn read_parameter<N: Namespace<Ty = bindings::ParameterInfo>>(
+fn read_parameter<N: Namespace<Ty = ParameterDetails>>(
     env: &CodeEnv<'_>,
     obj: &Ty,
     name: String,
@@ -5113,12 +5142,11 @@ pub(crate) fn check_cls(
         // Measured on IRIS 2026.2: the text of an `As COSEXPRESSION` parameter is the body of a
         // generated class method `<name>P`. A place after a doubled quote is reported one column
         // to the left for each.
-        if let MemberKindSpecificDetails::Parameter {
+        if let MemberKindSpecificDetails::Parameter(ParameterDetails {
             default: Some(value),
-            as_type: Some(meta_type),
-        } = &member.kind
-            && meta_type.eq_ignore_ascii_case("COSEXPRESSION")
-            && let Some(Const::String(body)) = Const::from_literal(&value.it)
+            as_type: Some(cos::ParameterType::CosExpression(..)),
+        }) = &member.kind
+            && let Some(Const::String(body)) = Const::from_literal(&value.it.print())
             && !body.trim().is_empty()
         {
             let generated = MethodDetails {
@@ -5156,10 +5184,6 @@ pub(crate) fn check_cls(
         env.findings.borrow_mut().clear();
     }
     diagnostics
-}
-
-fn contains_ci(words: &[&str], word: &str) -> bool {
-    words.iter().any(|k| k.eq_ignore_ascii_case(word))
 }
 
 // The class whose `Final` declaration of `mem` in `N`'s namespace `cls`'s own changes.
@@ -5319,37 +5343,35 @@ fn check_property_or_parameter_declaration(
             ty.as_ref().map(|ty| (ty, member.range)),
             diagnostics,
         ),
-        MemberKindSpecificDetails::Parameter { default, as_type } => {
+        MemberKindSpecificDetails::Parameter(ParameterDetails { default, as_type }) => {
             let name = &member.name.it;
             let mut declared = (env.base.inherited::<Parameters>(class_name, name))
-                .map(|found| (found.origin, found.member.ty.t));
+                .map(|found| (found.origin, found.member.ty.as_type));
             let nearest = declared.next();
             // A declaration without a type keeps the nearest one a superclass writes.
             let superclass = (nearest.clone().into_iter().chain(declared))
                 .find(|(_, declares)| declares.is_some())
                 .or(nearest);
-            if let Some(meta_type) = as_type
-                && !contains_ci(PARAMETER_TYPE_KEYWORDS, meta_type)
-            {
+            if let Some(cos::ParameterType::Other(other)) = as_type {
                 diagnostics.push(
                     TypeErrorKind::UnrecognizedParameterType {
-                        meta_type: meta_type.clone(),
-                        available: Available(PARAMETER_TYPE_KEYWORDS),
+                        meta_type: other.print(),
+                        available: Available(cos::PARAMETER_TYPE_NAMES),
                     }
                     .at(member.range)
                     .into(),
                 );
             } else if let (Some(has), Some((cls, declares))) = (as_type, &superclass)
-                && !(declares.as_ref()).is_some_and(|declares| declares.eq_ignore_ascii_case(has))
+                && declares.as_ref() != Some(has)
             {
                 let declares = match declares {
-                    Some(declares) => format!("As {declares}"),
+                    Some(declares) => format!("As {}", declares.print()),
                     None => "without a type".to_string(),
                 };
                 diagnostics.push(
                     TypeErrorKind::OverrideParameterType {
                         name: name.clone(),
-                        has: has.clone(),
+                        has: has.print(),
                         declares,
                         cls: cls.clone(),
                     }
@@ -5357,16 +5379,16 @@ fn check_property_or_parameter_declaration(
                     .into(),
                 );
             }
-            let meta_type = as_type
-                .clone()
-                .or(superclass.and_then(|(_, declares)| declares));
-            // Measured on IRIS 2026.2: the class does not compile (#1054).
-            let no_expression = |value: &WithRange<String>| {
-                value.it.starts_with('{') || value.it.trim_matches(['"', ' ']).is_empty()
-            };
-            if (as_type.as_deref()).is_some_and(|has| has.eq_ignore_ascii_case("COSEXPRESSION"))
-                && default.as_ref().is_none_or(no_expression)
-            {
+            let expression = matches!(as_type, Some(cos::ParameterType::CosExpression(..)));
+            let number = (default.as_ref()).is_some_and(|value| {
+                matches!(value.it, ParameterValue::Literal(cos::Literal::Number(..)))
+            });
+            let as_type = (as_type.as_ref()).or(superclass.as_ref().and_then(|(_, t)| t.as_ref()));
+            let fits = (default.as_ref())
+                .map(|value| as_type.is_none_or(|as_type| holds(as_type, &value.it)));
+            // Measured on IRIS 2026.2: the class compiles with a number, which is no expression
+            // in quotes either, and is refused without one (#1054).
+            if expression && fits != Some(true) && !number {
                 let range = default
                     .as_ref()
                     .map_or(member.name.range, |value| value.range);
@@ -5375,32 +5397,24 @@ fn check_property_or_parameter_declaration(
                         .at(range)
                         .into(),
                 );
-            } else if let (Some(meta_type), Some(value)) = (meta_type, default)
-                && let digits = value.it.strip_prefix('-').unwrap_or(&value.it)
-                && let Some(literal) = Const::from_literal(digits)
-            {
-                // An assignment converts any value to a datatype class, so it fits. A parameter
-                // keeps its value as written (measured on IRIS 2026.2): the literal's own type
-                // has to be the declared one, `0` and `1` being booleans too.
-                let source = (PowerTy::constant(literal).to_ty(env.base)).unwrap_or_default();
-                let target = types::parameter_ty(&meta_type);
-                let boolean = Ty::from("%Library.Boolean");
-                let fits = target == Ty::Any
-                    || source == target
-                    || (target == boolean && matches!(&*value.it, "0" | "1"));
-                if !fits {
-                    diagnostics.push(
-                        TypeErrorKind::ParameterValueType {
-                            name: name.clone(),
-                            meta_type: meta_type.to_uppercase(),
-                            target,
-                            value: value.it.clone(),
-                            source,
-                        }
-                        .at(value.range)
-                        .into(),
-                    );
-                }
+            } else if let (Some(as_type), Some(value), Some(false)) = (as_type, default, fits) {
+                let source = match &value.it {
+                    ParameterValue::Braces(_) => "an expression in braces",
+                    ParameterValue::Literal(cos::Literal::String(_)) => "a string",
+                    value if is_integer(value) => "an integer",
+                    ParameterValue::Literal(_) => "a number that is not an integer",
+                };
+                diagnostics.push(
+                    TypeErrorKind::ParameterValueType {
+                        name: name.clone(),
+                        meta_type: as_type.print().to_uppercase(),
+                        target: types::parameter_ty(as_type),
+                        value: value.it.print(),
+                        source,
+                    }
+                    .at(value.range)
+                    .into(),
+                );
             }
         }
         _ => {}
