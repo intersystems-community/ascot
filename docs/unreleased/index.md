@@ -97,6 +97,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A4608](A4608.md) | {what} '{name}' is an SQL reserved word: SQL must quote it{advice} |
 | [A4718](A4718.md) | Cannot find member '{mem}' in {cls}, an abstract class whose subclass here may have it{suggestions} |
 | [A5156](A5156.md) | ${function} is documented to take at most {documented} argument(s), but was given {given}; IRIS tolerates the extra |
+| [A5306](A5306.md) | Cannot find parameter '{mem}' in {cls}, so the read gives ""{suggestions} |
 | [A5579](A5579.md) | Passing {actual} argument to '{name}', which is {wanted} formal argument |
 | [A5713](A5713.md) | The IRIS documentation says "Relationships can only be defined for persistent classes", and '{cls}' is not persistent |
 | [A5718](A5718.md) | Variable '{name}' is assigned but never read |
@@ -143,6 +144,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A3794](A3794.md) | The labels of routine '{routine}' aren't known, so calls into it can't be checked precisely |
 | [A3913](A3913.md) | {what} is beyond what ascot checks |
 | [A4043](A4043.md) | Type checking not implemented for '{what}' |
+| [A4172](A4172.md) | '.#' on a string reads a parameter of the class the string names: write $Parameter(class, "NAME") |
 | [A4269](A4269.md) | Inherited formal argument '{name}' is never read |
 | [A4471](A4471.md) | Cannot look up {lookup} on the IRIS instance ({reason}), so it is taken on trust |
 | [A4556](A4556.md) | Do discards the {class} this call returns |

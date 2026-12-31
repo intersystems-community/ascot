@@ -899,8 +899,7 @@ impl CheckCommandInner for cos::EntryRefAndArgs {
                     check_member_ref(ty, mem.deref(), Some(args), env, flow)?
                 }
                 cos::MethodOrFuncCallExpr::SelfMethod { member, args } => {
-                    let obj = PropertyTy::Value(env.this_ty(flow));
-                    check_member_ref(obj, member.deref(), Some(args), env, flow)?
+                    check_own_member(member.deref(), Some(args), env, flow)?
                 }
                 cos::MethodOrFuncCallExpr::Super(sup) => {
                     check_super_call(env, flow, &sup.prefixed)?
@@ -3306,7 +3305,11 @@ impl<T: Print> CheckExprInner for ExprOps<T> {
                     env.named_class(cls.name(), bindings::Range { start, end });
                     return Ok(Ty::OREF(cls).into());
                 }
-                let ty = base_property(base, env, flow)?;
+                let ty = if op.mem.is_parameter() {
+                    PropertyTy::Value(parameter_receiver(base, env, flow)?)
+                } else {
+                    base_property(base, env, flow)?
+                };
                 let result = check_member_ref(ty, &op.mem, op.args.as_ref(), env, flow)?;
                 match narrow_is_a(base, op, env, flow)? {
                     Some(narrowing) => Ok(narrowing),
@@ -3356,6 +3359,36 @@ fn narrow_is_a<'a, T: Print>(
     Ok(None)
 }
 
+// The receiver of `base.#NAME`. Measured on IRIS 2026.2: a string there names the class, in
+// package `User` when it gives none, as in `$Parameter(base, "NAME")`.
+fn parameter_receiver<'a, T: Print>(
+    base: &Ranged<ExprOps<T>>,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<Ty, QuasiTypeError> {
+    let range = env.range(base);
+    let value = CheckExprInner::to_power_ty(base.deref(), env, flow)?;
+    match value.as_const() {
+        Some(types::Const::String(name)) => {
+            env.add_soft_error(TypeErrorKind::ParameterOfString.into(), range);
+            let package = match name.contains('.') || name.starts_with('%') {
+                true => "",
+                false => "User.",
+            };
+            let cls = ClassTy::from(format!("{package}{name}"));
+            if env.class_exists(&cls.name) {
+                env.named_class(&cls.name, range);
+                Ok(Ty::OREF(ClsOrIns::Cls(cls)))
+            } else {
+                let cls = cls.name;
+                env.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
+                Ok(Ty::Any)
+            }
+        }
+        _ => flow.with_range(range, |flow| flow.value(&value, || base.print())),
+    }
+}
+
 // The base of a member operation, keeping a collection property a collection (rather than its
 // `%Collection.Abstract*` class) so `..List.GetAt(i)` is typed by the element.
 fn base_property<'a, T: Print>(
@@ -3368,7 +3401,7 @@ fn base_property<'a, T: Print>(
         return Ok(PropertyTy::Value(Ty::OREF(cls)));
     }
     let (obj, mem) = match base.deref() {
-        ExprOps::Then { base: inner, op } if op.args.is_none() => {
+        ExprOps::Then { base: inner, op } if op.args.is_none() && !op.mem.is_parameter() => {
             (receiver(inner, env, flow)?, op.mem.deref())
         }
         ExprOps::Base(atom)
@@ -3399,6 +3432,22 @@ fn read_member(
     }
 }
 
+// `..mem` or `..#mem`, read or called.
+fn check_own_member<'a>(
+    mem: &Ranged<MemberRef>,
+    args: Option<&Ranged<MthArgList>>,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<Option<Ty>, QuasiTypeError> {
+    let this = env.this_ty(flow);
+    if mem.is_parameter() && args.is_none() {
+        let parameter = read_member(env, &this, true, mem.id(), env.range(mem))?;
+        Ok(Some(env.value_ty(&parameter)))
+    } else {
+        check_member_ref(PropertyTy::Value(this), mem, args, env, flow)
+    }
+}
+
 // `base.mem` or `base.#mem`, read or called.
 fn check_member_ref<'a>(
     base: PropertyTy,
@@ -3411,8 +3460,8 @@ fn check_member_ref<'a>(
     match (mem.deref(), args) {
         (MemberRef::Normal { id }, _) => check_member_of(base, id, args, env, flow),
         (MemberRef::Parameter { .. }, None) => {
-            let parameter = read_member(env, &env.value_ty(&base), true, name, range)?;
-            Ok(Some(env.value_ty(&parameter)))
+            let parameter = env.resolve_mem::<RunParameters>(&env.value_ty(&base), name, range);
+            referenced(env, range, parameter).map(Some)
         }
         (MemberRef::Parameter { .. }, Some(_)) => {
             parameter_is_constant(env, &env.value_ty(&base), name, range)
@@ -4197,9 +4246,7 @@ impl CheckExprInner for AtomicExpr {
                 Ok(PowerTy::plain(Ty::OREF(obj)))
             }
             AtomicExpr::Member { member, args } => {
-                let obj = PropertyTy::Value(env.this_ty(flow));
-                let member = check_member_ref(obj, member.deref(), args.as_ref(), env, flow)?;
-                defined(member)
+                defined(check_own_member(member.deref(), args.as_ref(), env, flow)?)
             }
             AtomicExpr::BeginQuoteEndQuote(..) => Ok(PowerTy::from("%String")),
             AtomicExpr::Indirection(x) => Ok(x.to_power_ty(env, flow)?),
