@@ -1342,11 +1342,13 @@ impl<'a> WorkspaceEnv<'a> {
     // The classes a class name without a package (`Extends AbstractModel`, `##class(Date)`) can
     // mean. IRIS 2026.2 looks in the referencing class's own package and its `Import`s, and
     // nowhere else: a routine's in `User`. A name that more than one of them has is refused (see
-    // `AmbiguousClassName`). A name with a package is complete: an import does not extend
-    // `Sub.Thing` to `Pkg.Sub.Thing` (measured).
+    // `AmbiguousClassName`). A name with a package means itself, and so does `%Name`, short
+    // for `%Library.Name`: an import does not extend `Sub.Thing` to `Pkg.Sub.Thing` (measured).
     fn class_name_matches(&self, name: &str, context: Option<&str>) -> Vec<String> {
-        if name.contains('.') || name.starts_with('%') {
-            return vec![];
+        let mut name = name.to_string();
+        normalize_class_name(&mut name);
+        if name.contains('.') {
+            return vec![name];
         }
         let mut packages = vec![];
         match context {
@@ -1371,10 +1373,8 @@ impl<'a> WorkspaceEnv<'a> {
     }
 
     pub(crate) fn qualify_class_name(&self, name: &str, context: Option<&str>) -> String {
-        let mut name = name.to_string();
-        normalize_class_name(&mut name);
-        let mut matches = self.class_name_matches(&name, context).into_iter();
-        matches.next().unwrap_or(name)
+        let mut matches = self.class_name_matches(name, context).into_iter();
+        matches.next().unwrap_or_else(|| name.to_string())
     }
 
     // Qualifies the class name at `range` and reports it when it is ambiguous.
@@ -1394,7 +1394,7 @@ impl<'a> WorkspaceEnv<'a> {
             );
         }
         let mut matches = matches.into_iter();
-        (matches.next()).unwrap_or_else(|| self.qualify_class_name(name, context))
+        matches.next().unwrap_or_else(|| name.to_string())
     }
 
     // The `Import`s of the context, then of the ancestors it inherits them from. Finding the
