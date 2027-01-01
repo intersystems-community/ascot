@@ -284,6 +284,33 @@ type_error_kinds! {
         suggestions: Suggestions,
         dynamic: DynamicGet,
     },
+    /// The code reads a class parameter from an object or a named class, as in `obj.#LIMIT` or
+    /// `##class(Demo.Config).#LIMIT`, and neither that class nor any superclass declares it. The
+    /// nearest declared names follow as suggestions. IRIS compiles the read and it gives `""` when
+    /// the code runs, unlike `..#LIMIT`, which IRIS refuses to compile. Spell the class parameter
+    /// as the class declares it, or declare it.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.MissingParameter
+    /// {
+    ///
+    /// Parameter LIMIT = 10;
+    ///
+    /// ClassMethod Read() As %String
+    /// {
+    ///     Quit ##class(Demo.MissingParameter).#LIMT //! A5306
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A5306"]
+    #[severity = Warning]
+    #[message = "Cannot find parameter '{mem}' in {cls}, so the read gives \"\"{suggestions}"]
+    CannotFindParameter {
+        cls: String,
+        mem: String,
+        suggestions: Suggestions,
+    },
     /// The value's declared class is abstract, and neither it nor any superclass declares the
     /// member. The nearest declared names follow as suggestions. When the code runs, the value is
     /// an instance of some subclass, which may have the member. IRIS compiles the reference and
@@ -474,10 +501,11 @@ type_error_kinds! {
     /// The code refers to a class, method, property or class parameter that is declared
     /// `[ Deprecated ]`: its author asks that new code not use it, and may remove it. IRIS compiles
     /// and runs the reference like any other. Use what the documentation of the class or member
-    /// names instead. A reference that stands in a deprecated class or member is not reported. A
-    /// member stays deprecated in a subclass that inherits it. An override without the keyword is
-    /// not deprecated, though its `##super` calls the deprecated method, and neither are the
-    /// members or the subclasses of a deprecated class.
+    /// names instead. In embedded SQL a table refers to its class and a stored procedure to its
+    /// method. A reference that stands in a deprecated class or member is not reported. A member
+    /// stays deprecated in a subclass that inherits it. An override without the keyword is not
+    /// deprecated, though its `##super` calls the deprecated method, and neither are the members
+    /// or the subclasses of a deprecated class.
     ///
     /// ```objectscript
     /// Class Demo.Mailer Extends %RegisteredObject
@@ -1158,10 +1186,8 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "A Caché Direct callback raises <_CALLBACK SYNTAX>: IRIS has no client to call"]
     CacheDirectCallback,
-    /// The code uses a form the IRIS documentation does not give, though IRIS compiles it. Two such
-    /// forms are `list Of` before a relationship's class, and an empty entry in `Extends`, `Import`
-    /// or `Include`. The relationship is what it would be without `list Of`, and the empty entry
-    /// has no effect. Write the documented form.
+    /// The code uses a form the IRIS documentation does not give, though IRIS compiles it. The
+    /// message names the form. Write the documented form.
     ///
     /// ```objectscript compiles
     /// Class Demo.UndocumentedSyntax Extends (, %Persistent) //! A6194

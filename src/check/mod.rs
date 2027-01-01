@@ -904,8 +904,7 @@ impl CheckCommandInner for cos::EntryRefAndArgs {
                     check_member_ref(ty, mem.deref(), Some(args), env, flow)?
                 }
                 cos::MethodOrFuncCallExpr::SelfMethod { member, args } => {
-                    let obj = PropertyTy::Value(env.this_ty(flow));
-                    check_member_ref(obj, member.deref(), Some(args), env, flow)?
+                    check_own_member(member.deref(), Some(args), env, flow)?
                 }
                 cos::MethodOrFuncCallExpr::Super(sup) => {
                     check_super_call(env, flow, &sup.prefixed)?
@@ -3307,6 +3306,8 @@ impl<T: Print> CheckExprInner for ExprOps<T> {
             ExprOps::Base(base) => base.to_power_ty(env, flow),
             ExprOps::Then { base, op } => {
                 if let Some(cls) = system_class(env, self) {
+                    let (start, end) = (env.range(base).start, env.range(&op.mem).end);
+                    env.named_class(cls.name(), bindings::Range { start, end });
                     return Ok(Ty::OREF(cls).into());
                 }
                 let ty = if op.mem.is_parameter() {
@@ -3405,7 +3406,7 @@ fn base_property<'a, T: Print>(
         return Ok(PropertyTy::Value(Ty::OREF(cls)));
     }
     let (obj, mem) = match base.deref() {
-        ExprOps::Then { base: inner, op } if op.args.is_none() => {
+        ExprOps::Then { base: inner, op } if op.args.is_none() && !op.mem.is_parameter() => {
             (receiver(inner, env, flow)?, op.mem.deref())
         }
         ExprOps::Base(atom)
@@ -3436,6 +3437,22 @@ fn read_member(
     }
 }
 
+// `..mem` or `..#mem`, read or called.
+fn check_own_member<'a>(
+    mem: &Ranged<MemberRef>,
+    args: Option<&Ranged<MthArgList>>,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<Option<Ty>, QuasiTypeError> {
+    let this = env.this_ty(flow);
+    if mem.is_parameter() && args.is_none() {
+        let parameter = read_member(env, &this, true, mem.id(), env.range(mem))?;
+        Ok(Some(env.value_ty(&parameter)))
+    } else {
+        check_member_ref(PropertyTy::Value(this), mem, args, env, flow)
+    }
+}
+
 // `base.mem` or `base.#mem`, read or called.
 fn check_member_ref<'a>(
     base: PropertyTy,
@@ -3448,8 +3465,8 @@ fn check_member_ref<'a>(
     match (mem.deref(), args) {
         (MemberRef::Normal { id }, _) => check_member_of(base, id, args, env, flow),
         (MemberRef::Parameter { .. }, None) => {
-            let parameter = read_member(env, &env.value_ty(&base), true, name, range)?;
-            Ok(Some(env.value_ty(&parameter)))
+            let parameter = env.resolve_mem::<RunParameters>(&env.value_ty(&base), name, range);
+            referenced(env, range, parameter).map(Some)
         }
         (MemberRef::Parameter { .. }, Some(_)) => {
             parameter_is_constant(env, &env.value_ty(&base), name, range)
@@ -4234,9 +4251,7 @@ impl CheckExprInner for AtomicExpr {
                 Ok(PowerTy::plain(Ty::OREF(obj)))
             }
             AtomicExpr::Member { member, args } => {
-                let obj = PropertyTy::Value(env.this_ty(flow));
-                let member = check_member_ref(obj, member.deref(), args.as_ref(), env, flow)?;
-                defined(member)
+                defined(check_own_member(member.deref(), args.as_ref(), env, flow)?)
             }
             AtomicExpr::BeginQuoteEndQuote(..) => Ok(PowerTy::from("%String")),
             AtomicExpr::Indirection(x) => Ok(x.to_power_ty(env, flow)?),
@@ -4873,6 +4888,10 @@ pub(crate) fn check_cls(
         let short = WithRange::new(short.to_string(), range);
         let table = &cls.keywords.sql_table_name;
         diagnostics.extend(sql_reserved_name("Class", "SqlTableName", &short, table));
+    }
+    for written in &cls.keyword_classes {
+        let name = env.base.qualify_class_name(&written.it, Some(&cls.name.it));
+        env.base.check_declared_class(&name, written.range);
     }
     // Available to every class without an explicit `Include` (see `CLASS_IMPLICIT_INCLUDES`) --
     // resolved silently (no diagnostic on failure, unlike an explicit `Include`).

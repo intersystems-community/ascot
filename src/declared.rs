@@ -495,7 +495,7 @@ impl DeclaredClass {
 
     /// What a live instance would report for this class, or `None` if its source doesn't parse.
     pub fn to_class_info(&self, name: &str) -> Option<ClassInfo> {
-        let mut details = ClassDetails::try_from(self.source().as_str()).ok()?;
+        let mut details = self.source().parse::<ClassDetails>().ok()?;
         // A header says what IRIS made of the member's keywords, the class's language included.
         let language = details.keywords.language.take();
         let mut info = ClassInfo::from(&details);

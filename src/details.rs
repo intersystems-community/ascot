@@ -205,6 +205,8 @@ pub(crate) struct ClassDetails {
     pub(crate) doc: String,
     pub(crate) name: WithRange<String>,
     pub(crate) extends: Vec<WithRange<String>>,
+    // The classes `CompileAfter`, `DependsOn` and `PropertyClass` name.
+    pub(crate) keyword_classes: Vec<WithRange<String>>,
     // The `Import` packages, for resolving unqualified class names in this class.
     pub(crate) imports: Vec<String>,
     pub(crate) keywords: ClassKeywords,
@@ -594,6 +596,11 @@ fn type_names(member: &cos::Member, olc: &OLC) -> Vec<WithRange<String>> {
             .into_iter()
             .chain(formals(query.formal_spec.as_ref()))
             .collect(),
+        cos::Member::Projection(projection) => {
+            of_type(projection.as_type.as_deref()).into_iter().collect()
+        }
+        cos::Member::Index(index) => of_type(index.index_class()).into_iter().collect(),
+        cos::Member::ForeignKey(key) => vec![with_range_name(&key.ref_class, olc)],
         _ => vec![],
     }
 }
@@ -761,16 +768,17 @@ impl ClassDetails {
     }
 }
 
-impl TryFrom<&str> for ClassDetails {
-    type Error = tygr::Error;
+impl std::str::FromStr for ClassDetails {
+    type Err = tygr::Error;
 
-    fn try_from(src: &str) -> Result<ClassDetails, Self::Error> {
+    fn from_str(src: &str) -> Result<ClassDetails, Self::Err> {
         let cls = cos::ClassDefinition::parse(src)?;
         let olc = OLC::new(src);
         let gaps = std::iter::once(&cls.gap_start).chain(cls.directives.iter().map(|d| d.gap()));
         let doc = extract_document_comments(&gaps.map(|gap| gap.0.as_str()).collect::<String>());
         let mut name = with_range_name(&cls.name, &olc);
-        crate::check::types::normalize_class_name(&mut name.it);
+        let unpackaged = !name.it.contains('.');
+        crate::check::types::declared_class_name(&mut name.it);
         let extends_list = cls.extends.as_ref().map(|e| &e.class_list);
         let import_list = cls.import().map(|i| &i.packages);
         let include_list = cls.include().map(|i| &*i.files);
@@ -789,6 +797,7 @@ impl TryFrom<&str> for ClassDetails {
             .collect();
         let include_range = cls.include().map(|include| olc.range(&include.files));
         let mut keywords = ClassKeywords::default();
+        let mut keyword_classes = Vec::new();
         let mut storage_strategy = "Default".to_string();
         for keyword in typed(cls.keyword_list.as_ref()) {
             use cos::ClassKeyword::*;
@@ -798,6 +807,8 @@ impl TryFrom<&str> for ClassDetails {
                     keywords.class_type =
                         Some(v.value.as_ref().left().map(bindings::ClassType::from))
                 }
+                CompileAfter(v) => keyword_classes.extend(v.value.classes()),
+                DependsOn(v) => keyword_classes.extend(v.value.classes()),
                 Deprecated(flag) => keywords.deprecated = flag.is_set(),
                 Final(flag) => keywords.final_ = flag.is_set(),
                 Inheritance(v) => keywords.inheritance = Some((&v.value).into()),
@@ -805,6 +816,7 @@ impl TryFrom<&str> for ClassDetails {
                 NoExtent(flag) => keywords.no_extent = flag.is_set(),
                 ProcedureBlock(flag) => keywords.procedure_block = Some(flag.is_set()),
                 PropertyClass(v) => {
+                    keyword_classes.extend(v.value.classes());
                     keywords.property_class = v.value.classes().iter().map(|c| c.print()).collect()
                 }
                 SqlTableName(v) => {
@@ -816,6 +828,9 @@ impl TryFrom<&str> for ClassDetails {
                 _ => {}
             }
         }
+        let keyword_classes = (keyword_classes.into_iter())
+            .map(|class| with_range_name(class, &olc))
+            .collect();
         let keyword_issues = keyword_issues_in(cls.keyword_list.as_ref(), &olc);
         let lists = [
             ("Extends", extends_list),
@@ -828,6 +843,11 @@ impl TryFrom<&str> for ClassDetails {
                 let what = format!("An empty entry in {clause}");
                 undocumented.push(WithRange::new(what, olc.span(start, end)));
             }
+        }
+        if unpackaged {
+            // Class Definitions, Top Level Class Syntax: "package (required) is a valid package name".
+            let what = "A class name without a package".to_string();
+            undocumented.push(WithRange::new(what, name.range));
         }
         let mut comments = gap_comments(&cls.gap_start, 0);
         let mut at = cls.gap_start.0.as_str().len();
@@ -881,6 +901,7 @@ impl TryFrom<&str> for ClassDetails {
             doc,
             name,
             extends,
+            keyword_classes,
             keywords,
             keyword_issues,
             undocumented,
