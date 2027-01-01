@@ -3245,7 +3245,9 @@ fn check_infix<'a, X>(
             }
             let rhs = rhs_node.to_ranged_power_ty(env, flow)?;
             if let Ok(o) = TermOp::try_from(op)
-                && let Some(related) = related(&lhs, o, &rhs)
+                && let (l, r) = (flow.tested(&lhs), flow.tested(&rhs))
+                && let Some(related) =
+                    related(l.as_ref().unwrap_or(&lhs), o, r.as_ref().unwrap_or(&rhs))
             {
                 return Ok(related);
             }

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use tygr::{Parse, Print};
 
 use crate::bindings::{self, CollectionKind, RefMode};
+use crate::check::flow::IrisNamespace;
 use crate::check::{WorkspaceEnv, errors::*};
 use crate::cos::{self, CallType, Formal, PropertyType, Type, TypeParamList};
 use crate::details::{ParameterDetails, WithRange};
@@ -325,6 +326,9 @@ pub enum PowerTy {
     OneOf(Vec<Const>),
     // A `%List` with no null element, as `$LISTBUILD(1, 2)` builds; a declared one never is.
     NullFreeList,
+    // The name of this namespace, as `$NAMESPACE` gave it: a string, which only a namespace
+    // switch and a comparison take for more.
+    Namespace(IrisNamespace),
     Term {
         target: u32,
         term: Term,
@@ -421,6 +425,7 @@ impl PowerTy {
                 _ => "%DataType",
             })),
             PowerTy::NullFreeList => MaybeTy::Plain(Ty::from("%List")),
+            PowerTy::Namespace(_) => MaybeTy::Plain(Ty::from("%String")),
         }
     }
 
@@ -480,6 +485,7 @@ impl std::fmt::Display for PowerTy {
                 write!(f, ")")
             }
             PowerTy::NullFreeList => write!(f, "%List"),
+            PowerTy::Namespace(_) => write!(f, "%String"),
         }
     }
 }

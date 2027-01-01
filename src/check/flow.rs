@@ -777,7 +777,8 @@ impl<'a> Flow<'a> {
             .map(|name| self.namespace_named(name.as_string()));
         if let Some(bindings) = &mut self.bindings {
             bindings.refine_on_prop(target, term);
-            if let Some(named) = named.filter(|_| bindings.namespace_read == Some(target)) {
+            let tested = Some((target, bindings.namespace.clone()));
+            if let Some(named) = named.filter(|_| bindings.namespace_tested == tested) {
                 use IrisNamespace::*;
                 bindings.namespace = match (std::mem::take(&mut bindings.namespace), named) {
                     (switched @ Named(_), _) => switched,
@@ -1115,27 +1116,33 @@ impl<'a> Flow<'a> {
 
     // A switch to the namespace `name`. Measured: an empty one switches nowhere.
     pub(crate) fn switch_namespace(&mut self, name: &PowerTy) -> Result<(), QuasiTypeError> {
-        let namespace = match name.as_const().map(Const::as_string) {
-            Some(name) if name.is_empty() => return Ok(()),
-            Some(name) => self.namespace_named(name),
-            None => IrisNamespace::Unknown,
+        let namespace = match (name, name.as_const().map(Const::as_string)) {
+            (PowerTy::Namespace(saved), _) => saved.clone(),
+            (_, Some(name)) if name.is_empty() => return Ok(()),
+            (_, Some(name)) => self.namespace_named(name),
+            (_, None) => IrisNamespace::Unknown,
         };
-        let bindings = self.bindings()?;
-        bindings.namespace = namespace;
-        bindings.namespace_read = None;
+        self.bindings()?.namespace = namespace;
         Ok(())
     }
 
-    // `$NAMESPACE` read: a value a condition can refine the namespace on, until the next switch.
-    pub(crate) fn read_namespace(&mut self) -> PowerTy {
-        let var = self.fresh();
-        match &mut self.bindings {
-            Some(bindings) => {
-                bindings.namespace_read = Some(var);
-                PowerTy::bind(var)
-            }
+    // `$NAMESPACE` read: the name of the namespace this path is in.
+    pub(crate) fn read_namespace(&self) -> PowerTy {
+        match &self.bindings {
+            Some(bindings) => PowerTy::Namespace(bindings.namespace.clone()),
             None => Ty::Any.into(),
         }
+    }
+
+    // A namespace's name as an operand of a comparison: a variable that a condition on it
+    // refines that namespace by.
+    pub(crate) fn tested(&mut self, operand: &PowerTy) -> Option<PowerTy> {
+        let PowerTy::Namespace(namespace) = operand else {
+            return None;
+        };
+        let var = self.fresh();
+        self.bindings.as_mut()?.namespace_tested = Some((var, namespace.clone()));
+        Some(PowerTy::bind(var))
     }
 
     // `New $NAMESPACE`. Measured: the exit of the frame restores the namespace of this moment,
@@ -1637,8 +1644,8 @@ pub struct Bindings {
     namespace: IrisNamespace,
     // What the exit of the frame restores, once a `New $NAMESPACE` ran.
     restored: Option<IrisNamespace>,
-    // The variable that stands for `$NAMESPACE` as last read, while no switch followed.
-    namespace_read: Option<u32>,
+    // The variable that stands for the name of a namespace in the comparison last made of one.
+    namespace_tested: Option<(u32, IrisNamespace)>,
 }
 
 impl Bindings {
@@ -1701,9 +1708,9 @@ impl Bindings {
             (Some(this), Some(that)) => Some(join(this, that)),
             _ => Some(IrisNamespace::Unknown),
         };
-        self.namespace_read = self
-            .namespace_read
-            .filter(|_| self.namespace_read == that.namespace_read);
+        if self.namespace_tested != that.namespace_tested {
+            self.namespace_tested = None;
+        }
         Ok(())
     }
 
