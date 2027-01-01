@@ -733,12 +733,8 @@ impl<'a> Flow<'a> {
         match &condition_ty {
             PowerTy::Term { target, term } => {
                 let mut false_branch = self.split();
-                if let Some(bindings) = &mut self.bindings {
-                    bindings.refine_on_prop(*target, term);
-                }
-                if let Some(bindings) = &mut false_branch.bindings {
-                    bindings.refine_on_prop(*target, &term.clone().negate());
-                }
+                self.refine_on_prop(*target, term);
+                false_branch.refine_on_prop(*target, &term.clone().negate());
                 false_branch
             }
             // Never in a quiet pass, which is there to see every assignment the code can make.
@@ -753,6 +749,20 @@ impl<'a> Flow<'a> {
                 }
             }
             _ => self.split(),
+        }
+    }
+
+    // `term` holds of the value `target` stands for: of `$NAMESPACE` as last read, it names the
+    // namespace this path is in.
+    fn refine_on_prop(&mut self, target: u32, term: &Term) {
+        let named = term
+            .equal_to()
+            .map(|name| self.namespace_named(name.as_string()));
+        if let Some(bindings) = &mut self.bindings {
+            bindings.refine_on_prop(target, term);
+            if let Some(named) = named.filter(|_| bindings.namespace_read == Some(target)) {
+                bindings.namespace = named;
+            }
         }
     }
 
@@ -849,11 +859,7 @@ impl<'a> Flow<'a> {
             self.bindings = None;
             return Ok(());
         }
-        let leaves = |it: &Bindings| it.restored.as_ref().unwrap_or(&it.namespace).clone();
-        if let Some(IrisNamespace::Named(namespace)) = self.bindings.as_ref().map(leaves) {
-            let kind = TypeErrorKind::ReturnsElsewhere { namespace };
-            self.add_soft_diagnostic(kind.at(range).into());
-        }
+        self.leave_frame(range);
         // A lazily-established kind uses `%Any`: we only need every branch to agree on
         // *whether* a value comes back, not on one exact type.
         let established = (self.shared.output.borrow_mut())
@@ -884,6 +890,16 @@ impl<'a> Flow<'a> {
         checked.map_err(|err| err.into_error(|| range))
     }
 
+    // The frame ends at `range`, by a return or an error that nothing in the body catches. Measured:
+    // either way the caller goes on in the namespace of this moment unless `New $NAMESPACE` ran.
+    fn leave_frame(&self, range: bindings::Range) {
+        let leaves = |it: &Bindings| it.restored.as_ref().unwrap_or(&it.namespace).clone();
+        if let Some(IrisNamespace::Named(namespace)) = self.bindings.as_ref().map(leaves) {
+            let kind = TypeErrorKind::ReturnsElsewhere { namespace };
+            self.add_soft_diagnostic(kind.at(range).into());
+        }
+    }
+
     // Whether a path still runs here: a `Quit`, `Return` or `Throw` on every way in ends it.
     pub(crate) fn is_live(&self) -> bool {
         self.bindings.is_some()
@@ -903,6 +919,9 @@ impl<'a> Flow<'a> {
             && !in_try
         {
             self.add_soft_diagnostic(TypeErrorKind::TrapReenters { var: var.name() }.into());
+        }
+        if !in_try && !matches!(self.traps.active, Some((_, Some(_)))) {
+            self.leave_frame(self.current_range);
         }
         Ok(self.handle_void()?)
     }
@@ -1060,21 +1079,42 @@ impl<'a> Flow<'a> {
         Ok(())
     }
 
-    // A switch to the namespace `name`: back to where the body was entered when that is the
-    // environment's own. Measured: IRIS upper-cases the name, and an empty one switches nowhere.
-    pub(crate) fn switch_namespace(&mut self, name: &PowerTy) -> Result<(), QuasiTypeError> {
+    // The namespace `name`: where the body was entered when that is the environment's own.
+    // Measured: IRIS upper-cases the name.
+    fn namespace_named(&self, name: String) -> IrisNamespace {
+        let name = name.to_uppercase();
         let iris = self.shared.env.workspace.iris.as_ref();
         let entry = iris.and_then(|iris| iris.default_namespace());
-        let bindings = self.bindings()?;
-        match name.as_const().map(|name| name.as_string().to_uppercase()) {
-            Some(name) if name.is_empty() => {}
-            Some(name) if entry.is_some_and(|entry| entry.to_uppercase() == name) => {
-                bindings.namespace = IrisNamespace::Entry
-            }
-            Some(name) => bindings.namespace = IrisNamespace::Named(name),
-            None => bindings.namespace = IrisNamespace::Unknown,
+        if entry.is_some_and(|entry| entry.to_uppercase() == name) {
+            IrisNamespace::Entry
+        } else {
+            IrisNamespace::Named(name)
         }
+    }
+
+    // A switch to the namespace `name`. Measured: an empty one switches nowhere.
+    pub(crate) fn switch_namespace(&mut self, name: &PowerTy) -> Result<(), QuasiTypeError> {
+        let namespace = match name.as_const().map(Const::as_string) {
+            Some(name) if name.is_empty() => return Ok(()),
+            Some(name) => self.namespace_named(name),
+            None => IrisNamespace::Unknown,
+        };
+        let bindings = self.bindings()?;
+        bindings.namespace = namespace;
+        bindings.namespace_read = None;
         Ok(())
+    }
+
+    // `$NAMESPACE` read: a value a condition can refine the namespace on, until the next switch.
+    pub(crate) fn read_namespace(&mut self) -> PowerTy {
+        let var = self.fresh();
+        match &mut self.bindings {
+            Some(bindings) => {
+                bindings.namespace_read = Some(var);
+                PowerTy::bind(var)
+            }
+            None => Ty::Any.into(),
+        }
     }
 
     // `New $NAMESPACE`. Measured: the exit of the frame restores the namespace of this moment,
@@ -1575,6 +1615,8 @@ pub struct Bindings {
     namespace: IrisNamespace,
     // What the exit of the frame restores, once a `New $NAMESPACE` ran.
     restored: Option<IrisNamespace>,
+    // The variable that stands for `$NAMESPACE` as last read, while no switch followed.
+    namespace_read: Option<u32>,
 }
 
 impl Bindings {
@@ -1636,6 +1678,9 @@ impl Bindings {
         if self.restored != that.restored {
             self.restored = Some(IrisNamespace::Unknown);
         }
+        self.namespace_read = self
+            .namespace_read
+            .filter(|_| self.namespace_read == that.namespace_read);
         Ok(())
     }
 

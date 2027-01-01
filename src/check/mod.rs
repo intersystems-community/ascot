@@ -4181,6 +4181,9 @@ impl CheckExprInner for SpecialVariable {
                 }
                 .into())
             }
+            SpecialVariable::NAMESPACE(_) | SpecialVariable::ZNSPACE(_) => {
+                Ok(flow.read_namespace())
+            }
             _ => Ok(Ty::Any.into()),
         }
     }

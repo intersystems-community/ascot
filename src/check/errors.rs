@@ -3666,8 +3666,9 @@ type_error_kinds! {
         one: IrisNamespace,
         other: IrisNamespace,
     },
-    /// A method or a routine's label returns in another namespace than the one it was called
-    /// in. IRIS runs the code, and the caller goes on in the namespace the callee left: every
+    /// A method or a routine's label returns, or leaves by a `Throw` that nothing in it catches,
+    /// in another namespace than the one it was called in. IRIS runs the code, and the caller
+    /// goes on, or catches the error, in the namespace the callee left: every
     /// class, routine and global the caller names next is looked up there. The $NAMESPACE page
     /// of the ObjectScript Reference says: "NEW $NAMESPACE followed by SET $NAMESPACE=namespace
     /// is the preferred way to change the current namespace within a code module", because it
@@ -3695,7 +3696,7 @@ type_error_kinds! {
     /// ```
     #[code = "A5152"]
     #[severity = Warning]
-    #[message = "Returns in namespace '{namespace}'; NEW $NAMESPACE before the switch restores the caller's on return"]
+    #[message = "Leaves the caller in namespace '{namespace}'; NEW $NAMESPACE before the switch restores the caller's"]
     ReturnsElsewhere { namespace: String },
     /// The `$ETRAP` code is not a single `Goto Label`, or the value given to `$ZTRAP`, `$ETRAP`,
     /// `$ECODE` or `ZQUIT` is not a literal. ascot takes the value on trust and does not check what

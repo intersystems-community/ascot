@@ -196,17 +196,18 @@ impl Term {
         self.eval(val).is_none_or(|c| c.truthy())
     }
 
-    fn exact(&self) -> bool {
+    // The constant the term says the target equals.
+    pub(crate) fn equal_to(&self) -> Option<&Const> {
         match self {
             Term::Infix {
                 l,
                 o: TermOp::Eq,
                 r,
-            } => matches!(
-                (l.deref(), r.deref()),
-                (Term::Target, Term::Const(_)) | (Term::Const(_), Term::Target)
-            ),
-            _ => false,
+            } => match (l.deref(), r.deref()) {
+                (Term::Target, Term::Const(c)) | (Term::Const(c), Term::Target) => Some(c),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -437,7 +438,7 @@ impl PowerTy {
                 cases.retain(|(val, _)| term.filter(&Const::String(val.to_string())));
                 // A target with a "0" case is a number, and 0 is the only number that is false.
                 let zero = *term == Term::Target.negate() && cases.iter().any(|c| c.0 == "0");
-                if zero || term.exact() && !cases.is_empty() {
+                if zero || term.equal_to().is_some() && !cases.is_empty() {
                     default = None
                 }
                 PowerTy::case(target, cases, default)
