@@ -75,7 +75,8 @@ struct Shared<'a> {
     // one whose value silently leaks into the caller's scope on return.
     creates: RefCell<HashSet<String>>,
     // Every variable written, for a nested label whose block reads them after a `Do` of it.
-    writes: RefCell<HashSet<String>>,
+    // `None` once a line was not followed: any name.
+    writes: RefCell<Option<HashSet<String>>>,
     // The inputs each embedded SQL cursor's `OPEN` reads and the `INTO` list its `FETCH` assigns.
     cursors: RefCell<HashMap<String, Hosts>>,
     // Set once an `if` branch's checking failed partway (see `check_branch`): the deferred "never
@@ -110,8 +111,8 @@ pub(crate) type OutputCell = Rc<RefCell<Option<WithRange<Option<Ty>>>>>;
 pub(crate) struct Effects {
     // The not-`New`'d variables it assigned: what leaks into the caller's scope on return.
     pub(crate) creates: Vec<String>,
-    // Every variable it assigned, including the block's privates.
-    pub(crate) writes: HashSet<String>,
+    // Every variable it assigned, including the block's privates. `None`: any name.
+    pub(crate) writes: Option<HashSet<String>>,
 }
 
 // The special variable that armed a trap, and so the one whose reset disarms it.
@@ -507,7 +508,7 @@ impl<'a> Flow<'a> {
                 ref_params: RefCell::new(ref_params),
                 known_names,
                 creates: RefCell::new(HashSet::new()),
-                writes: RefCell::new(HashSet::new()),
+                writes: RefCell::new(Some(HashSet::new())),
                 cursors: RefCell::new(HashMap::new()),
                 // A handler, or any nested label, may hand what it assigns on to another label or
                 // back to its block, so its deferred reports can't be trusted.
@@ -1065,10 +1066,12 @@ impl<'a> Flow<'a> {
         Ok(())
     }
 
-    // What a loop that is not checked leaves behind: any name may hold any value.
+    // What a line that is not followed leaves behind: any name may hold any value, every earlier
+    // write may have been read, and the body may have ended.
     pub(crate) fn forget_all(&mut self) -> Result<(), QuasiTypeError> {
         self.invalidate_all()?;
         self.bindings()?.unseen = true;
+        self.shared.writes.take();
         self.mark_incomplete();
         Ok(())
     }
@@ -1162,7 +1165,9 @@ impl<'a> Flow<'a> {
     }
 
     fn note_write(&self, name: &str, new: bool) {
-        self.shared.writes.borrow_mut().insert(name.to_string());
+        if let Some(writes) = &mut *self.shared.writes.borrow_mut() {
+            writes.insert(name.to_string());
+        }
         if !new {
             self.shared.creates.borrow_mut().insert(name.to_string());
         }
@@ -1376,8 +1381,12 @@ impl<'a> Flow<'a> {
         declared.unwrap_or_default()
     }
 
-    pub(crate) fn subscriptable(&mut self, name: &str) -> Result<bool, QuasiTypeError> {
-        Ok(self.lookup(name.to_string())?.subscript_assigned != MaybeTy::Undefined)
+    pub(crate) fn subscripts(&mut self, name: &str) -> Result<MaybeTy, QuasiTypeError> {
+        Ok(self.lookup(name.to_string())?.subscript_assigned.clone())
+    }
+
+    pub(crate) fn unseen(&mut self) -> Result<bool, QuasiTypeError> {
+        Ok(self.bindings()?.unseen)
     }
 
     pub(crate) fn declared_ty(&mut self, name: &str) -> Result<Option<Ty>, QuasiTypeError> {

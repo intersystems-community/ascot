@@ -1318,7 +1318,7 @@ impl CheckCommandInner for cos::Command {
                     flow.add_soft_diagnostic(unimplemented(
                         "Do without arguments and its dotted block",
                     ));
-                    return Ok(());
+                    return check_pc(pc, env, flow, |flow| flow.forget_all());
                 };
                 check_pc(pc, env, flow, |flow| {
                     for arg in args.items(env) {
@@ -1339,7 +1339,8 @@ impl CheckCommandInner for cos::Command {
                     for arg in args.iter().flat_map(|args| args.items(env)) {
                         let _ = arg.to_power_ty(env, flow)?;
                     }
-                    Ok(())
+                    // Measured: its routine reaches the caller's public variables, no private one.
+                    flow.read_write_publics(true)
                 })
             }
             cos::Command::DoWhile(cos::DoWhileCommand { iter, cnds, .. }) => {
@@ -1981,7 +1982,7 @@ impl CheckCommandInner for cos::Command {
             // its line is skipped with a hint, and checking goes on.
             cos::Command::Else(..) => {
                 flow.add_soft_diagnostic(unimplemented("Stand-alone Else Command"));
-                Ok(())
+                flow.forget_all()
             }
             cos::Command::Halt(cos::HaltCommand { pc, .. }) => {
                 check_pc(pc, env, flow, |flow| Ok(flow.handle_void()?))
@@ -4099,11 +4100,7 @@ fn check_macro_call<'a>(
         // Its code may read or set any variable.
         Some(def) if def.unreadable(command) => {
             env.soft_diagnostic(TypeErrorKind::ComputedMacro.at(env.range(&call.name.0)));
-            if command {
-                flow.forget_all()?;
-            } else {
-                flow.mark_incomplete();
-            }
+            flow.forget_all()?;
             Ok(Ty::Any.into())
         }
         Some(def) => {
@@ -4446,8 +4443,13 @@ fn call_label<'a>(
     if let Some(label) = &label
         && nested
     {
-        for name in env.label_writes(label) {
-            flow.invalidate(Local::bare(name), Ty::Any.into())?;
+        match env.label_writes(label) {
+            Some(names) => {
+                for name in names {
+                    flow.invalidate(Local::bare(name), Ty::Any.into())?;
+                }
+            }
+            None => flow.forget_all()?,
         }
     }
     Ok(result)
