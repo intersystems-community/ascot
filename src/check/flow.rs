@@ -191,14 +191,31 @@ pub(crate) struct Join {
 pub enum IrisNamespace {
     #[default]
     Entry,
+    // Still the one on entry, which a condition on `$NAMESPACE` says has this name.
+    EntryNamed(String),
     Named(String),
     Unknown,
+}
+
+impl IrisNamespace {
+    // The namespace where a path in `self` and one in `that` meet; `None` when they differ.
+    fn join(&self, that: &Self) -> Option<Self> {
+        use IrisNamespace::*;
+        match (self, that) {
+            (Unknown, _) | (_, Unknown) => Some(Unknown),
+            (EntryNamed(entry), Named(name)) | (Named(name), EntryNamed(entry)) => {
+                (entry == name).then(|| Named(name.clone()))
+            }
+            (Entry | EntryNamed(_), Entry | EntryNamed(_)) if self != that => Some(Entry),
+            _ => (self == that).then(|| self.clone()),
+        }
+    }
 }
 
 impl std::fmt::Display for IrisNamespace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            IrisNamespace::Entry => write!(f, "the one on entry"),
+            IrisNamespace::Entry | IrisNamespace::EntryNamed(_) => write!(f, "the one on entry"),
             IrisNamespace::Named(name) => write!(f, "'{name}'"),
             IrisNamespace::Unknown => write!(f, "an unknown one"),
         }
@@ -761,7 +778,12 @@ impl<'a> Flow<'a> {
         if let Some(bindings) = &mut self.bindings {
             bindings.refine_on_prop(target, term);
             if let Some(named) = named.filter(|_| bindings.namespace_read == Some(target)) {
-                bindings.namespace = named;
+                use IrisNamespace::*;
+                bindings.namespace = match (std::mem::take(&mut bindings.namespace), named) {
+                    (switched @ Named(_), _) => switched,
+                    (Entry | EntryNamed(_), Named(name)) => EntryNamed(name),
+                    (_, named) => named,
+                };
             }
         }
     }
@@ -780,10 +802,9 @@ impl<'a> Flow<'a> {
     fn merge_bindings(&mut self, that: Option<Bindings>) -> Result<(), QuasiTypeError> {
         let undeclared = self.undeclared();
         if let (Some(this), Some(that)) = (&self.bindings, &that)
-            && let mut joined = [this.namespace.clone(), that.namespace.clone()]
-            && joined[0] != joined[1]
-            && !joined.contains(&IrisNamespace::Unknown)
+            && this.namespace.join(&that.namespace).is_none()
         {
+            let mut joined = [this.namespace.clone(), that.namespace.clone()];
             // One order, so a join reported twice (a loop's head and its exit) reads the same.
             joined.sort();
             let [one, other] = joined;
@@ -1129,7 +1150,8 @@ impl<'a> Flow<'a> {
     // Whether `name`, a class or routine named in code, is the environment's: a `%` one is in
     // every namespace (measured), another only where the body was entered.
     pub(crate) fn resolves(&self, name: &str) -> bool {
-        let entry = |bindings: &Bindings| bindings.namespace == IrisNamespace::Entry;
+        use IrisNamespace::*;
+        let entry = |bindings: &Bindings| matches!(bindings.namespace, Entry | EntryNamed(_));
         name.starts_with('%') || self.bindings.as_ref().is_none_or(entry)
     }
 
@@ -1672,12 +1694,13 @@ impl Bindings {
             self.bindings.insert(name, merged);
         }
         self.unseen |= that.unseen;
-        if self.namespace != that.namespace {
-            self.namespace = IrisNamespace::Unknown;
-        }
-        if self.restored != that.restored {
-            self.restored = Some(IrisNamespace::Unknown);
-        }
+        let join = |this: &IrisNamespace, that| this.join(that).unwrap_or(IrisNamespace::Unknown);
+        self.namespace = join(&self.namespace, &that.namespace);
+        self.restored = match (&self.restored, &that.restored) {
+            (None, None) => None,
+            (Some(this), Some(that)) => Some(join(this, that)),
+            _ => Some(IrisNamespace::Unknown),
+        };
         self.namespace_read = self
             .namespace_read
             .filter(|_| self.namespace_read == that.namespace_read);
