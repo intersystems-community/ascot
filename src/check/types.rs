@@ -573,13 +573,14 @@ impl ClassTy {
             }
             name.truncate(name[..i].trim_end().len());
         }
-        if name.contains('.') {
-        } else if name.starts_with('%') {
-            name.insert_str(1, "Library.");
-        } else {
-            let completions = (scope.into_iter()).map(|p| format!("{}.{name}", p.as_ref()));
-            let classes: Vec<String> = completions.filter(|cls| exists(cls)).collect();
-            name = classes.into_iter().next().unwrap_or(name);
+        match (name.contains('.'), name.starts_with('%')) {
+            (true, _) => {}
+            (false, true) => name.insert_str(1, "Library."),
+            (false, false) => {
+                let completions = (scope.into_iter()).map(|p| format!("{}.{name}", p.as_ref()));
+                let classes: Vec<String> = completions.filter(|cls| exists(cls)).collect();
+                name = classes.into_iter().next().unwrap_or(name);
+            }
         }
         ClassTy { name, params }
     }

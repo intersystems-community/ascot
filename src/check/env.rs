@@ -3,7 +3,7 @@
 //!   (and IRIS, when connected), records cross-file references, and raises "soft" diagnostics
 //!   for anything it couldn't confirm.
 //! - `DocumentEnv`/`ClassDocument`: the file being checked, with its macros and `#include`s
-//!   and, for a class, its name and language.
+//!   and, for a class, its name.
 //! - `CodeEnv`: one method body or routine block, with `this` and local labels.
 //!
 //! Reads `details.rs` and `lib.rs`'s `WorkspaceStruct`; produces `types.rs` values for
@@ -24,10 +24,12 @@ use tygr::OLC;
 use crate::bindings::{InlayHint, MemberKind, RefMode};
 use crate::check::errors::*;
 use crate::check::flow::{Flow, Join, OutputCell};
+use crate::check::keywords::MethodKeywords;
 use crate::check::types::*;
 pub use crate::details::Positions;
 use crate::details::{
-    MemberDetails, MemberKindSpecificDetails, MemberNs, RoutineElementDetails, WithRange,
+    ClassDetails, MemberDetails, MemberKindSpecificDetails, MemberNs, RoutineElementDetails,
+    WithRange,
 };
 use crate::diagnostic_filter::Place;
 use crate::{
@@ -59,8 +61,8 @@ pub(crate) trait Namespace {
     fn declared(
         member: &WithRange<MemberDetails>,
         uri: &str,
+        cls: &ClassDetails,
         env: &WorkspaceEnv,
-        cls: &str,
     ) -> Option<(Self::Ty, bool)>;
     // Likewise for one IRIS reports, corrected by the mask.
     fn reported(member: bindings::MemberInfo) -> Option<(Self::Ty, bool)>;
@@ -129,8 +131,8 @@ impl<const AT_RUN: bool> Namespace for Parameters<AT_RUN> {
     fn declared(
         member: &WithRange<MemberDetails>,
         _: &str,
+        _: &ClassDetails,
         _: &WorkspaceEnv,
-        _: &str,
     ) -> Option<(Ty, bool)> {
         let MemberKindSpecificDetails::Parameter { ty, .. } = &member.kind else {
             return None;
@@ -153,8 +155,8 @@ impl<A: Access> Namespace for Properties<A> {
     fn declared(
         member: &WithRange<MemberDetails>,
         _: &str,
+        cls: &ClassDetails,
         env: &WorkspaceEnv,
-        cls: &str,
     ) -> Option<(PropertyTy, bool)> {
         let MemberKindSpecificDetails::Property {
             collection,
@@ -164,12 +166,12 @@ impl<A: Access> Namespace for Properties<A> {
         else {
             return None;
         };
-        let ty = env.property_ty(&member.kind, cls);
+        let ty = env.property_ty(&member.kind, &cls.name.it);
         let ty = match collection {
             _ if *multidimensional => PropertyTy::Multidimensional(ty),
             Some((kind, element)) => PropertyTy::Collection {
                 kind: *kind,
-                element: element.qualify(env, cls),
+                element: element.qualify(env, &cls.name.it),
             },
             None => PropertyTy::Value(ty),
         };
@@ -255,8 +257,8 @@ impl Namespace for Methods {
     fn declared(
         member: &WithRange<MemberDetails>,
         uri: &str,
+        cls: &ClassDetails,
         env: &WorkspaceEnv,
-        cls: &str,
     ) -> Option<(TyProcedureOrAny, bool)> {
         let MemberKindSpecificDetails::MethodOrClassMethod(m) = &member.kind else {
             return None;
@@ -265,15 +267,15 @@ impl Namespace for Methods {
             normal_args: m
                 .normal_args
                 .iter()
-                .map(|arg| arg.it.qualify(env, cls).with_declared_at(arg.range))
+                .map(|arg| {
+                    arg.it
+                        .qualify(env, &cls.name.it)
+                        .with_declared_at(arg.range)
+                })
                 .collect(),
-            variadic_arg: (m.variadic_arg.as_ref()).map(|arg| arg.it.qualify(env, cls)),
-            out: m.out.it.as_ref().map(|ty| ty.qualify(env, cls)),
-            procedure_block: Some(
-                m.procedure_block
-                    .as_ref()
-                    .map_or(vec![], |x| x.iter().map(|x| x.to_string()).collect()),
-            ),
+            variadic_arg: (m.variadic_arg.as_ref()).map(|arg| arg.it.qualify(env, &cls.name.it)),
+            out: m.out.it.as_ref().map(|ty| ty.qualify(env, &cls.name.it)),
+            procedure_block: Some(MethodKeywords::of(cls, m, &mut vec![]).public_list()),
             formal_list: true,
             uri: Some(uri.to_string()),
             declared_at: Some(member.range),
@@ -701,7 +703,7 @@ impl<'a> WorkspaceEnv<'a> {
                     .map(|member| bindings::MemberInfo {
                         uri: Some(uri.clone()),
                         origin: Some(cls.clone()),
-                        ..member.into()
+                        ..bindings::MemberInfo::of(member, details)
                     })
                     .collect(),
                 Some(Class::Iris(info)) => info.members.clone(),
@@ -1290,7 +1292,7 @@ impl<'a> WorkspaceEnv<'a> {
         match resolved {
             Some(Class::Workspace(uri, details)) => {
                 let member = details.member(N::NS, mem)?;
-                let (ty, is_instance_only) = N::declared(member, uri, self, &details.name.it)?;
+                let (ty, is_instance_only) = N::declared(member, uri, details, self)?;
                 let location = bindings::Location::new(uri.to_string(), member.it.name.range);
                 Some(Found {
                     member: Member {
@@ -2112,8 +2114,6 @@ pub struct WorkspaceEnv<'a> {
 
 pub struct ClassDocument {
     pub class: ClassTy,
-    // `[ Language = ... ]`: what its methods are written in unless they say otherwise.
-    pub language: Option<bindings::Language>,
     pub macro_definitions: MacroDefinitions,
     pub body_macros: RefCell<crate::macro_expand::BodyMacros>,
     // The labels its include files define, which every method body may call.
@@ -2123,7 +2123,6 @@ pub struct ClassDocument {
 impl ClassDocument {
     pub fn new(
         class: ClassTy,
-        language: Option<bindings::Language>,
         macro_definitions: MacroDefinitions,
         include_labels: Labels,
     ) -> Self {
@@ -2147,7 +2146,6 @@ impl ClassDocument {
         Self {
             include_labels,
             class,
-            language,
             macro_definitions,
             body_macros: Default::default(),
         }
