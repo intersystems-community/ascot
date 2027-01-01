@@ -2337,7 +2337,7 @@ pub struct CodeEnv<'a> {
     trap_joins: RefCell<HashMap<String, Join>>,
     // What each nested label of this body assigns (see `check_block_body`), shared with the envs
     // derived for the body's blocks.
-    label_writes: Rc<RefCell<HashMap<String, HashSet<String>>>>,
+    label_writes: Rc<RefCell<HashMap<String, Option<HashSet<String>>>>>,
     // Inside a `Try` block, where IRIS refuses to set a trap and a `Throw` goes to the `Catch`.
     in_try: bool,
 }
@@ -2454,21 +2454,30 @@ impl<'a> CodeEnv<'a> {
         }
     }
 
-    pub(crate) fn record_label_writes(&self, label: &str, writes: HashSet<String>) {
-        self.label_writes
-            .borrow_mut()
+    pub(crate) fn record_label_writes(&self, label: &str, writes: Option<HashSet<String>>) {
+        let mut all = self.label_writes.borrow_mut();
+        let known = all
             .entry(label.to_string())
-            .or_default()
-            .extend(writes);
+            .or_insert_with(|| Some(HashSet::new()));
+        match (known, writes) {
+            (Some(known), Some(writes)) => known.extend(writes),
+            (known, _) => *known = None,
+        }
     }
 
-    pub(crate) fn label_writes(&self, label: &str) -> Vec<String> {
+    // `None`: any name.
+    pub(crate) fn label_writes(&self, label: &str) -> Option<Vec<String>> {
+        match self.label_writes.borrow().get(label) {
+            Some(None) => None,
+            known => Some(known.into_iter().flatten().flatten().cloned().collect()),
+        }
+    }
+
+    // The names recorded, and the labels that may assign any name: neither ever shrinks.
+    pub(crate) fn label_writes_total(&self) -> (usize, usize) {
         let writes = self.label_writes.borrow();
-        writes.get(label).into_iter().flatten().cloned().collect()
-    }
-
-    pub(crate) fn label_writes_total(&self) -> usize {
-        self.label_writes.borrow().values().map(HashSet::len).sum()
+        let names = writes.values().flatten().map(HashSet::len).sum();
+        (names, writes.values().filter(|it| it.is_none()).count())
     }
 
     pub(crate) fn deposit_traps(&self, joins: HashMap<String, Join>) {
