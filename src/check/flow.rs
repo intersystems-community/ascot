@@ -1377,8 +1377,12 @@ impl<'a> Flow<'a> {
         declared.unwrap_or_default()
     }
 
-    pub(crate) fn subscriptable(&mut self, name: &str) -> Result<bool, QuasiTypeError> {
-        Ok(self.lookup(name.to_string())?.subscript_assigned != MaybeTy::Undefined)
+    pub(crate) fn subscripts(&mut self, name: &str) -> Result<MaybeTy, QuasiTypeError> {
+        Ok(self.lookup(name.to_string())?.subscript_assigned.clone())
+    }
+
+    pub(crate) fn unseen(&mut self) -> Result<bool, QuasiTypeError> {
+        Ok(self.bindings()?.unseen)
     }
 
     pub(crate) fn declared_ty(&mut self, name: &str) -> Result<Option<Ty>, QuasiTypeError> {
