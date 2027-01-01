@@ -6,7 +6,6 @@ body:
     id: version
     attributes:
       label: Version
-      description: ascot's version, e.g. 0.8.2, or a git commit.
     validations:
       required: true
   - type: input
