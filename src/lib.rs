@@ -4062,7 +4062,7 @@ SELECT 1
     fn a_turn_off_at_a_definition_is_the_last_line_of_its_description() {
         let workspace = Workspace::native(None, None);
         let uri = "Off.cls";
-        let text = "Include Missing\nImport Test\n\n/// Described.\nClass Test.Off Extends Test.Missing\n{\nParameter A As NOTATYPE = \"x\";\n/// Described.\nProperty B As Test.Missing;\nIndex C On Missing;\nQuery D() As Test.Missing\n{\n}\nXData F [ Bogus ]\n{\n}\nRelationship I As Test.Missing [ Cardinality = one, Inverse = Off ];\n/// Described.\nMethod J() As Test.Missing\n{\n    Quit \"\"\n}\n}\n";
+        let text = "Include Missing\nImport Test\n\n/// Described.\nClass Test.Off Extends Test.Missing\n{\nParameter A As INTEGER = \"x\";\n/// Described.\nProperty B As Test.Missing;\nIndex C On Missing;\nQuery D() As Test.Missing\n{\n}\nXData F [ Bogus ]\n{\n}\nRelationship I As Test.Missing [ Cardinality = one, Inverse = Off ];\n/// Described.\nMethod J() As Test.Missing\n{\n    Quit \"\"\n}\n}\n";
         workspace.open(uri.to_string(), text.to_string());
         let (start, end) = ((0, 0).into(), (23, 0).into());
         let found = workspace.diagnostics(uri.to_string());
@@ -4076,7 +4076,7 @@ SELECT 1
                 "16:/// @ascot: off:A8061\n",
                 "18:/// @ascot: off:A8061\n",
                 "4:/// @ascot: off:A8061\n",
-                "6:/// @ascot: off:A8317\n",
+                "6:/// @ascot: off:A5127\n",
                 "8:/// @ascot: off:A8061\n",
                 "9:/// @ascot: off:A9360\n",
             ]

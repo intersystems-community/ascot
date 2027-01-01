@@ -49,6 +49,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A6071](A6071.md) | Wrong number of arguments: '{name}' takes {takes}; the statement fails when it runs |
 | [A6127](A6127.md) | Not enough arguments to the macro '{name}', which takes {expected} |
 | [A6319](A6319.md) | Parameter '{name}' is a constant: it takes no arguments |
+| [A6408](A6408.md) | An `As COSEXPRESSION` parameter needs an expression in quotes as its value |
 | [A6418](A6418.md) | '{name}' is a {actual}, which cannot serve as a {used}; the statement fails when it runs |
 | [A6442](A6442.md) | Method '{name}' has the name of a label in include file '{include}', which IRIS refuses (`<LABELREDEF>`) |
 | [A6587](A6587.md) | Invalid macro argument: {reason} |
@@ -87,6 +88,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A1368](A1368.md) | Not in a class context; this relies on `$this` being set when it runs |
 | [A1817](A1817.md) | Variable '{name}' is already NEW'd; this NEW discards its current value |
 | [A1841](A1841.md) | Method '{name}' overrides {cls}'s {difference} |
+| [A2764](A2764.md) | Parameter '{name}' is declared As {has} here, but {declares} in superclass {cls} |
 | [A3236](A3236.md) | $CASE without a default raises `<ILLEGAL VALUE>` when no case matches |
 | [A3303](A3303.md) | Cannot find routine '{routine}' in the workspace; there is no IRIS environment to check against |
 | [A3372](A3372.md) | '{name}' is not a parameter of {class}, the type of {of}{hint} |
@@ -98,6 +100,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A4476](A4476.md) | Output formal argument '{name}' is never assigned |
 | [A4608](A4608.md) | {what} '{name}' is an SQL reserved word: SQL must quote it{advice} |
 | [A4718](A4718.md) | Cannot find member '{mem}' in {cls}, an abstract class whose subclass here may have it{suggestions} |
+| [A5127](A5127.md) | Parameter '{name}' is declared As {meta_type} ({target}), but its value {value} is {source} |
 | [A5150](A5150.md) | Paths join here in different namespaces: {one} and {other} |
 | [A5152](A5152.md) | Leaves the caller in namespace '{namespace}'; NEW $NAMESPACE before the switch restores the caller's |
 | [A5156](A5156.md) | ${function} is documented to take at most {documented} argument(s), but was given {given}; IRIS tolerates the extra |
@@ -118,7 +121,6 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A7548](A7548.md) | No QUIT or RETURN at the end of the body |
 | [A7731](A7731.md) | {value} doesn't match the pattern of {what} |
 | [A8139](A8139.md) | {source} is abstract, so this value may not be the {target} it is taken for |
-| [A8317](A8317.md) | '{meta_type}' is not a recognized parameter type; available: {available} |
 | [A8456](A8456.md) | This condition is always {value} |
 | [A8997](A8997.md) | Returns a '{actual}' where no return type is declared |
 | [A9241](A9241.md) | $SELECT without a default raises `<SELECT>` when no condition holds |
