@@ -1,4 +1,4 @@
-# Ascot
+# ascot
 
 [![crates.io](https://img.shields.io/crates/v/ascot)](https://crates.io/crates/ascot)
 [![npm](https://img.shields.io/npm/v/%40intersystems-community%2Fascot)](https://www.npmjs.com/package/@intersystems-community/ascot)
