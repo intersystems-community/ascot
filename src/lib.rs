@@ -415,7 +415,7 @@ impl WorkspaceStruct {
             .map_err(|err| tygr_error_to_diagnostics(err, &text, kind.syntax_scope()))
             .map(|(mut name, generated)| {
                 if kind == DocKind::Cls {
-                    check::types::normalize_class_name(&mut name.it);
+                    check::types::declared_class_name(&mut name.it);
                 }
                 DocCache {
                     kind,
@@ -792,7 +792,7 @@ impl WorkspaceStruct {
         let details = doc
             .details
             .get_or_insert_with(|| match kind {
-                DocKind::Cls => ClassDetails::try_from(text)
+                DocKind::Cls => (text.parse::<ClassDetails>())
                     .map(|details| DocDetails::Cls(Arc::new(details), None))
                     .map_err(syntax_error),
                 DocKind::Rtn => {
@@ -835,7 +835,8 @@ impl WorkspaceStruct {
             selection_range: details.name.range,
         };
         let members = details.members.in_order().into_iter();
-        Some((root, members.map(member_symbol).collect()))
+        let symbols = members.map(|member| member_symbol(member, &details));
+        Some((root, symbols.collect()))
     }
 
     // The routine declared in `uri` and its labels, as a `textDocument/documentSymbol` outline.
@@ -1645,13 +1646,13 @@ impl Workspace {
                     .declared_at(location.range)
                     .map(|m| MemberInfo {
                         uri: Some(location.uri.clone()),
-                        ..MemberInfo::from(m)
+                        ..MemberInfo::of(m, &target)
                     });
             }
         }
         Some(MemberInfo {
             uri: Some(uri),
-            ..MemberInfo::from(member)
+            ..MemberInfo::of(member, &details)
         })
     }
 
@@ -1694,8 +1695,8 @@ fn include_names(names: &HashSet<String>) -> HashSet<Name> {
 // A member as a `documentSymbol` entry, with the keyword it is declared with.
 type MemberSymbol = (bindings::SymbolInfo, &'static str);
 
-fn member_symbol(member: &WithRange<MemberDetails>) -> MemberSymbol {
-    let kind = bindings::MemberKind::from(&member.it.kind);
+fn member_symbol(member: &WithRange<MemberDetails>, cls: &ClassDetails) -> MemberSymbol {
+    let kind = bindings::MemberKind::of(member, cls);
     let symbol = bindings::SymbolInfo {
         name: member.it.name.to_string(),
         kind: bindings::member_kind_to_symbol_kind(&kind),
@@ -3158,10 +3159,9 @@ SELECT 1
 
     #[test]
     fn a_class_declaration_is_read_whole() {
-        let details = ClassDetails::try_from(
-            "/// Doc\nClass T.K Extends (%Persistent, %XML.Adaptor) [ Abstract, ClassType = persistent, ClientName = TK, CompileAfter = (A.B, C.D), DdlAllowed, Deprecated, Final, Inheritance = right, Language = tsql, Not NoExtent, Owner = _SYSTEM, Not ProcedureBlock, PropertyClass = (P.Q, R.S), SqlTableName = T_K, System = 3, Bogus, ClassType = Persistent, Inheritance = middle, CompileAfter = , Finalfoo, Abstract = 0 ]\n{\n}\n",
-        )
-        .unwrap();
+        let details: ClassDetails = "/// Doc\nClass T.K Extends (%Persistent, %XML.Adaptor) [ Abstract, ClassType = persistent, ClientName = TK, CompileAfter = (A.B, C.D), DdlAllowed, Deprecated, Final, Inheritance = right, Language = tsql, Not NoExtent, Owner = _SYSTEM, Not ProcedureBlock, PropertyClass = (P.Q, R.S), SqlTableName = T_K, System = 3, Bogus, ClassType = Persistent, Inheritance = middle, CompileAfter = , Finalfoo, Abstract = 0 ]\n{\n}\n"
+            .parse()
+            .unwrap();
         let k = &details.keywords;
         assert!(k.deprecated);
         assert_eq!(k.class_type, Some(Some(bindings::ClassType::Persistent)));
@@ -3189,13 +3189,12 @@ SELECT 1
 
     #[test]
     fn an_index_declaration_is_read_whole() {
-        let details = ClassDetails::try_from(
-            "Class T.I Extends %Persistent\n{\nProperty Name As %String;\nProperty Age As %Integer;\nProperty Tags As list Of %String;\nIndex Full On (Name As Exact, Tags(ELEMENTS)) [ Data = (Name, Age), Condition = {Age > 5}, SqlName = FULL_IDX, Internal, Unique, Type = bitslice ];\nIndex Ext [ Extent ];\n}\n",
-        )
-        .unwrap();
+        let details: ClassDetails = "Class T.I Extends %Persistent\n{\nProperty Name As %String;\nProperty Age As %Integer;\nProperty Tags As list Of %String;\nIndex Full On (Name As Exact, Tags(ELEMENTS)) [ Data = (Name, Age), Condition = {Age > 5}, SqlName = FULL_IDX, Internal, Unique, Type = bitslice ];\nIndex Ext [ Extent ];\n}\n"
+            .parse()
+            .unwrap();
+        let index = |name| details.member(details::MemberNs::Index, name).unwrap();
         let bindings::MemberKind::Index(full) =
-            bindings::MemberInfo::from(details.member(details::MemberNs::Index, "Full").unwrap())
-                .kind
+            bindings::MemberInfo::of(index("Full"), &details).kind
         else {
             panic!()
         };
@@ -3219,8 +3218,7 @@ SELECT 1
         assert_eq!(full.type_, Some(bindings::IndexType::Bitslice));
         assert!(full.internal && full.unique && !full.primary_key && !full.id_key && !full.extent);
         let bindings::MemberKind::Index(ext) =
-            bindings::MemberInfo::from(details.member(details::MemberNs::Index, "Ext").unwrap())
-                .kind
+            bindings::MemberInfo::of(index("Ext"), &details).kind
         else {
             panic!()
         };
@@ -4043,7 +4041,7 @@ SELECT 1
     fn a_turn_off_at_a_definition_is_the_last_line_of_its_description() {
         let workspace = Workspace::native(None, None);
         let uri = "Off.cls";
-        let text = "Include Missing\nImport Test\n\n/// Described.\nClass Test.Off Extends Test.Missing\n{\nParameter A As NOTATYPE = \"x\";\n/// Described.\nProperty B As Test.Missing;\nIndex C On Missing;\nQuery D() As Test.Missing\n{\n}\nXData F [ Bogus ]\n{\n}\nRelationship I As Test.Missing [ Cardinality = one, Inverse = Off ];\n/// Described.\nMethod J() As Test.Missing\n{\n    Quit \"\"\n}\n}\n";
+        let text = "Include Missing\nImport Test\n\n/// Described.\nClass Test.Off Extends Test.Missing\n{\nParameter A As INTEGER = \"x\";\n/// Described.\nProperty B As Test.Missing;\nIndex C On Missing;\nQuery D() As Test.Missing\n{\n}\nXData F [ Bogus ]\n{\n}\nRelationship I As Test.Missing [ Cardinality = one, Inverse = Off ];\n/// Described.\nMethod J() As Test.Missing\n{\n    Quit \"\"\n}\n}\n";
         workspace.open(uri.to_string(), text.to_string());
         let (start, end) = ((0, 0).into(), (23, 0).into());
         let found = workspace.diagnostics(uri.to_string());
@@ -4057,7 +4055,7 @@ SELECT 1
                 "16:/// @ascot: off:A8061\n",
                 "18:/// @ascot: off:A8061\n",
                 "4:/// @ascot: off:A8061\n",
-                "6:/// @ascot: off:A8317\n",
+                "6:/// @ascot: off:A5127\n",
                 "8:/// @ascot: off:A8061\n",
                 "9:/// @ascot: off:A9360\n",
             ]

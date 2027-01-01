@@ -15,8 +15,8 @@ use tygr::{Parse, Print};
 
 use crate::bindings::{self, CollectionKind, RefMode};
 use crate::check::{WorkspaceEnv, errors::*};
-use crate::cos::{CallType, Formal, PropertyType, Type, TypeParamList};
-use crate::details::WithRange;
+use crate::cos::{self, CallType, Formal, PropertyType, Type, TypeParamList};
+use crate::details::{ParameterDetails, WithRange};
 
 #[derive(Clone, Debug, PartialEq, Eq, Copy)]
 pub enum TermOp {
@@ -557,6 +557,14 @@ pub fn normalize_class_name(name: &mut String) {
     }
 }
 
+// The name a class header declares. Measured: IRIS saves `Class Orders` as `User.Orders`.
+pub fn declared_class_name(name: &mut String) {
+    normalize_class_name(name);
+    if !name.contains('.') {
+        name.insert_str(0, "User.");
+    }
+}
+
 impl From<String> for ClassTy {
     fn from(mut name: String) -> Self {
         // `%String(MAXLEN=50)`, as a declaration read from IRIS writes it.
@@ -752,30 +760,21 @@ impl From<ClassTy> for Ty {
     }
 }
 
-// A class parameter's `As` clause uses compiler meta-types (STRING, INTEGER, ...), not datatype
-// class names -- these are the only ones IRIS recognizes there.
-pub const PARAMETER_TYPE_KEYWORDS: &[&str] = &[
-    "BOOLEAN",
-    "CLASSNAME",
-    "COSCODE",
-    "COSEXPRESSION",
-    "COSIDENTIFIER",
-    "INTEGER",
-    "SQL",
-    "SQLIDENTIFIER",
-    "STRING",
-    "TEXT",
-    "CONFIGVALUE",
-];
-
-pub fn parameter_ty(meta_type: &str) -> Ty {
-    match meta_type.to_uppercase().as_str() {
-        "STRING" | "CLASSNAME" | "COSCODE" | "COSIDENTIFIER" | "SQL" | "SQLIDENTIFIER" | "TEXT" => {
-            Ty::from("%Library.String")
-        }
-        "INTEGER" => Ty::from("%Library.Integer"),
-        "BOOLEAN" => Ty::from("%Library.Boolean"),
-        _ => Ty::Any,
+// What a read of a parameter declared `as_type` gives.
+pub fn parameter_ty(as_type: &cos::ParameterType) -> Ty {
+    use cos::ParameterType as P;
+    match as_type {
+        P::String(..)
+        | P::ClassName(..)
+        | P::CosCode(..)
+        | P::CosIdentifier(..)
+        | P::RowSpec(..)
+        | P::Sql(..)
+        | P::SqlIdentifier(..)
+        | P::Text(..) => Ty::from("%Library.String"),
+        P::Integer(..) => Ty::from("%Library.Integer"),
+        P::Boolean(..) => Ty::from("%Library.Boolean"),
+        P::CosExpression(..) | P::ConfigValue(..) => Ty::Any,
     }
 }
 
@@ -995,6 +994,10 @@ impl ClassNames for Ty {
     fn class_names(&mut self, f: &mut dyn FnMut(&mut Ty)) {
         f(self)
     }
+}
+
+impl ClassNames for ParameterDetails {
+    fn class_names(&mut self, _: &mut dyn FnMut(&mut Ty)) {}
 }
 
 impl<T: ClassNames> ClassNames for Option<T> {

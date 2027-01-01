@@ -37,10 +37,10 @@ char_class!(
     |ch| ch.is_whitespace() && ch != '\n'
 );
 
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 pub struct Digits(StringOf1<IsNumeric>);
 
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 pub struct Exponential {
     sign: StringEqCI!("E"),
     plus_minus: Option<PlusMinus>,
@@ -1736,7 +1736,7 @@ pub struct ReadTimeout {
     pub timeout: Expr,
 }
 
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 pub enum PlusMinus {
     Plus(StringEq!("+")),
     Minus(StringEq!("-")),
@@ -2083,7 +2083,7 @@ char_class!(pub IsNotDQOrNL, "not_doublequote_or_newline", |ch| {
     ch != '"' && ch != '\n'
 });
 
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 pub struct OSStringContent(Vec<Either<StringEq!("\"\""), IsNotDQOrNL>>);
 
 pub type OSString = Wrap<DQ, Raw<OSStringContent>, DQ>;
@@ -2690,9 +2690,9 @@ pub enum ClassKeyword {
     ClassType(Valued<StringEqCI!("ClassType"), Either<ClassType, StringEq!("\"\"")>>),
     ClientDataType(Valued<StringEqCI!("ClientDataType"), KeywordValue>),
     ClientName(Valued<StringEqCI!("ClientName"), KeywordText>),
-    CompileAfter(Valued<StringEqCI!("CompileAfter"), KeywordValue>),
+    CompileAfter(Valued<StringEqCI!("CompileAfter"), ClassList>),
     DdlAllowed(Flag<StringEqCI!("DdlAllowed")>),
-    DependsOn(Valued<StringEqCI!("DependsOn"), KeywordValue>),
+    DependsOn(Valued<StringEqCI!("DependsOn"), ClassList>),
     Deprecated(Flag<StringEqCI!("Deprecated")>),
     Final(Flag<StringEqCI!("Final")>),
     GeneratedBy(Valued<StringEqCI!("GeneratedBy"), KeywordText>),
@@ -3024,7 +3024,7 @@ pub struct ForeignKey {
     pub name: QuotableClassMemberName,
     key_props: FKKeyProps,
     refs_keyword: Raw<(Space1, StringEqCI!("References"), Space1)>,
-    ref_class: ClassName,
+    pub ref_class: Ranged<ClassName>,
     ref_index: Option<RefIndex>,
     pub keywords: Option<KeywordList<FailableKeyword<ForeignKeyKeyword>>>,
     semicolon: Raw<(Space, StringEq!(";"))>,
@@ -3067,6 +3067,10 @@ impl Index {
                 .chain(properties.rest.iter().map(|(_, property)| property))
                 .collect(),
         })
+    }
+
+    pub fn index_class(&self) -> Option<&Type> {
+        self.on_clause.as_ref()?.index_class.as_deref()
     }
 }
 
@@ -3385,7 +3389,7 @@ pub enum FormalDefaultValue {
     Expression(Expr),
 }
 
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 #[tygr(name = "literal")]
 pub enum Literal<N: Grammar = Number> {
     String(OSString),
@@ -3393,7 +3397,7 @@ pub enum Literal<N: Grammar = Number> {
 }
 
 // IRIS refuses `1.` and `1.E3` as a formal default, though not in an expression (2026.2).
-#[derive(Grammar)]
+#[derive(Grammar, Clone)]
 #[tygr(inline)]
 pub enum FormalNumber {
     FromDigit(
@@ -3429,23 +3433,67 @@ impl<T: Grammar> Deref for As<T> {
     }
 }
 
-type DefaultValue = Prefix<Raw<(Space, StringEq!("="), Space)>, Ranged<OSExpr>>;
-
 #[derive(Grammar)]
 pub struct Parameter {
     keyword: Raw<(StringEqCI!("Parameter"), Space1)>,
     pub name: QuotableClassMemberName,
-    pub as_type: Option<As<Type>>,
+    pub as_type: Option<As<ParameterType>>,
     pub keywords: Option<KeywordList<FailableKeyword<ParameterKeyword>>>,
-    pub default: Option<DefaultValue>,
+    pub default: Option<Prefix<Raw<(Space, StringEq!("="), Space)>, Ranged<ParameterValue>>>,
     semicolon: Raw<(Space, StringEq!(";"))>,
+}
+
+// Measured on IRIS 2026.2: a literal, kept as written, or braces whose text IRIS computes when it
+// compiles the class; any other expression is refused (#5559), `1.` and `- 5` too.
+#[derive(Grammar, Clone)]
+pub enum ParameterValue {
+    Braces(Brace<Ranged<OSText>>),
+    Literal(Literal<FormalNumber>),
+}
+
+// KEY=ROBJ_parameter_syntax. Measured on IRIS 2026.2: its class compiler takes any single name
+// as a parameter type; here a name that is not listed is a syntax error.
+#[derive(Grammar, Clone)]
+pub enum ParameterType {
+    Boolean(BooleanName, KeywordEnd),
+    ClassName(StringEqCI!("CLASSNAME"), KeywordEnd),
+    CosCode(StringEqCI!("COSCODE"), KeywordEnd),
+    CosExpression(StringEqCI!("COSEXPRESSION"), KeywordEnd),
+    CosIdentifier(StringEqCI!("COSIDENTIFIER"), KeywordEnd),
+    Integer(StringEqCI!("INTEGER"), KeywordEnd),
+    Sql(StringEqCI!("SQL"), KeywordEnd),
+    SqlIdentifier(StringEqCI!("SQLIDENTIFIER"), KeywordEnd),
+    String(StringEqCI!("STRING"), KeywordEnd),
+    Text(StringEqCI!("TEXT"), KeywordEnd),
+    ConfigValue(StringEqCI!("CONFIGVALUE"), KeywordEnd),
+    // Not documented: IRIS's library declares parameters `As ROWSPEC [ Flags = LIST ]`, a
+    // comma-separated column list such as a class query's ROWSPEC. Measured on IRIS 2026.2: a
+    // read gives the string as written, with the flag and without it, as for `STRING`.
+    RowSpec(StringEqCI!("ROWSPEC"), KeywordEnd),
+}
+
+#[derive(Grammar, Clone)]
+#[tygr(inline)]
+pub enum BooleanName {
+    Documented(StringEqCI!("BOOLEAN")),
+    // Not documented, and taken for now: IRIS's library classes write these two, and should be
+    // fixed to say `BOOLEAN`.
+    Bool(StringEqCI!("BOOL")),
+    PercentBoolean(StringEqCI!("%Boolean")),
+}
+
+// The same type, however each is spelled.
+impl PartialEq for ParameterType {
+    fn eq(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
 }
 
 #[derive(Grammar)]
 pub struct Projection {
     keyword: Raw<(StringEqCI!("Projection"), Space1)>,
     pub name: QuotableClassMemberName,
-    as_type: Option<As<Type>>,
+    pub as_type: Option<As<Type>>,
     pub keywords: Option<KeywordList<FailableKeyword<ProjectionKeyword>>>,
     semicolon: Raw<(Space, StringEq!(";"))>,
 }

@@ -28,6 +28,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A3825](A3825.md) | Option '{option}' is given twice; TRUNCATE TABLE and LOAD accept each option once |
 | [A3850](A3850.md) | ${name} is not a recognized function{suggestions} |
 | [A3942](A3942.md) | MultiDimensional property '{name}' takes a subscript, not empty parentheses |
+| [A3963](A3963.md) | '{entry}' contradicts {with} |
 | [A4025](A4025.md) | The callee's public list names '{name}', which is private here |
 | [A4304](A4304.md) | {what} is not allowed in {context} (IRIS: {iris}) |
 | [A4439](A4439.md) | Cannot find routine '{routine}' in the workspace or on the IRIS instance |
@@ -48,6 +49,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A6071](A6071.md) | Wrong number of arguments: '{name}' takes {takes}; the statement fails when it runs |
 | [A6127](A6127.md) | Not enough arguments to the macro '{name}', which takes {expected} |
 | [A6319](A6319.md) | Parameter '{name}' is a constant: it takes no arguments |
+| [A6408](A6408.md) | An `As COSEXPRESSION` parameter needs an expression in quotes as its value |
 | [A6418](A6418.md) | '{name}' is a {actual}, which cannot serve as a {used}; the statement fails when it runs |
 | [A6442](A6442.md) | Method '{name}' has the name of a label in include file '{include}', which IRIS refuses (`<LABELREDEF>`) |
 | [A6587](A6587.md) | Invalid macro argument: {reason} |
@@ -86,17 +88,21 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A1368](A1368.md) | Not in a class context; this relies on `$this` being set when it runs |
 | [A1817](A1817.md) | Variable '{name}' is already NEW'd; this NEW discards its current value |
 | [A1841](A1841.md) | Method '{name}' overrides {cls}'s {difference} |
+| [A2764](A2764.md) | Parameter '{name}' is declared As {has} here, but {declares} in superclass {cls} |
 | [A3236](A3236.md) | $CASE without a default raises `<ILLEGAL VALUE>` when no case matches |
 | [A3303](A3303.md) | Cannot find routine '{routine}' in the workspace; there is no IRIS environment to check against |
 | [A3372](A3372.md) | '{name}' is not a parameter of {class}, the type of {of}{hint} |
 | [A3717](A3717.md) | Class '{name}' is also declared in {other_uri} |
 | [A3904](A3904.md) | The macro '{name}' is defined in the body of method '{method}', which only the methods compiled after it see |
+| [A3962](A3962.md) | '{entry}' has no effect: {reason} |
 | [A4344](A4344.md) | An error here re-enters the handler {var} still names |
 | [A4418](A4418.md) | {call} is a legacy $ZUTIL call{replacement} |
 | [A4476](A4476.md) | Output formal argument '{name}' is never assigned |
 | [A4608](A4608.md) | {what} '{name}' is an SQL reserved word: SQL must quote it{advice} |
 | [A4718](A4718.md) | Cannot find member '{mem}' in {cls}, an abstract class whose subclass here may have it{suggestions} |
+| [A5127](A5127.md) | Parameter '{name}' is declared As {meta_type} ({target}), but its value {value} is {source} |
 | [A5156](A5156.md) | ${function} is documented to take at most {documented} argument(s), but was given {given}; IRIS tolerates the extra |
+| [A5306](A5306.md) | Cannot find parameter '{mem}' in {cls}, so the read gives ""{suggestions} |
 | [A5579](A5579.md) | Passing {actual} argument to '{name}', which is {wanted} formal argument |
 | [A5713](A5713.md) | The IRIS documentation says "Relationships can only be defined for persistent classes", and '{cls}' is not persistent |
 | [A5718](A5718.md) | Variable '{name}' is assigned but never read |
@@ -113,7 +119,6 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A7548](A7548.md) | No QUIT or RETURN at the end of the body |
 | [A7731](A7731.md) | {value} doesn't match the pattern of {what} |
 | [A8139](A8139.md) | {source} is abstract, so this value may not be the {target} it is taken for |
-| [A8317](A8317.md) | '{meta_type}' is not a recognized parameter type; available: {available} |
 | [A8456](A8456.md) | This condition is always {value} |
 | [A8997](A8997.md) | Returns a '{actual}' where no return type is declared |
 | [A9241](A9241.md) | $SELECT without a default raises `<SELECT>` when no condition holds |

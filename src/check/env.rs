@@ -3,7 +3,7 @@
 //!   (and IRIS, when connected), records cross-file references, and raises "soft" diagnostics
 //!   for anything it couldn't confirm.
 //! - `DocumentEnv`/`ClassDocument`: the file being checked, with its macros and `#include`s
-//!   and, for a class, its name and language.
+//!   and, for a class, its name.
 //! - `CodeEnv`: one method body or routine block, with `this` and local labels.
 //!
 //! Reads `details.rs` and `lib.rs`'s `WorkspaceStruct`; produces `types.rs` values for
@@ -19,19 +19,21 @@ use std::{
     ops::Deref,
 };
 
-use tygr::OLC;
+use tygr::{OLC, Parse, Print};
 
-use crate::bindings::{InlayHint, MemberKind, RefMode};
+use crate::bindings::{InlayHint, MemberKind, ParameterInfo, RefMode};
 use crate::check::errors::*;
 use crate::check::flow::{Flow, Join, OutputCell};
+use crate::check::keywords::MethodKeywords;
 use crate::check::types::*;
 pub use crate::details::Positions;
 use crate::details::{
-    MemberDetails, MemberKindSpecificDetails, MemberNs, RoutineElementDetails, WithRange,
+    ClassDetails, MemberDetails, MemberKindSpecificDetails, MemberNs, ParameterDetails,
+    RoutineElementDetails, WithRange,
 };
 use crate::diagnostic_filter::Place;
 use crate::{
-    Definitions, DocKind, MacroDefinitions, Name, SourceMap, WorkspaceStruct, bindings,
+    Definitions, DocKind, MacroDefinitions, Name, SourceMap, WorkspaceStruct, bindings, cos,
     format::{Finding, Span},
     macro_expand::Fidelity,
 };
@@ -53,8 +55,14 @@ pub(crate) trait Namespace {
     type Ty: ClassNames + Default;
     // Where its members are declared.
     const NS: MemberNs;
+    // Measured on IRIS 2026.2: a missing one reads as `""` instead of failing.
+    const MISSING_IS_EMPTY: bool = false;
     // The type of a member a workspace class declares, and whether it's instance-only.
-    fn declared(member: &WithRange<MemberDetails>, uri: &str) -> Option<(Self::Ty, bool)>;
+    fn declared(
+        member: &WithRange<MemberDetails>,
+        uri: &str,
+        cls: &ClassDetails,
+    ) -> Option<(Self::Ty, bool)>;
     // Likewise for one IRIS reports, corrected by the mask.
     fn reported(member: bindings::MemberInfo) -> Option<(Self::Ty, bool)>;
     // A method as this namespace sees it: the generated members, and those taken as present past
@@ -73,7 +81,9 @@ pub(crate) trait Namespace {
     }
 }
 
-pub(crate) struct Parameters;
+// `..#NAME` is resolved when the class compiles; `x.#NAME` when it runs, as `$Parameter` is.
+pub(crate) struct Parameters<const AT_RUN: bool = false>;
+pub(crate) type RunParameters = Parameters<true>;
 pub(crate) struct Properties<A>(PhantomData<A>);
 pub(crate) struct Methods;
 
@@ -112,22 +122,34 @@ fn serves(hook: &TyProcedure, name_arg: usize, mem: &str) -> bool {
     .is_none_or(|pattern| crate::check::pattern::matches(&pattern, mem) != Some(false))
 }
 
-impl Namespace for Parameters {
-    type Ty = Ty;
+// A parameter is held as written; `parameter_ty` types a read of it.
+impl<const AT_RUN: bool> Namespace for Parameters<AT_RUN> {
+    type Ty = ParameterDetails;
     const NS: MemberNs = MemberNs::Parameter;
+    const MISSING_IS_EMPTY: bool = AT_RUN;
 
-    fn declared(member: &WithRange<MemberDetails>, _: &str) -> Option<(Ty, bool)> {
-        let MemberKindSpecificDetails::Parameter { ty, .. } = &member.kind else {
-            return None;
-        };
-        Some((ty.clone().unwrap_or_default(), false))
+    fn declared(
+        member: &WithRange<MemberDetails>,
+        _: &str,
+        _: &ClassDetails,
+    ) -> Option<(ParameterDetails, bool)> {
+        match &member.kind {
+            MemberKindSpecificDetails::Parameter(p) => Some((p.clone(), false)),
+            _ => None,
+        }
     }
 
-    fn reported(member: bindings::MemberInfo) -> Option<(Ty, bool)> {
-        let MemberKind::Parameter(p) = member.kind else {
+    // The one place a reported parameter's text becomes the grammar's type and value.
+    fn reported(member: bindings::MemberInfo) -> Option<(ParameterDetails, bool)> {
+        let MemberKind::Parameter(ParameterInfo { t, v }) = member.kind else {
             return None;
         };
-        Some((p.t.as_deref().map(parameter_ty).unwrap_or_default(), false))
+        let parameter = ParameterDetails {
+            as_type: t.and_then(|t| <cos::ParameterType>::parse(&t).ok()),
+            default: (v.and_then(|v| <cos::ParameterValue>::parse(&v).ok()))
+                .map(|v| WithRange::new(v, Default::default())),
+        };
+        Some((parameter, false))
     }
 }
 
@@ -135,7 +157,11 @@ impl<A: Access> Namespace for Properties<A> {
     type Ty = PropertyTy;
     const NS: MemberNs = MemberNs::Property;
 
-    fn declared(member: &WithRange<MemberDetails>, _: &str) -> Option<(PropertyTy, bool)> {
+    fn declared(
+        member: &WithRange<MemberDetails>,
+        _: &str,
+        _: &ClassDetails,
+    ) -> Option<(PropertyTy, bool)> {
         let MemberKindSpecificDetails::Property {
             ty,
             collection,
@@ -232,7 +258,11 @@ impl Namespace for Methods {
         })))
     }
 
-    fn declared(member: &WithRange<MemberDetails>, uri: &str) -> Option<(TyProcedureOrAny, bool)> {
+    fn declared(
+        member: &WithRange<MemberDetails>,
+        uri: &str,
+        cls: &ClassDetails,
+    ) -> Option<(TyProcedureOrAny, bool)> {
         let MemberKindSpecificDetails::MethodOrClassMethod(m) = &member.kind else {
             return None;
         };
@@ -244,11 +274,7 @@ impl Namespace for Methods {
                 .collect(),
             variadic_arg: m.variadic_arg.as_ref().map(|arg| arg.it.clone()),
             out: m.out.it.clone(),
-            procedure_block: Some(
-                m.procedure_block
-                    .as_ref()
-                    .map_or(vec![], |x| x.iter().map(|x| x.to_string()).collect()),
-            ),
+            procedure_block: Some(MethodKeywords::of(cls, m, &mut vec![]).public_list()),
             formal_list: true,
             uri: Some(uri.to_string()),
             declared_at: Some(member.range),
@@ -629,9 +655,17 @@ impl<'a> WorkspaceEnv<'a> {
 
     // The nearest superclass declaration of `mem` in `N`'s namespace, which `cls`'s own overrides.
     pub(crate) fn overridden<N: Namespace>(&self, cls: &str, mem: &str) -> Option<Found<N::Ty>> {
-        self.ancestry(cls)
-            .skip(1)
-            .find_map(|(_, resolved)| self.declared_in::<N>(&resolved, mem))
+        self.inherited::<N>(cls, mem).next()
+    }
+
+    // The superclass declarations of `mem` in `N`'s namespace, the nearest first.
+    pub(crate) fn inherited<'s, N: Namespace>(
+        &'s self,
+        cls: &str,
+        mem: &'s str,
+    ) -> impl Iterator<Item = Found<N::Ty>> + 's {
+        (self.ancestry(cls).skip(1))
+            .filter_map(move |(_, resolved)| self.declared_in::<N>(&resolved, mem))
     }
 
     // The names in `N`'s namespace along `cls`'s chain -- all ObjectScript can refer to there.
@@ -669,7 +703,7 @@ impl<'a> WorkspaceEnv<'a> {
                     .map(|member| bindings::MemberInfo {
                         uri: Some(uri.clone()),
                         origin: Some(cls.clone()),
-                        ..member.into()
+                        ..bindings::MemberInfo::of(member, details)
                     })
                     .collect(),
                 Some(Class::Iris(info)) => info.members.clone(),
@@ -1058,6 +1092,13 @@ impl<'a> WorkspaceEnv<'a> {
                     suggestions: Suggestions(suggestions),
                 }
                 .into()
+            } else if N::MISSING_IS_EMPTY {
+                TypeErrorKind::CannotFindParameter {
+                    cls: obj.to_string(),
+                    mem,
+                    suggestions: Suggestions(suggestions),
+                }
+                .into()
             } else {
                 QuasiTypeError::cannot_find_member(obj.to_string(), mem, suggestions, has_get)
             }
@@ -1114,9 +1155,9 @@ impl<'a> WorkspaceEnv<'a> {
             .find_map(|(_, resolved)| match &resolved {
                 Some(Class::Workspace(_, details)) => {
                     match &details.member(MemberNs::Parameter, param)?.kind {
-                        crate::details::MemberKindSpecificDetails::Parameter {
-                            default, ..
-                        } => Some(default.clone()),
+                        MemberKindSpecificDetails::Parameter(p) => {
+                            Some(p.default.as_ref().map(|v| v.it.print()))
+                        }
                         _ => None,
                     }
                 }
@@ -1271,7 +1312,7 @@ impl<'a> WorkspaceEnv<'a> {
         match resolved {
             Some(Class::Workspace(uri, details)) => {
                 let member = details.member(N::NS, mem)?;
-                let (mut ty, is_instance_only) = N::declared(member, uri)?;
+                let (mut ty, is_instance_only) = N::declared(member, uri, details)?;
                 // A member's declared type names are written relative to the declaring class.
                 ty.class_names(&mut |t| self.qualify_ty(t, &details.name.it));
                 let location = bindings::Location::new(uri.to_string(), member.it.name.range);
@@ -2061,8 +2102,6 @@ pub struct WorkspaceEnv<'a> {
 
 pub struct ClassDocument {
     pub class: ClassTy,
-    // `[ Language = ... ]`: what its methods are written in unless they say otherwise.
-    pub language: Option<bindings::Language>,
     pub macro_definitions: MacroDefinitions,
     pub body_macros: RefCell<crate::macro_expand::BodyMacros>,
     // The labels its include files define, which every method body may call.
@@ -2072,7 +2111,6 @@ pub struct ClassDocument {
 impl ClassDocument {
     pub fn new(
         class: ClassTy,
-        language: Option<bindings::Language>,
         macro_definitions: MacroDefinitions,
         include_labels: Labels,
     ) -> Self {
@@ -2096,7 +2134,6 @@ impl ClassDocument {
         Self {
             include_labels,
             class,
-            language,
             macro_definitions,
             body_macros: Default::default(),
         }

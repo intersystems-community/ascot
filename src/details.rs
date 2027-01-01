@@ -17,12 +17,10 @@ use either::Either::{Left, Right};
 use tygr::{Grammar, IntoInner, OLC, Parse, Prefix, Print, Ranged, StringOf};
 
 use crate::bindings::{self, RefMode};
-use crate::check::types::{
-    Const, FormalArg, ProcedureBlock, Ty, TyProcedure, parameter_ty, with_params,
-};
+use crate::check::types::{Const, FormalArg, Ty, TyProcedure, with_params};
 use crate::cos::{self, AllowMacro, FailableKeyword, HasMemberKeyword, KeywordList};
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct WithRange<T> {
     pub it: T,
     pub range: bindings::Range,
@@ -177,7 +175,7 @@ impl MemberNs {
     // named `X`, and IRIS compiles a same-named method beside it.
     pub(crate) fn of(kind: &MemberKindSpecificDetails) -> Self {
         match kind {
-            MemberKindSpecificDetails::Parameter { .. } => Self::Parameter,
+            MemberKindSpecificDetails::Parameter(_) => Self::Parameter,
             MemberKindSpecificDetails::Property { .. } => Self::Property,
             MemberKindSpecificDetails::MethodOrClassMethod(..)
             | MemberKindSpecificDetails::ClientMethod => Self::Method,
@@ -207,6 +205,8 @@ pub(crate) struct ClassDetails {
     pub(crate) doc: String,
     pub(crate) name: WithRange<String>,
     pub(crate) extends: Vec<WithRange<String>>,
+    // The classes `CompileAfter`, `DependsOn` and `PropertyClass` name.
+    pub(crate) keyword_classes: Vec<WithRange<String>>,
     // The `Import` packages, for resolving unqualified class names in this class.
     pub(crate) imports: Vec<String>,
     pub(crate) keywords: ClassKeywords,
@@ -296,6 +296,13 @@ pub struct IndexKey {
     pub collation: Option<String>,
 }
 
+// A parameter as written.
+#[derive(Clone, Default)]
+pub struct ParameterDetails {
+    pub as_type: Option<cos::ParameterType>,
+    pub default: Option<WithRange<cos::ParameterValue>>,
+}
+
 pub enum MemberKindSpecificDetails {
     MethodOrClassMethod(Box<MethodDetails>),
     Property {
@@ -315,13 +322,7 @@ pub enum MemberKindSpecificDetails {
         // A relationship's; `None` for a property.
         cardinality: Option<bindings::Cardinality>,
     },
-    Parameter {
-        ty: Option<Ty>,
-        default: Option<String>,
-        // Raw meta-type text (e.g. `"STRING"`), kept separately from `ty` since an unrecognized
-        // meta-type maps `ty` to `Ty::Any`, indistinguishable from no declared type at all.
-        as_type: Option<String>,
-    },
+    Parameter(ParameterDetails),
     ClientMethod,
     ForeignKey,
     Index(IndexDetails),
@@ -333,21 +334,19 @@ pub enum MemberKindSpecificDetails {
         normal_args: Vec<WithRange<FormalArg>>,
         variadic_arg: Option<WithRange<FormalArg>>,
         ty: Option<Ty>,
-        sql: Option<bindings::SqlProjection>,
+        has_text: bool,
+        keywords: Vec<WithRange<cos::QueryKeyword>>,
     },
 }
 
+#[derive(Default)]
 pub struct MethodDetails {
     pub is_class_method: bool,
     pub normal_args: Vec<WithRange<FormalArg>>,
     pub variadic_arg: Option<WithRange<FormalArg>>,
     pub out: WithRange<Option<Ty>>,
-    pub language: Option<bindings::Language>,
-    pub mode: Option<cos::CodeMode>,
-    pub procedure_block: ProcedureBlock,
-    pub is_abstract: bool,
-    pub is_private: bool,
-    pub sql: Option<bindings::SqlProjection>,
+    // The entries of its keyword list that are method keywords, in the order written.
+    pub keywords: Vec<WithRange<cos::MethodKeyword>>,
     pub body: WithRange<String>,
     // Byte offset of the method's own declaration (`Method`/`ClassMethod` keyword).
     pub header_start: usize,
@@ -599,6 +598,11 @@ fn type_names(member: &cos::Member, olc: &OLC) -> Vec<WithRange<String>> {
             .into_iter()
             .chain(formals(query.formal_spec.as_ref()))
             .collect(),
+        cos::Member::Projection(projection) => {
+            of_type(projection.as_type.as_deref()).into_iter().collect()
+        }
+        cos::Member::Index(index) => of_type(index.index_class()).into_iter().collect(),
+        cos::Member::ForeignKey(key) => vec![with_range_name(&key.ref_class, olc)],
         _ => vec![],
     }
 }
@@ -625,6 +629,23 @@ fn typed<K: Grammar>(
         .into_iter()
         .flat_map(KeywordList::items)
         .filter_map(|entry| (***entry).as_ref().left())
+}
+
+// The entries of a keyword list that are its declaration's keywords, each at its own text.
+fn typed_entries<K: Grammar>(
+    keywords: Option<KeywordList<FailableKeyword<K>>>,
+    olc: &OLC,
+) -> Vec<WithRange<K>> {
+    let entries = keywords.into_iter().flat_map(|list| list.entries);
+    entries
+        .flat_map(|entries| entries.items)
+        .filter_map(|entry| {
+            let start = entry.start;
+            let keyword = entry.into_inner().into_inner().left()?;
+            let range = olc.span(start, start + keyword.print().len());
+            Some(WithRange::new(keyword, range))
+        })
+        .collect()
 }
 
 // The entries that are no keyword of the declaration as written, at their name's range.
@@ -702,7 +723,7 @@ pub(crate) fn index_type(type_: &cos::IndexType) -> Option<bindings::IndexType> 
 }
 
 // A `(a, b)` or single-item list value.
-fn class_list_text(value: &str) -> Vec<String> {
+pub(crate) fn class_list_text(value: &str) -> Vec<String> {
     crate::atelier::split_classes(unbracketed(value, '(', ')'))
 }
 
@@ -749,16 +770,17 @@ impl ClassDetails {
     }
 }
 
-impl TryFrom<&str> for ClassDetails {
-    type Error = tygr::Error;
+impl std::str::FromStr for ClassDetails {
+    type Err = tygr::Error;
 
-    fn try_from(src: &str) -> Result<ClassDetails, Self::Error> {
+    fn from_str(src: &str) -> Result<ClassDetails, Self::Err> {
         let cls = cos::ClassDefinition::parse(src)?;
         let olc = OLC::new(src);
         let gaps = std::iter::once(&cls.gap_start).chain(cls.directives.iter().map(|d| d.gap()));
         let doc = extract_document_comments(&gaps.map(|gap| gap.0.as_str()).collect::<String>());
         let mut name = with_range_name(&cls.name, &olc);
-        crate::check::types::normalize_class_name(&mut name.it);
+        let unpackaged = !name.it.contains('.');
+        crate::check::types::declared_class_name(&mut name.it);
         let extends_list = cls.extends.as_ref().map(|e| &e.class_list);
         let import_list = cls.import().map(|i| &i.packages);
         let include_list = cls.include().map(|i| &*i.files);
@@ -777,6 +799,7 @@ impl TryFrom<&str> for ClassDetails {
             .collect();
         let include_range = cls.include().map(|include| olc.range(&include.files));
         let mut keywords = ClassKeywords::default();
+        let mut keyword_classes = Vec::new();
         let mut storage_strategy = "Default".to_string();
         for keyword in typed(cls.keyword_list.as_ref()) {
             use cos::ClassKeyword::*;
@@ -786,6 +809,8 @@ impl TryFrom<&str> for ClassDetails {
                     keywords.class_type =
                         Some(v.value.as_ref().left().map(bindings::ClassType::from))
                 }
+                CompileAfter(v) => keyword_classes.extend(v.value.classes()),
+                DependsOn(v) => keyword_classes.extend(v.value.classes()),
                 Deprecated(flag) => keywords.deprecated = flag.is_set(),
                 Final(flag) => keywords.final_ = flag.is_set(),
                 Inheritance(v) => keywords.inheritance = Some((&v.value).into()),
@@ -793,6 +818,7 @@ impl TryFrom<&str> for ClassDetails {
                 NoExtent(flag) => keywords.no_extent = flag.is_set(),
                 ProcedureBlock(flag) => keywords.procedure_block = Some(flag.is_set()),
                 PropertyClass(v) => {
+                    keyword_classes.extend(v.value.classes());
                     keywords.property_class = v.value.classes().iter().map(|c| c.print()).collect()
                 }
                 SqlTableName(v) => {
@@ -804,6 +830,9 @@ impl TryFrom<&str> for ClassDetails {
                 _ => {}
             }
         }
+        let keyword_classes = (keyword_classes.into_iter())
+            .map(|class| with_range_name(class, &olc))
+            .collect();
         let keyword_issues = keyword_issues_in(cls.keyword_list.as_ref(), &olc);
         let lists = [
             ("Extends", extends_list),
@@ -817,7 +846,11 @@ impl TryFrom<&str> for ClassDetails {
                 undocumented.push(WithRange::new(what, olc.span(start, end)));
             }
         }
-        let class_procedure_block = keywords.procedure_block.unwrap_or(true);
+        if unpackaged {
+            // Class Definitions, Top Level Class Syntax: "package (required) is a valid package name".
+            let what = "A class name without a package".to_string();
+            undocumented.push(WithRange::new(what, name.range));
+        }
         let mut comments = gap_comments(&cls.gap_start, 0);
         let mut at = cls.gap_start.0.as_str().len();
         for directive in &cls.directives {
@@ -851,7 +884,7 @@ impl TryFrom<&str> for ClassDetails {
             {
                 keywords.sql_row_id_name = storage.text("SqlRowIdName");
             }
-            let kind = process_member(&olc, src, member, class_procedure_block);
+            let kind = process_member(&olc, src, member);
             members.insert(WithRange {
                 it: MemberDetails {
                     name,
@@ -870,6 +903,7 @@ impl TryFrom<&str> for ClassDetails {
             doc,
             name,
             extends,
+            keyword_classes,
             keywords,
             keyword_issues,
             undocumented,
@@ -912,12 +946,7 @@ fn undocumented_in(member: &Ranged<cos::Member>, olc: &OLC) -> Vec<WithRange<Str
     }
 }
 
-fn process_member(
-    olc: &OLC,
-    src: &str,
-    member: Ranged<cos::Member>,
-    class_procedure_block: bool,
-) -> MemberKindSpecificDetails {
+fn process_member(olc: &OLC, src: &str, member: Ranged<cos::Member>) -> MemberKindSpecificDetails {
     let member_start = member.start;
     match member.into_inner() {
         cos::Member::ForeignKey(_) => MemberKindSpecificDetails::ForeignKey,
@@ -975,16 +1004,14 @@ fn process_member(
                 member_start,
                 method,
                 is_class_method,
-                class_procedure_block,
             )
         }
         cos::Member::Parameter(parameter) => {
-            let as_type = parameter.as_type.as_deref().map(Print::print);
-            MemberKindSpecificDetails::Parameter {
-                ty: as_type.as_deref().map(parameter_ty),
-                default: parameter.default.as_ref().map(|v| v.deref().print()),
-                as_type,
-            }
+            let default = parameter.default.map(|v| (olc.range(&v.prefixed), v.prefixed));
+            MemberKindSpecificDetails::Parameter(ParameterDetails {
+                default: default.map(|(range, v)| WithRange::new(v.into_inner(), range)),
+                as_type: parameter.as_type.map(|t| t.ann),
+            })
         }
         cos::Member::Projection(_) => MemberKindSpecificDetails::Projection,
         cos::Member::Property(property) => match property {
@@ -1049,27 +1076,14 @@ fn process_member(
         },
         cos::Member::Query(query) => {
             let (normal_args, variadic_arg) = formal_args(olc, query.formal_spec.as_ref());
+            let has_text = query.has_text();
+            let keywords = typed_entries(query.keywords, olc);
             MemberKindSpecificDetails::Query {
                 normal_args,
                 variadic_arg,
                 ty: query.return_type.as_deref().map(Ty::from),
-                sql: {
-                    let mut sql = bindings::SqlProjection::default();
-                    for keyword in typed(query.keywords.as_ref()) {
-                        match keyword {
-                            cos::QueryKeyword::SqlProc(flag) => sql.procedure = flag.is_set(),
-                            cos::QueryKeyword::SqlName(v) => sql.name = sql_name(&v.value),
-                            // IRIS 2026.2, measured: no view of a class query without text,
-                            // whatever its type (ERROR #5263).
-                            cos::QueryKeyword::SqlView(flag) => {
-                                sql.view = flag.is_set() && query.has_text()
-                            }
-                            cos::QueryKeyword::SqlViewName(v) => sql.view_name = sql_name(&v.value),
-                            _ => {}
-                        }
-                    }
-                    Some(sql).filter(|sql| *sql != bindings::SqlProjection::default())
-                },
+                has_text,
+                keywords,
             }
         }
         cos::Member::Storage(_) => MemberKindSpecificDetails::Storage,
@@ -1084,7 +1098,6 @@ fn method_kind(
     header_start: usize,
     mut method: cos::Method,
     is_class_method: bool,
-    class_procedure_block: bool,
 ) -> MemberKindSpecificDetails {
     let body_start = method.body.wrapped.start;
     // `normal_args`/`out` stay ranged against the class's whole-document `olc`, like any other
@@ -1122,41 +1135,7 @@ fn method_kind(
         .as_ref()
         .map(|x| x.as_deref().map(Ty::from));
     let out = olc.with_range(out);
-    let mut language = None;
-    let mut mode = None;
-    let mut procedure_block = None;
-    let mut public_list = Vec::new();
-    let mut is_abstract = false;
-    let mut is_private = false;
-    let mut sql = bindings::SqlProjection::default();
-    let keywords = method.header.keywords.take().into_iter();
-    for entry in keywords
-        .flat_map(|list| list.entries)
-        .flat_map(|entries| entries.items)
-    {
-        use cos::MethodKeyword::*;
-        let range = olc.range(&entry);
-        match entry.into_inner().into_inner() {
-            Left(Language(v)) => language = Some((&v.value).into()),
-            Left(CodeMode(v)) => mode = Some(v.value),
-            Left(ProcedureBlock(v)) => procedure_block = Some(v.value.is_set()),
-            // Each name at the keyword's own range.
-            Left(PublicList(v)) => {
-                public_list = class_list_text(&v.value.print())
-                    .into_iter()
-                    .map(|name| WithRange::new(name, range))
-                    .collect()
-            }
-            Left(Abstract(flag)) => is_abstract = flag.is_set(),
-            Left(Private(flag)) => is_private = flag.is_set(),
-            Left(SqlProc(flag)) => sql.procedure = flag.is_set(),
-            Left(SqlName(v)) => sql.name = sql_name(&v.value),
-            _ => {}
-        }
-    }
-    let procedure_block = procedure_block
-        .unwrap_or(class_procedure_block)
-        .then_some(public_list);
+    let keywords = typed_entries(method.header.keywords.take(), olc);
     let raw_body = method.body.into_inner().into_inner();
     let body = olc.with_range(raw_body).map(|x| x.print());
     MemberKindSpecificDetails::MethodOrClassMethod(Box::new(MethodDetails {
@@ -1168,17 +1147,12 @@ fn method_kind(
         header_start,
         header_text: header_text.to_string(),
         brace_defaults,
-        language,
-        mode,
-        procedure_block,
-        is_abstract,
-        is_private,
-        sql: Some(sql).filter(|sql| *sql != bindings::SqlProjection::default()),
+        keywords,
     }))
 }
 
 // A SQL name as a keyword value: bare, or in quotes. IRIS takes `""` as no name.
-fn sql_name(value: &cos::KeywordSqlName) -> Option<String> {
+pub(crate) fn sql_name(value: &cos::KeywordSqlName) -> Option<String> {
     Some(crate::check::types::unquoted(&value.print())).filter(|name| !name.is_empty())
 }
 

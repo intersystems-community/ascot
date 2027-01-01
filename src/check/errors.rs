@@ -7,7 +7,7 @@
 
 use crate::{
     bindings::{DiagnosticRelatedInformation, DiagnosticSeverity, Location, Range, RefMode},
-    check::types::*,
+    check::{keywords, types::*},
 };
 
 #[derive(Debug)]
@@ -284,6 +284,33 @@ type_error_kinds! {
         suggestions: Suggestions,
         dynamic: DynamicGet,
     },
+    /// The code reads a class parameter from an object or a named class, as in `obj.#LIMIT` or
+    /// `##class(Demo.Config).#LIMIT`, and neither that class nor any superclass declares it. The
+    /// nearest declared names follow as suggestions. IRIS compiles the read and it gives `""` when
+    /// the code runs, unlike `..#LIMIT`, which IRIS refuses to compile. Spell the class parameter
+    /// as the class declares it, or declare it.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.MissingParameter
+    /// {
+    ///
+    /// Parameter LIMIT = 10;
+    ///
+    /// ClassMethod Read() As %String
+    /// {
+    ///     Quit ##class(Demo.MissingParameter).#LIMT //! A5306
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A5306"]
+    #[severity = Warning]
+    #[message = "Cannot find parameter '{mem}' in {cls}, so the read gives \"\"{suggestions}"]
+    CannotFindParameter {
+        cls: String,
+        mem: String,
+        suggestions: Suggestions,
+    },
     /// The value's declared class is abstract, and neither it nor any superclass declares the
     /// member. The nearest declared names follow as suggestions. When the code runs, the value is
     /// an instance of some subclass, which may have the member. IRIS compiles the reference and
@@ -474,10 +501,11 @@ type_error_kinds! {
     /// The code refers to a class, method, property or class parameter that is declared
     /// `[ Deprecated ]`: its author asks that new code not use it, and may remove it. IRIS compiles
     /// and runs the reference like any other. Use what the documentation of the class or member
-    /// names instead. A reference that stands in a deprecated class or member is not reported. A
-    /// member stays deprecated in a subclass that inherits it. An override without the keyword is
-    /// not deprecated, though its `##super` calls the deprecated method, and neither are the
-    /// members or the subclasses of a deprecated class.
+    /// names instead. In embedded SQL a table refers to its class and a stored procedure to its
+    /// method. A reference that stands in a deprecated class or member is not reported. A member
+    /// stays deprecated in a subclass that inherits it. An override without the keyword is not
+    /// deprecated, though its `##super` calls the deprecated method, and neither are the members
+    /// or the subclasses of a deprecated class.
     ///
     /// ```objectscript
     /// Class Demo.Mailer Extends %RegisteredObject
@@ -565,6 +593,78 @@ type_error_kinds! {
         cls: String,
         difference: OverrideDifference,
     },
+    /// A subclass redeclares a class parameter of a superclass with a different `As` type, or with
+    /// a type where the superclass writes none. The superclass's methods read the parameter as the
+    /// superclass declares it, and get the subclass's value. IRIS compiles the class. In the
+    /// subclass, write the superclass's type or none: without one the parameter keeps it.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.Shape
+    /// {
+    ///
+    /// Parameter SIDES As INTEGER = 0;
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.Square Extends Demo.Shape
+    /// {
+    ///
+    /// Parameter SIDES As STRING = "four"; //! A2764
+    ///
+    /// }
+    /// ```
+    #[code = "A2764"]
+    #[severity = Warning]
+    #[message = "Parameter '{name}' is declared As {has} here, but {declares} in superclass {cls}"]
+    OverrideParameterType {
+        name: String,
+        has: String,
+        declares: String,
+        cls: String,
+    },
+    /// The value of a class parameter does not fit its `As` type, written on the parameter or
+    /// inherited from a superclass. The message gives the type as declared, the ObjectScript type
+    /// that stands for, and what the value is. IRIS compiles the class and keeps the value as
+    /// written, so `+5`, `5.0` and `"5"` are no integers, and code that reads the parameter gets
+    /// a value of another type than the declaration promises. Change the value or the type.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.ParameterValueType Extends %RegisteredObject
+    /// {
+    ///
+    /// Parameter LIMIT As INTEGER = "ten"; //! A5127
+    ///
+    /// }
+    /// ```
+    #[code = "A5127"]
+    #[severity = Warning]
+    #[message = "Parameter '{name}' is declared As {meta_type} ({target}), but its value {value} is {source}"]
+    ParameterValueType {
+        name: String,
+        meta_type: String,
+        target: Ty,
+        value: String,
+        source: &'static str,
+    },
+    /// A parameter declared `As COSEXPRESSION` holds an ObjectScript expression in quotes, which
+    /// IRIS runs each time the parameter is read. This one has no value, an empty one, or one in
+    /// braces. IRIS refuses to compile the class with `#1054: Invalid expression`. Give the
+    /// expression as a quoted string.
+    ///
+    /// ```objectscript
+    /// Class Demo.ExpressionParameterWithoutValue Extends %RegisteredObject
+    /// {
+    ///
+    /// Parameter STARTED As COSEXPRESSION; //! A6408
+    ///
+    /// }
+    /// ```
+    #[code = "A6408"]
+    #[severity = Error]
+    #[message = "An `As COSEXPRESSION` parameter needs an expression in quotes as its value"]
+    ExpressionParameterWithoutValue,
     /// `##super()` calls the superclass's version of the method it appears in, but no superclass
     /// declares a method of that name. A `%DispatchMethod` or a property of that name in a
     /// superclass does not take its place. IRIS reports `MPP5386` when it compiles the class, and
@@ -1080,6 +1180,64 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "'{entry}' is not a class keyword as written, though IRIS compiles it"]
     UnrecognizedClassKeyword { entry: String },
+    /// An entry in the keyword list of a method or class query changes nothing: IRIS compiles the
+    /// class as if the entry were not there. Delete the entry, or add the keyword it depends on.
+    ///
+    /// Here no stored procedure is projected for `SqlName` to rename, so
+    /// `CALL Demo.SayHello('Ann')` fails with SQLCODE -428.
+    ///
+    /// ```objectscript
+    /// Class Demo.Greeting
+    /// {
+    ///
+    /// ClassMethod Hello(name As %String) As %String [ SqlName = SayHello ] //! A3962
+    /// {
+    ///     Quit "Hello, "_name
+    /// }
+    ///
+    /// }
+    /// ```
+    ///
+    /// Reported: a method's `SqlName` or `ExternalProcName` without `SqlProc`, `SqlViewName` without
+    /// `SqlView`, `PublicList` on a method that is no procedure block, `ProcedureBlock` on a method
+    /// in another language, `SqlProc`, `CodeMode` or any of these on an abstract method, and a
+    /// keyword given a second time with the same value. The
+    /// [Class Definition Syntax and Keyword Reference](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROBJ)
+    /// says when each applies, as of `SqlName`: "Applies only if this method is projected as an
+    /// SQL stored procedure."
+    #[code = "A3962"]
+    #[severity = Warning]
+    #[message = "'{entry}' has no effect: {reason}"]
+    KeywordWithoutEffect { entry: String, reason: &'static str },
+    /// An entry in the keyword list of a method or class query contradicts another entry, or what
+    /// the member is. IRIS compiles most such lists without a message and follows one of the two,
+    /// so the class may not do what its reader takes the list to say. Keep the entry you mean.
+    ///
+    /// IRIS keeps the first of a repeated keyword, so here the method is private:
+    ///
+    /// ```objectscript raises=<PRIVATE METHOD> do ##class(Demo.Farewell).Bye("Ann")
+    /// Class Demo.Farewell
+    /// {
+    ///
+    /// ClassMethod Bye(name As %String) As %String [ Private, Not Private ] //! A3963
+    /// {
+    ///     Quit "Goodbye, "_name
+    /// }
+    ///
+    /// }
+    /// ```
+    ///
+    /// Also reported:
+    ///
+    /// - `Not SqlProc` on a method written in `tsql` or `ispl`: it is a stored procedure with or
+    ///   without `SqlProc`.
+    /// - `SqlProc` on an instance method, which IRIS refuses to compile (ERROR #5310). The
+    ///   [reference](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROBJ_method_sqlproc)
+    ///   says: "Only class methods (not instance methods) can be called as SQL stored procedures."
+    #[code = "A3963"]
+    #[severity = Error]
+    #[message = "'{entry}' contradicts {with}"]
+    KeywordConflict { entry: String, with: String },
     /// A name beginning with `_`, in the form `_txtStatus`, `_txtStatus.Text` or
     /// `_frmMain!txtStatus.Text`, is a Caché Direct callback to a control of a Visual Basic client.
     /// IRIS compiles the line but has no such client, so the line raises `<_CALLBACK SYNTAX>` when
@@ -1100,10 +1258,8 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "A Caché Direct callback raises <_CALLBACK SYNTAX>: IRIS has no client to call"]
     CacheDirectCallback,
-    /// The code uses a form the IRIS documentation does not give, though IRIS compiles it. Two such
-    /// forms are `list Of` before a relationship's class, and an empty entry in `Extends`, `Import`
-    /// or `Include`. The relationship is what it would be without `list Of`, and the empty entry
-    /// has no effect. Write the documented form.
+    /// The code uses a form the IRIS documentation does not give, though IRIS compiles it. The
+    /// message names the form. Write the documented form.
     ///
     /// ```objectscript compiles
     /// Class Demo.UndocumentedSyntax Extends (, %Persistent) //! A6194
@@ -1217,23 +1373,6 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "'{entry}' is not {kind} keyword IRIS accepts"]
     UnrecognizedKeyword { kind: &'static str, entry: String },
-    /// A class parameter's `As` clause names a type that is not one of IRIS's parameter types, such
-    /// as `STRING`, `INTEGER`, `BOOLEAN` or `CLASSNAME`. The clause takes no class name, so a data
-    /// type class such as `%String` is reported too. IRIS compiles the parameter all the same and
-    /// ignores the type. Use one of the listed types, or leave the clause out.
-    ///
-    /// ```objectscript compiles
-    /// Class Demo.UnrecognizedParameterType Extends %RegisteredObject
-    /// {
-    ///
-    /// Parameter GREETING As %String = "hello"; //! A8317
-    ///
-    /// }
-    /// ```
-    #[code = "A8317"]
-    #[severity = Warning]
-    #[message = "'{meta_type}' is not a recognized parameter type; available: {available}"]
-    UnrecognizedParameterType { meta_type: String, available: Available },
     /// In this expression, an operator that usually binds loosely is directly followed by one that
     /// usually binds tightly. Such pairs include `+` then `*`, `=` then `+` and `&&` then `=`. IRIS
     /// compiles the expression and computes it strictly left to right, so `a + b * c` is
@@ -3659,16 +3798,6 @@ impl std::fmt::Display for Suggestions {
     }
 }
 
-/// The names a keyword could have been, comma-separated.
-#[derive(Debug)]
-pub struct Available(pub &'static [&'static str]);
-
-impl std::fmt::Display for Available {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0.join(", "))
-    }
-}
-
 // A `Display` over an `Option` newtype: the format of its value, or the text for `None`.
 macro_rules! option_fragment {
     ($($t:ident => $some:literal, $none:literal;)*) => {$(
@@ -4209,6 +4338,13 @@ impl TypeError {
             range,
             related(previous, "Previous definition"),
         )
+    }
+
+    // `report` on a keyword list in the document `uri`.
+    pub(crate) fn keyword_report(report: keywords::Report, uri: &str) -> Self {
+        let because = (report.because.into_iter())
+            .flat_map(|(at, what)| related(Location::new(uri.to_string(), at), what));
+        Self::new(report.kind, report.at, because.collect())
     }
 
     pub fn method_named_like_included_label(

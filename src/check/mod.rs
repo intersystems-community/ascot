@@ -19,6 +19,7 @@ mod builtins;
 mod env;
 mod errors;
 mod flow;
+pub(crate) mod keywords;
 mod pattern;
 mod similar;
 pub(crate) mod sql;
@@ -30,6 +31,7 @@ pub(crate) use similar::top_similar;
 use either::Either::{self, Left, Right};
 use env::*;
 use flow::*;
+use keywords::{Body, Dialect, Foreign, MethodKeywords, evaluate};
 use std::collections::HashSet;
 use std::{iter::once, ops::Deref};
 use tygr::{IntoInner, OLC, Parse, Print, Ranged};
@@ -42,7 +44,7 @@ use crate::diagnostic_filter::Place;
 
 pub(crate) use env::{DocumentEnv, Labels, Outputs, WorkspaceEnv, labels_of};
 pub use errors::{
-    ArgCount, Available, Declared, Detail, DynamicGet, InRoutine, OverrideDifference, Suggestions,
+    ArgCount, Declared, Detail, DynamicGet, InRoutine, OverrideDifference, Suggestions,
     SuperclassOf, SyntaxScope, TypeErrorKind, TypeParamHint,
 };
 pub(crate) use errors::{
@@ -143,7 +145,7 @@ use crate::{
     cos::{self, *},
     details::{
         self, DefaultValue, MemberDetails, MemberKindSpecificDetails, MemberNs, MethodDetails,
-        WithRange,
+        ParameterDetails, WithRange,
     },
     macro_expand::Fidelity,
 };
@@ -242,10 +244,19 @@ fn relocate_local(
 }
 
 impl MethodDetails {
-    fn check(&self, name: &str, env: &DocumentEnv, cls: &ClassDocument) -> Result<(), TypeError> {
-        if self.is_abstract {
-            return Ok(());
-        }
+    fn check(
+        &self,
+        name: &str,
+        keywords: &MethodKeywords,
+        env: &DocumentEnv,
+        cls: &ClassDocument,
+    ) -> Result<(), TypeError> {
+        let block = match &keywords.body {
+            Body::Abstract => return Ok(()),
+            Body::ObjectScript { block, .. } => block,
+            // What is no ObjectScript has no variables to keep private.
+            Body::Sql(..) | Body::Foreign(..) => &Some(vec![]),
+        };
         if self.body.range.end.line - self.body.range.start.line > 10 {
             let mut position = self.body.range.end;
             position.character += 1;
@@ -253,15 +264,13 @@ impl MethodDetails {
             let hint = trailing_hint(position, format!("{kind}Method {name}"));
             env.base.hint(hint);
         }
-        let language = self.language.or(cls.language);
-        let mode = self.mode.as_ref();
         // The body isn't ObjectScript, so argument-usage tracking (e.g. "assigned but never
         // read") doesn't apply — nothing below this ever sees the body to mark anything read.
-        if language == Some(bindings::Language::Python) {
+        if let Body::Foreign(Foreign::Python, _) = keywords.body {
             return Ok(());
         }
         // Not a documented value of `Language`; the body is MultiValue Basic, unchecked.
-        if language == Some(bindings::Language::Mvbasic) {
+        if let Body::Foreign(Foreign::Mvbasic, _) = keywords.body {
             undocumented_syntax(env.base, "`Language = mvbasic`", self.body.range);
             return Ok(());
         }
@@ -295,11 +304,8 @@ impl MethodDetails {
         };
         // Measured on IRIS 2026.2: a `#;` line above the body's `{` is refused, one above a `}` on a
         // line of its own gives the routine a line, and a body that is one expression takes none.
-        let code = matches!(language, None | Some(bindings::Language::Objectscript))
-            && !matches!(
-                mode,
-                Some(cos::CodeMode::Expression(_) | cos::CodeMode::Call(_))
-            );
+        let code = matches!(&keywords.body, Body::ObjectScript { mode, .. }
+            if !matches!(mode, Some(cos::CodeMode::Expression(_) | cos::CodeMode::Call(_))));
         let last = self.body.it.trim_end().len();
         if let Some(first) = (self.body.it.find('\n')).filter(|first| code && *first < last) {
             let body = self.header_start + header_len;
@@ -352,13 +358,13 @@ impl MethodDetails {
             !self.is_class_method,
             name,
             &definitions,
-            self.procedure_block.is_some(),
+            block.is_some(),
         );
         let result = Flow::with_procedure(
             &code_env,
             body_range,
             local_args,
-            self.procedure_block.clone(),
+            block.clone(),
             local_out,
             |flow| {
                 for (name, range) in &inherited {
@@ -372,7 +378,7 @@ impl MethodDetails {
                     !self.is_class_method,
                     name,
                     &definitions,
-                    self.procedure_block.is_some(),
+                    block.is_some(),
                 );
                 for default in &self.brace_defaults {
                     let (DefaultValue::Braces(text) | DefaultValue::Unbraced(text)) =
@@ -422,7 +428,7 @@ impl MethodDetails {
                         }
                     });
                 }
-                check_method_body(language, mode, body, &code_env, flow)
+                check_method_body(&keywords.body, body, &code_env, flow)
             },
             true,
         );
@@ -482,17 +488,16 @@ impl<T: CheckCommandInner> CheckCommand for Ranged<T> {
 }
 
 fn check_method_body<'a>(
-    language: Option<bindings::Language>,
-    mode: Option<&cos::CodeMode>,
+    written: &Body,
     body: WithRange<&str>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<(), TypeError> {
-    match (language, mode) {
-        (
-            Option::None | Option::Some(bindings::Language::Objectscript),
-            Option::None | Option::Some(cos::CodeMode::Code(..)),
-        ) => {
+    match written {
+        Body::ObjectScript {
+            mode: Option::None | Option::Some(cos::CodeMode::Code(..)),
+            ..
+        } => {
             let range = body.range;
             let body =
                 <cos::ProcedureBody>::parse(&body).map_err(|err| syntax_error(env, err, &body))?;
@@ -504,10 +509,10 @@ fn check_method_body<'a>(
             }
             check_block_body(&body, env, flow, true)
         }
-        (
-            Option::None | Option::Some(bindings::Language::Objectscript),
-            Option::Some(cos::CodeMode::Expression(..)),
-        ) => {
+        Body::ObjectScript {
+            mode: Option::Some(cos::CodeMode::Expression(..)),
+            ..
+        } => {
             let body_expr = <cos::ExprBody>::parse(&body)
                 .map_err(|err| syntax_error(env, err, &body))?
                 .into_inner();
@@ -525,6 +530,49 @@ fn check_method_body<'a>(
             flow.handle_void()
         }
     }
+}
+
+// The type of a read of a parameter: its `As` type's, and without one its value's when that
+// is one literal.
+fn parameter_ty(env: &WorkspaceEnv, parameter: &ParameterDetails) -> Ty {
+    let literal = (parameter.default.as_ref()).and_then(|v| Const::from_literal(&v.it.print()));
+    match (&parameter.as_type, literal) {
+        (Some(as_type), _) => types::parameter_ty(as_type),
+        // IRIS's dictionary reports `""` like no value.
+        (None, Some(literal)) if !literal.as_string().is_empty() => {
+            PowerTy::constant(literal).to_ty(env).unwrap_or_default()
+        }
+        _ => Ty::Any,
+    }
+}
+
+// Whether a parameter declared `as_type` takes `value`, which IRIS keeps as written (measured
+// on 2026.2).
+fn holds(as_type: &cos::ParameterType, value: &ParameterValue) -> bool {
+    use cos::ParameterType as P;
+    match (as_type, value) {
+        (P::ConfigValue(..), _) => true,
+        (P::CosExpression(..), ParameterValue::Literal(cos::Literal::String(text))) => {
+            !text.print().trim_matches(['"', ' ']).is_empty()
+        }
+        (P::CosExpression(..), _) => false,
+        (_, ParameterValue::Braces(_)) => true,
+        (P::Integer(..), _) => is_integer(value),
+        (P::Boolean(..), _) => matches!(&*value.print(), "0" | "1"),
+        (_, ParameterValue::Literal(literal)) => matches!(literal, cos::Literal::String(_)),
+    }
+}
+
+// `5` and `-5`; not `+5`, `5.0` or `5E0`, which stay as written.
+fn is_integer(value: &ParameterValue) -> bool {
+    use cos::{FormalNumber::FromDigit, PlusMinus::Minus};
+    matches!(
+        value,
+        ParameterValue::Literal(cos::Literal::Number(
+            None | Some(Minus(_)),
+            FromDigit(_, None, None)
+        ))
+    )
 }
 
 fn declare_dims<'a>(
@@ -899,8 +947,7 @@ impl CheckCommandInner for cos::EntryRefAndArgs {
                     check_member_ref(ty, mem.deref(), Some(args), env, flow)?
                 }
                 cos::MethodOrFuncCallExpr::SelfMethod { member, args } => {
-                    let obj = PropertyTy::Value(env.this_ty(flow));
-                    check_member_ref(obj, member.deref(), Some(args), env, flow)?
+                    check_own_member(member.deref(), Some(args), env, flow)?
                 }
                 cos::MethodOrFuncCallExpr::Super(sup) => {
                     check_super_call(env, flow, &sup.prefixed)?
@@ -3302,10 +3349,13 @@ impl<T: Print> CheckExprInner for ExprOps<T> {
             ExprOps::Base(base) => base.to_power_ty(env, flow),
             ExprOps::Then { base, op } => {
                 if let Some(cls) = system_class(env, self) {
+                    let (start, end) = (env.range(base).start, env.range(&op.mem).end);
+                    env.named_class(cls.name(), bindings::Range { start, end });
                     return Ok(Ty::OREF(cls).into());
                 }
                 let ty = if op.mem.is_parameter() {
-                    PropertyTy::Value(parameter_receiver(base, env, flow)?)
+                    let (base, range) = (base.deref().deref(), env.range(base));
+                    PropertyTy::Value(parameter_receiver(base, range, true, env, flow)?)
                 } else {
                     base_property(base, env, flow)?
                 };
@@ -3358,18 +3408,21 @@ fn narrow_is_a<'a, T: Print>(
     Ok(None)
 }
 
-// The receiver of `base.#NAME`. Measured on IRIS 2026.2: a string there names the class, in
-// package `User` when it gives none, as in `$Parameter(base, "NAME")`.
-fn parameter_receiver<'a, T: Print>(
-    base: &Ranged<ExprOps<T>>,
+// The receiver of `base.#NAME` and, without the `note` on a string, `$Parameter(base, "NAME")`.
+// Measured on IRIS 2026.2: a string there names the class, in package `User` when it gives none.
+fn parameter_receiver<'a>(
+    base: &(impl CheckExprInner + Print),
+    range: bindings::Range,
+    note: bool,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<Ty, QuasiTypeError> {
-    let range = env.range(base);
-    let value = CheckExprInner::to_power_ty(base.deref(), env, flow)?;
+    let value = base.to_power_ty(env, flow)?;
     match value.as_const() {
         Some(types::Const::String(name)) => {
-            env.add_soft_error(TypeErrorKind::ParameterOfString.into(), range);
+            if note {
+                env.add_soft_error(TypeErrorKind::ParameterOfString.into(), range);
+            }
             let package = match name.contains('.') || name.starts_with('%') {
                 true => "",
                 false => "User.",
@@ -3400,7 +3453,7 @@ fn base_property<'a, T: Print>(
         return Ok(PropertyTy::Value(Ty::OREF(cls)));
     }
     let (obj, mem) = match base.deref() {
-        ExprOps::Then { base: inner, op } if op.args.is_none() => {
+        ExprOps::Then { base: inner, op } if op.args.is_none() && !op.mem.is_parameter() => {
             (receiver(inner, env, flow)?, op.mem.deref())
         }
         ExprOps::Base(atom)
@@ -3423,11 +3476,37 @@ fn read_member(
     range: bindings::Range,
 ) -> Result<PropertyTy, QuasiTypeError> {
     if is_parameter {
-        let parameter = env.resolve_mem::<Parameters>(obj, name, range);
-        referenced(env, range, parameter).map(PropertyTy::Value)
+        read_parameter::<Parameters>(env, obj, name, range).map(PropertyTy::Value)
     } else {
         let property = env.resolve_mem::<Properties<Read>>(obj, name, range);
         referenced(env, range, property)
+    }
+}
+
+// What `..#name` holds or, with `RunParameters`, `obj.#name` and `$Parameter(obj, "name")`.
+fn read_parameter<N: Namespace<Ty = ParameterDetails>>(
+    env: &CodeEnv<'_>,
+    obj: &Ty,
+    name: String,
+    range: bindings::Range,
+) -> Result<Ty, QuasiTypeError> {
+    let parameter = env.resolve_mem::<N>(obj, name, range);
+    referenced(env, range, parameter).map(|parameter| parameter_ty(env, &parameter))
+}
+
+// `..mem` or `..#mem`, read or called.
+fn check_own_member<'a>(
+    mem: &Ranged<MemberRef>,
+    args: Option<&Ranged<MthArgList>>,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<Option<Ty>, QuasiTypeError> {
+    let this = env.this_ty(flow);
+    if mem.is_parameter() && args.is_none() {
+        let parameter = read_member(env, &this, true, mem.id(), env.range(mem))?;
+        Ok(Some(env.value_ty(&parameter)))
+    } else {
+        check_member_ref(PropertyTy::Value(this), mem, args, env, flow)
     }
 }
 
@@ -3443,8 +3522,7 @@ fn check_member_ref<'a>(
     match (mem.deref(), args) {
         (MemberRef::Normal { id }, _) => check_member_of(base, id, args, env, flow),
         (MemberRef::Parameter { .. }, None) => {
-            let parameter = read_member(env, &env.value_ty(&base), true, name, range)?;
-            Ok(Some(env.value_ty(&parameter)))
+            read_parameter::<RunParameters>(env, &env.value_ty(&base), name, range).map(Some)
         }
         (MemberRef::Parameter { .. }, Some(_)) => {
             parameter_is_constant(env, &env.value_ty(&base), name, range)
@@ -4229,9 +4307,7 @@ impl CheckExprInner for AtomicExpr {
                 Ok(PowerTy::plain(Ty::OREF(obj)))
             }
             AtomicExpr::Member { member, args } => {
-                let obj = PropertyTy::Value(env.this_ty(flow));
-                let member = check_member_ref(obj, member.deref(), args.as_ref(), env, flow)?;
-                defined(member)
+                defined(check_own_member(member.deref(), args.as_ref(), env, flow)?)
             }
             AtomicExpr::BeginQuoteEndQuote(..) => Ok(PowerTy::from("%String")),
             AtomicExpr::Indirection(x) => Ok(x.to_power_ty(env, flow)?),
@@ -4869,6 +4945,10 @@ pub(crate) fn check_cls(
         let table = &cls.keywords.sql_table_name;
         diagnostics.extend(sql_reserved_name("Class", "SqlTableName", &short, table));
     }
+    for written in &cls.keyword_classes {
+        let name = env.base.qualify_class_name(&written.it, Some(&cls.name.it));
+        env.base.check_declared_class(&name, written.range);
+    }
     // Available to every class without an explicit `Include` (see `CLASS_IMPLICIT_INCLUDES`) --
     // resolved silently (no diagnostic on failure, unlike an explicit `Include`).
     let mut macro_definitions = env.base.implicit_class_definitions();
@@ -4906,6 +4986,23 @@ pub(crate) fn check_cls(
     // In name order, as IRIS compiles them: a method body's `#define` reaches the methods after it.
     let mut members = cls.members.in_order();
     members.sort_by(|a, b| a.name.it.cmp(&b.name.it));
+    let mut reports = vec![];
+    let methods: Vec<_> = (members.iter())
+        .map(|member| match &member.kind {
+            MemberKindSpecificDetails::MethodOrClassMethod(method) => {
+                Some((method, MethodKeywords::of(cls, method, &mut reports)))
+            }
+            MemberKindSpecificDetails::Query {
+                has_text, keywords, ..
+            } => {
+                evaluate(has_text, keywords, &mut reports);
+                None
+            }
+            _ => None,
+        })
+        .collect();
+    let report = |report| TypeError::keyword_report(report, env.uri()).into();
+    diagnostics.extend(reports.into_iter().map(report));
     let mut include_labels = Labels::new();
     let mut seen = HashSet::new();
     for include in (inherited_includes.iter())
@@ -4913,12 +5010,11 @@ pub(crate) fn check_cls(
         .filter(|include| seen.insert(include.as_str()))
     {
         let labels = workspace.include_labels(std::slice::from_ref(include));
-        for member in &members {
-            if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
-                && !method.is_abstract
+        for (member, method) in members.iter().zip(&methods) {
+            if let Some((_, keywords)) = method
                 && matches!(
-                    method.language.or(cls.keywords.language),
-                    None | Some(bindings::Language::Objectscript | bindings::Language::Tsql)
+                    keywords.body,
+                    Body::ObjectScript { .. } | Body::Sql(Dialect::Tsql, _)
                 )
                 && let Some(label) = labels.get(&member.name.it)
             {
@@ -4937,7 +5033,6 @@ pub(crate) fn check_cls(
     }
     let doc = ClassDocument::new(
         cls.name.it.to_string().into(),
-        cls.keywords.language,
         macro_definitions,
         include_labels,
     );
@@ -4957,11 +5052,11 @@ pub(crate) fn check_cls(
     let style = env.base.style();
     // IRIS lays the methods out in name order, and an offset in one that is no procedure block
     // counts through the blocks behind it (measured: `Do Inner+8` ran a line two methods on).
-    let last_plain = members.iter().rposition(|member| {
-        matches!(&member.kind, MemberKindSpecificDetails::MethodOrClassMethod(method)
-            if method.procedure_block.is_none())
+    let last_plain = methods.iter().rposition(|method| {
+        matches!(method, Some((_, keywords))
+            if matches!(keywords.body, Body::ObjectScript { block: None, .. }))
     });
-    for (i, member) in members.into_iter().enumerate() {
+    for (i, (member, method)) in members.into_iter().zip(&methods).enumerate() {
         env.pinned.set(last_plain.is_some_and(|last| i < last));
         (env.base.deprecated).set(cls.keywords.deprecated || member.deprecated);
         if let MemberKindSpecificDetails::Index(index) = &member.kind {
@@ -5070,18 +5165,48 @@ pub(crate) fn check_cls(
             }
             _ => {}
         }
+        // Measured on IRIS 2026.2: the text of an `As COSEXPRESSION` parameter is the body of a
+        // generated class method `<name>P`. A place after a doubled quote is reported one column
+        // to the left for each.
+        if let MemberKindSpecificDetails::Parameter(ParameterDetails {
+            default: Some(value),
+            as_type: Some(cos::ParameterType::CosExpression(..)),
+        }) = &member.kind
+            && let Some(Const::String(body)) = Const::from_literal(&value.it.print())
+            && !body.trim().is_empty()
+        {
+            let generated = MethodDetails {
+                is_class_method: true,
+                out: WithRange::new(Some(Ty::Any), value.range),
+                header_start: env.olc().offset(value.range.start) + 1,
+                body: WithRange::new(body, value.range),
+                ..Default::default()
+            };
+            let keywords = MethodKeywords {
+                body: Body::ObjectScript {
+                    mode: <cos::CodeMode>::parse("Expression").ok(),
+                    block: Some(vec![]),
+                    procedure: None,
+                },
+                is_private: false,
+            };
+            let name = format!("{}P", member.name.it);
+            if let Err(err) = generated.check(&name, &keywords, env, &doc) {
+                diagnostics.push(err.into());
+            }
+        }
         // A missing `Include` (already reported once above) commonly leaves some macro
         // unexpanded in a way that breaks a method body's parse -- don't also raise the
         // resulting generic syntax error, same reasoning as `expand_rtn`'s own fallback.
-        if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
-            && let Err(err) = method.check(&member.name.it, env, &doc)
+        if let Some((method, keywords)) = method
+            && let Err(err) = method.check(&member.name.it, keywords, env, &doc)
             && !(has_unresolved_include && matches!(err.kind, TypeErrorKind::InvalidSyntax { .. }))
         {
             diagnostics.push(err.into());
         }
         let commands = env.commands.take();
-        if let MemberKindSpecificDetails::MethodOrClassMethod(method) = &member.kind
-            && !method.is_private
+        if let Some((_, keywords)) = method
+            && !keywords.is_private
             && member.doc.is_empty()
         {
             diagnostics.extend(undescribed(style, "method", commands, member.name.range));
@@ -5092,10 +5217,6 @@ pub(crate) fn check_cls(
         env.findings.borrow_mut().clear();
     }
     diagnostics
-}
-
-fn contains_ci(words: &[&str], word: &str) -> bool {
-    words.iter().any(|k| k.eq_ignore_ascii_case(word))
 }
 
 // The class whose `Final` declaration of `mem` in `N`'s namespace `cls`'s own changes.
@@ -5255,16 +5376,67 @@ fn check_property_or_parameter_declaration(
             ty.as_ref().map(|ty| (ty, member.range)),
             diagnostics,
         ),
-        MemberKindSpecificDetails::Parameter { as_type, .. } => {
-            if let Some(meta_type) = as_type
-                && !contains_ci(PARAMETER_TYPE_KEYWORDS, meta_type)
+        MemberKindSpecificDetails::Parameter(ParameterDetails { default, as_type }) => {
+            let name = &member.name.it;
+            let mut declared = (env.base.inherited::<Parameters>(class_name, name))
+                .map(|found| (found.origin, found.member.ty.as_type));
+            let nearest = declared.next();
+            // A declaration without a type keeps the nearest one a superclass writes.
+            let superclass = (nearest.clone().into_iter().chain(declared))
+                .find(|(_, declares)| declares.is_some())
+                .or(nearest);
+            if let (Some(has), Some((cls, declares))) = (as_type, &superclass)
+                && declares.as_ref() != Some(has)
             {
+                let declares = match declares {
+                    Some(declares) => format!("As {}", declares.print()),
+                    None => "without a type".to_string(),
+                };
                 diagnostics.push(
-                    TypeErrorKind::UnrecognizedParameterType {
-                        meta_type: meta_type.clone(),
-                        available: Available(PARAMETER_TYPE_KEYWORDS),
+                    TypeErrorKind::OverrideParameterType {
+                        name: name.clone(),
+                        has: has.print(),
+                        declares,
+                        cls: cls.clone(),
                     }
-                    .at(member.range)
+                    .at(member.name.range)
+                    .into(),
+                );
+            }
+            let expression = matches!(as_type, Some(cos::ParameterType::CosExpression(..)));
+            let number = (default.as_ref()).is_some_and(|value| {
+                matches!(value.it, ParameterValue::Literal(cos::Literal::Number(..)))
+            });
+            let as_type = (as_type.as_ref()).or(superclass.as_ref().and_then(|(_, t)| t.as_ref()));
+            let fits = (default.as_ref())
+                .map(|value| as_type.is_none_or(|as_type| holds(as_type, &value.it)));
+            // Measured on IRIS 2026.2: the class compiles with a number, which is no expression
+            // in quotes either, and is refused without one (#1054).
+            if expression && fits != Some(true) && !number {
+                let range = default
+                    .as_ref()
+                    .map_or(member.name.range, |value| value.range);
+                diagnostics.push(
+                    TypeErrorKind::ExpressionParameterWithoutValue
+                        .at(range)
+                        .into(),
+                );
+            } else if let (Some(as_type), Some(value), Some(false)) = (as_type, default, fits) {
+                let source = match &value.it {
+                    ParameterValue::Braces(_) => "an expression in braces",
+                    ParameterValue::Literal(cos::Literal::String(_)) => "a string",
+                    value if is_integer(value) => "an integer",
+                    ParameterValue::Literal(_) => "a number that is not an integer",
+                };
+                diagnostics.push(
+                    TypeErrorKind::ParameterValueType {
+                        name: name.clone(),
+                        meta_type: as_type.print().to_uppercase(),
+                        target: types::parameter_ty(as_type),
+                        value: value.it.print(),
+                        source,
+                    }
+                    .at(value.range)
                     .into(),
                 );
             }
