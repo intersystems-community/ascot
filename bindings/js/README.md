@@ -179,7 +179,7 @@ and a symbol kind are its numbers, a deprecated symbol has its `tags: [1]`, and 
 | `setDiagnostics(filter)`                        | every uri: a new filter may change every report; none for the filter in force               |
 | `processDocs(n)`                                | `Progress`: checks up to `n` documents that have no current check; `0` only reports         |
 | `diagnostics(uri)`                              | LSP `Diagnostic[]`, their `source` `"ascot"`                                                |
-| `inlayHint(uri, range)`                         | `InlayHint[]`                                                                               |
+| `inlayHint(uri, range)`                         | `InlayHint[]`, their `label` LSP's `InlayHintLabelPart[]`: a class name has its `location`  |
 | `definition(uri, position)`                     | `LocationLink \| undefined`: the whole declaration to reveal, the name to select            |
 | `references(uri, position, includeDeclaration)` | `Location[]`                                                                                |
 | `hover(uri, position)`                          | markdown `string \| undefined`                                                              |

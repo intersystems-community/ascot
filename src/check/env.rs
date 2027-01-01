@@ -1595,6 +1595,11 @@ impl<'a> WorkspaceEnv<'a> {
         (self.class_type(cls)).map(|class_type| class_type == Some(bindings::ClassType::Datatype))
     }
 
+    // Where the class `cls` is declared, as go to definition on its name has it.
+    pub(super) fn class_location(&self, cls: &str) -> Option<bindings::Location> {
+        location_of(&self.resolve(cls)?)
+    }
+
     // The class `cls` as named at `range`: a reference to it, and a report when it is deprecated.
     pub(super) fn named_class(&self, cls: &str, range: bindings::Range) -> Option<Class> {
         let class = self.resolve(cls)?;

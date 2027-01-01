@@ -147,6 +147,27 @@ test("diagnostics, code actions and symbols come in LSP's shapes", async () => {
   ]);
 });
 
+test("a class name in an inlay hint's label is a part with the class's location", async () => {
+  const workspace = await createWorkspace("none");
+  const circle = 'Class Demo.Circle\n{\nClassMethod Make() As Demo.Circle\n{\n Quit ""\n}\n}\n';
+  await workspace.open("file:///Circle.cls", circle);
+  const use =
+    "Class Demo.Use\n{\nClassMethod Run()\n{\n Set c = ##class(Demo.Circle).Make()\n}\n}\n";
+  await workspace.open("file:///Use.cls", use);
+  const start = { line: 0, character: 0 };
+  const hints = await workspace.inlayHint("file:///Use.cls", { start, end: start });
+  const range = { start: { line: 0, character: 6 }, end: { line: 0, character: 17 } };
+  assert.deepEqual(
+    hints.map((hint) => hint.label),
+    [
+      [
+        { value: "As ", location: undefined },
+        { value: "Demo.Circle", location: { uri: "file:///Circle.cls", range } },
+      ],
+    ],
+  );
+});
+
 test("the member query lists the inherited members with their classes", async () => {
   class Host extends ascot.IrisContext {
     async getCls(name) {

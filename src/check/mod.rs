@@ -150,10 +150,48 @@ use crate::{
     macro_expand::Fidelity,
 };
 
+fn plain(value: impl Into<String>) -> bindings::InlayHintLabelPart {
+    bindings::InlayHintLabelPart {
+        value: value.into(),
+        location: None,
+    }
+}
+
+// A hint's label as a type prints into it: a class name that has a declaration to go to is a
+// part of its own, the text between them one part.
+struct HintLabel<'e, 'a> {
+    env: &'e WorkspaceEnv<'a>,
+    parts: Vec<bindings::InlayHintLabelPart>,
+}
+
+impl std::fmt::Write for HintLabel<'_, '_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        match self.parts.last_mut() {
+            Some(part) if part.location.is_none() => part.value.push_str(text),
+            _ => self.parts.push(plain(text)),
+        }
+        Ok(())
+    }
+}
+
+impl TypeSink for HintLabel<'_, '_> {
+    fn class(&mut self, cls: &str, shown: &str) -> std::fmt::Result {
+        let location = self.env.class_location(cls);
+        if location.is_some() {
+            let value = shown.to_string();
+            self.parts
+                .push(bindings::InlayHintLabelPart { value, location });
+            Ok(())
+        } else {
+            std::fmt::Write::write_str(self, shown)
+        }
+    }
+}
+
 fn creates_hint(position: bindings::Position, creates: Vec<String>) -> Option<InlayHint> {
     (!creates.is_empty()).then(|| InlayHint {
         position,
-        label: format!("[{}]", creates.join(", ")),
+        label: vec![plain(format!("[{}]", creates.join(", ")))],
         padding_left: true,
         padding_right: true,
     })
@@ -162,7 +200,7 @@ fn creates_hint(position: bindings::Position, creates: Vec<String>) -> Option<In
 fn trailing_hint(position: bindings::Position, label: impl Into<String>) -> InlayHint {
     InlayHint {
         position,
-        label: label.into(),
+        label: vec![plain(label)],
         padding_left: true,
         padding_right: false,
     }
@@ -2629,12 +2667,17 @@ impl CheckCommandInner for cos::SetArgument {
         };
         if self.value.deref().type_unclear() {
             let (label, padding_left) = match env.workspace.inlay_hints.type_annotation {
-                Some(bindings::TypeAnnotation::Colon) => (format!(": {}", ty), false),
-                _ => (format!("As {}", ty), true),
+                Some(bindings::TypeAnnotation::Colon) => (": ", false),
+                _ => ("As ", true),
             };
+            let mut label = HintLabel {
+                env,
+                parts: vec![plain(label)],
+            };
+            let _ = ty.print(&mut label);
             env.hint(bindings::InlayHint {
                 position: env.position(self.target.end),
-                label,
+                label: label.parts,
                 padding_left,
                 padding_right: true,
             });
@@ -3834,7 +3877,7 @@ fn check_param_arg<'a>(
             };
             env.hint(bindings::InlayHint {
                 position: env.position(arg.start),
-                label,
+                label: vec![plain(label)],
                 padding_left: false,
                 padding_right,
             });

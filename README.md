@@ -417,7 +417,8 @@ or a method that is one expression, there is no such quick fix.
 chooses how the type hinted after a `Set` target whose value's type isn't plain
 from the code is written: `as`, the default, spells it as a declaration does,
 `Set tId As %Integer = ..%Id()`; `colon` spells it `Set tId: %Integer = ..%Id()`.
-Hover text and printed declarations keep `As`.
+Hover text and printed declarations keep `As`. A class name in the hinted type
+is a link: a click goes to the class, as go to definition on the name does.
 
 ```json
 { "typeAnnotation": "colon" }
