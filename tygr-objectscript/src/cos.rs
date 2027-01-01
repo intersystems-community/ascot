@@ -6901,6 +6901,9 @@ pub enum AtomicExpr {
         // `##class(C)oref.M()` casts `M` to `C`'s on `oref`, a variable or `$this` (documented as
         // "Casting a Method"); a parenthesized `oref` is not.
         oref: Option<CastReceiver>,
+        // A class is no value. Measured on IRIS 2026.2: `Set x = ##class(C)` and `##class(C)oref`
+        // alone are refused (#1020 "Expected period"), `(##class(C)).M()` too (#1054).
+        member: FollowedBy<StringEq!(".")>,
     },
     QuoteExpression {
         kw: StringEqCI!("##quoteExp"),

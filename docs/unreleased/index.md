@@ -46,6 +46,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A5523](A5523.md) | Too many arguments: the callee takes {takes} |
 | [A5789](A5789.md) | CONTINUE is not within a loop |
 | [A5967](A5967.md) | {source} is incompatible with {target} |
+| [A6042](A6042.md) | A class is not a value: call a method of it |
 | [A6071](A6071.md) | Wrong number of arguments: '{name}' takes {takes}; the statement fails when it runs |
 | [A6127](A6127.md) | Not enough arguments to the macro '{name}', which takes {expected} |
 | [A6319](A6319.md) | Parameter '{name}' is a constant: it takes no arguments |

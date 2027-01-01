@@ -2396,6 +2396,27 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Parameter '{name}' is a constant: it takes no arguments"]
     ParameterIsConstant { name: String },
+    /// The code uses a class where a value is expected, as in `Set version = $SYSTEM.Version`. A
+    /// class is not a value: it cannot be assigned, passed or compared. IRIS refuses to compile the
+    /// code (`ERROR #1011`). Call a method of the class, as in `$SYSTEM.Version.GetVersion()`, or
+    /// keep the name of the class in a string and call it with `$ClassMethod`.
+    ///
+    /// ```objectscript
+    /// Class Demo.ClassIsNoValue
+    /// {
+    ///
+    /// ClassMethod Version() As %String
+    /// {
+    ///     Set version = $SYSTEM.Version //! A6042
+    ///     Return version.GetVersion()
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A6042"]
+    #[severity = Error]
+    #[message = "A class is not a value: call a method of it"]
+    ClassIsNoValue,
     /// The code reads a class parameter with `.#` on a string, as in `name.#LIMIT`. IRIS takes the
     /// string as the name of the class to read from, and raises `<CLASS DOES NOT EXIST>` when no
     /// class has that name. `$Parameter` says the same in the open: write

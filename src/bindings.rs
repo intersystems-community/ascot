@@ -248,7 +248,7 @@ impl wit_bind::MemberKind {
                         t: match (cardinality, ty) {
                             (
                                 Some(Cardinality::Many | Cardinality::Children),
-                                Some(check::types::Ty::OREF(check::types::ClsOrIns::Ins(cls))),
+                                Some(check::types::Ty::OREF(cls)),
                             ) => cls.param("ELEMENTTYPE"),
                             _ => ty.as_ref().map(|t| t.to_string()),
                         },

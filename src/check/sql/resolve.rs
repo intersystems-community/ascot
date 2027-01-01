@@ -458,7 +458,7 @@ impl<'a> WorkspaceEnv<'a> {
             return;
         }
         let ty = Ty::from(ty);
-        let Ty::OREF(ClsOrIns::Ins(c)) = &ty else {
+        let Ty::OREF(c) = &ty else {
             return;
         };
         let class = self.qualify_class_name(&c.name, Some(context));
@@ -743,7 +743,7 @@ impl<'a> WorkspaceEnv<'a> {
     // the `Extent` a persistent class inherits, only for a class with a table: whether `cls`
     // projects one of type `ty` that `origin` declares, `None` where that is not known.
     fn projects_query(&self, cls: &str, ty: Option<&Ty>, origin: &str) -> Option<bool> {
-        let Some(Ty::OREF(ClsOrIns::Ins(ty))) = ty else {
+        let Some(Ty::OREF(ty)) = ty else {
             return Some(true);
         };
         let mut unseen = false;
@@ -913,13 +913,13 @@ impl Resolver for Checker<'_, '_> {
     // of its `Import`s and `#import`s: not `SQLUser` after them, nor a parent package's schema,
     // whatever `SqlSchemaName` the class has. For a routine, its `#import`s', else `SQLUser`.
     fn schemas(&self, at: usize) -> Vec<String> {
-        let own = match self.code.this() {
-            Ok(this) => sql_schema(this.name().rsplit_once('.').map_or("User", |(p, _)| p)),
+        let own = match self.code.this_class() {
+            Ok(this) => sql_schema(this.name.rsplit_once('.').map_or("User", |(p, _)| p)),
             Err(_) => "SQLUser".to_string(),
         };
         let (mut schemas, mut imports) = directive_schemas(self.code.expanded_before(at), &own);
-        if let Ok(this) = self.code.this() {
-            imports.extend(self.code.imports(this.name()).iter().map(|p| sql_schema(p)));
+        if let Ok(this) = self.code.this_class() {
+            imports.extend(self.code.imports(&this.name).iter().map(|p| sql_schema(p)));
             schemas.push(own);
         } else if imports.is_empty() {
             schemas.push(own);
@@ -941,7 +941,7 @@ impl Resolver for Checker<'_, '_> {
             && !procedure.is_query
         {
             let (cls, method) = &procedure.member;
-            let declaring = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.clone())));
+            let declaring = ClsOrIns::Ins(Ty::OREF(ClassTy::from(cls.clone())));
             let range = self.code.span(at.start, at.end);
             let _ = self.code.find_mem::<Methods>(&declaring, method, range);
         }
