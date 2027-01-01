@@ -237,6 +237,84 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "Cannot find class '{cls}' in the workspace or on the IRIS instance"]
     CannotFindClass { cls: String },
+    /// A class name written without a package is looked for in the package of the class that
+    /// writes it and in the packages that class imports. Here more than one of them has a class
+    /// of that name. IRIS refuses to compile the class: `Class name conflict` (`MPP5070` or
+    /// `ERROR #5070`) for a `##class()`, a formal argument or a return type, and `ERROR #5373` for
+    /// a superclass, the type of a property, relationship, projection or index, the class a foreign
+    /// key references, and a class named by `CompileAfter`, `DependsOn` or `PropertyClass`.
+    ///
+    /// ```objectscript
+    /// Class Demo.Shop.Account Extends %RegisteredObject
+    /// {
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Bank.Account Extends %RegisteredObject
+    /// {
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Import (Demo.Shop, Demo.Bank)
+    ///
+    /// Class Demo.AmbiguousClassName
+    /// {
+    ///
+    /// Property Owner As Account; //! A8062
+    ///
+    /// ClassMethod Open() As %RegisteredObject
+    /// {
+    ///     Quit ##class(Account).%New() //! A8062
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A8062"]
+    #[severity = Error]
+    #[message = "Class name '{name}' is ambiguous: {classes}"]
+    AmbiguousClassName { name: String, classes: String },
+    /// A class name written without a package in a `#dim` is looked for in the package of the
+    /// class that writes it and in the packages that class imports. Here more than one of them
+    /// has a class of that name. IRIS compiles the class, since it ignores the class a `#dim`
+    /// names, but the declaration does not say which class is meant. Write the name with its
+    /// package.
+    ///
+    /// ```objectscript
+    /// Class Demo.Shop.Invoice Extends %RegisteredObject
+    /// {
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.Bank.Invoice Extends %RegisteredObject
+    /// {
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Import (Demo.Shop, Demo.Bank)
+    ///
+    /// Class Demo.AmbiguousDimClassName
+    /// {
+    ///
+    /// ClassMethod Open() As %RegisteredObject
+    /// {
+    ///     #dim invoice As Invoice = ##class(Demo.Shop.Invoice).%New() //! A8063
+    ///     Quit invoice
+    /// }
+    ///
+    /// }
+    /// ```
+    #[code = "A8063"]
+    #[severity = Warning]
+    #[message = "Class name '{name}' is ambiguous: {classes}"]
+    AmbiguousDimClassName { name: String, classes: String },
     /// A property, formal argument, return type or `Extends` names a class that is neither in the
     /// workspace nor on the IRIS instance. IRIS refuses to compile the class (`ERROR #5373`). Fix
     /// the name, or open the class's file in the workspace. Without an IRIS instance
@@ -436,6 +514,32 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "A relationship's class must be persistent, and '{cls}' has class type {class_type}, which IRIS refuses (ERROR #{error})"]
     RelationshipClassNotPersistent { cls: String, class_type: String, error: u16 },
+    /// The class after `As` in an index is not an index class. `Index Name On (Property) As Class`
+    /// builds the index with a class whose class type is `index`, such as a subclass of
+    /// `%Library.FunctionalIndex`. IRIS refuses to compile the class (`ERROR #5250`). Name an
+    /// index class; a collation belongs to the property: `On Property As Exact`.
+    ///
+    /// ```objectscript
+    /// Class Demo.Tally Extends %RegisteredObject
+    /// {
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.IndexClassNotIndex Extends %Persistent
+    /// {
+    ///
+    /// Property Code As %String;
+    ///
+    /// Index ByCode On (Code) As Demo.Tally; //! A5250
+    ///
+    /// }
+    /// ```
+    #[code = "A5250"]
+    #[severity = Error]
+    #[message = "An index's class must be an index class, and '{cls}' is not one, which IRIS refuses (ERROR #5250)"]
+    IndexClassNotIndex { cls: String },
     /// A relationship names a class that has no class type, such as one that extends
     /// `%RegisteredObject` or has no superclass. IRIS compiles it, but the documentation,
     /// [Defining and Using Relationships](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=GOBJ_relationships),
@@ -1324,7 +1428,7 @@ type_error_kinds! {
     #[message = "The IRIS documentation forbids a %Collection class as a property's type: IRIS creates and saves no collection for '{cls}'; declare the property 'As list Of' or 'As array Of' a type"]
     CollectionClassAsPropertyType { cls: String },
     /// A property's type carries a parameter the type class does not declare. The `( ... )` after
-    /// the type sets property parameters, such as `MAXLEN` of `%String`. The name is misspelled, or
+    /// the type gives actual parameters, such as `MAXLEN` of `%String`. The name is misspelled, or
     /// it is a property keyword, which belongs in the `[ ... ]` list. IRIS refuses to compile the
     /// class (`ERROR #5480: Property parameter not declared`). Fix the spelling, or move the
     /// keyword to the `[ ... ]` list.

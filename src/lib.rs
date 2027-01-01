@@ -194,7 +194,7 @@ pub(crate) struct RtnDetails {
 // parse is `Err`, right in `WorkspaceStruct::doc_cache`, with no `DocCache` at all (see `open`).
 struct DocCache {
     kind: DocKind,
-    // Normalized (see `normalize_class_name`) for a class, as written for a routine or `.inc`.
+    // Complete (see `ClassTy::from_with_context`) for a class, as written for a routine or `.inc`.
     name: WithRange<String>,
     generated: bool,
     text: String,
@@ -415,7 +415,12 @@ impl WorkspaceStruct {
             .map_err(|err| tygr_error_to_diagnostics(err, &text, kind.syntax_scope()))
             .map(|(mut name, generated)| {
                 if kind == DocKind::Cls {
-                    check::types::declared_class_name(&mut name.it);
+                    name.it = check::types::ClassTy::from_with_context(
+                        name.it,
+                        check::types::USER,
+                        |_| true,
+                    )
+                    .name;
                 }
                 DocCache {
                     kind,
@@ -1544,8 +1549,8 @@ impl bindings::GuestWorkspace for Workspace {
     }
 
     // The members of `cls`, inherited ones included, whose name starts with `query`.
-    fn query_mem(&self, mut cls: String, query: String) -> Vec<MemberInfo> {
-        check::types::normalize_class_name(&mut cls);
+    fn query_mem(&self, cls: String, query: String) -> Vec<MemberInfo> {
+        let cls = check::types::ClassTy::from_with_context(cls, check::types::USER, |_| true).name;
         let mut members = WorkspaceEnv::new(&self.borrow()).members(&cls);
         members.retain(|member| member.name.starts_with(&query));
         members

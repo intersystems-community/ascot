@@ -17,7 +17,9 @@ use either::Either::{Left, Right};
 use tygr::{Grammar, IntoInner, OLC, Parse, Prefix, Print, Ranged, StringOf};
 
 use crate::bindings::{self, RefMode};
-use crate::check::types::{Const, FormalArg, Ty, TyProcedure, with_params};
+use crate::check::types::{
+    ClassTy, Const, FormalArg, Ty, TyProcedure, USER, UnqualifiedTy, with_params,
+};
 use crate::cos::{self, AllowMacro, FailableKeyword, HasMemberKeyword, KeywordList};
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -306,13 +308,13 @@ pub struct ParameterDetails {
 pub enum MemberKindSpecificDetails {
     MethodOrClassMethod(Box<MethodDetails>),
     Property {
-        ty: Option<Ty>,
+        ty: Option<UnqualifiedTy>,
         // `[ MultiDimensional ]`: `..X(subs)` addresses a node typed like the property.
         multidimensional: bool,
         // Names from the type's own `(...)` parameter list -- e.g. %String's `MAXLEN` -- easy to
         // confuse with the `[...]` keywords (see `check::mod`'s hint when one is written there).
         // For a collection property (`list Of X(...)`), with the element class `X` and its parameters.
-        collection: Option<(bindings::CollectionKind, Ty)>,
+        collection: Option<(bindings::CollectionKind, UnqualifiedTy)>,
         // `[ InitialExpression = v ]` when `v` is a constant.
         initial: Option<WithRange<Const>>,
         // `[ SqlFieldName = n ]`: the column's name in place of the property's.
@@ -331,9 +333,9 @@ pub enum MemberKindSpecificDetails {
     XData,
     Storage,
     Query {
-        normal_args: Vec<WithRange<FormalArg>>,
-        variadic_arg: Option<WithRange<FormalArg>>,
-        ty: Option<Ty>,
+        normal_args: Vec<WithRange<FormalArg<UnqualifiedTy>>>,
+        variadic_arg: Option<WithRange<FormalArg<UnqualifiedTy>>>,
+        ty: Option<UnqualifiedTy>,
         has_text: bool,
         keywords: Vec<WithRange<cos::QueryKeyword>>,
     },
@@ -342,9 +344,9 @@ pub enum MemberKindSpecificDetails {
 #[derive(Default)]
 pub struct MethodDetails {
     pub is_class_method: bool,
-    pub normal_args: Vec<WithRange<FormalArg>>,
-    pub variadic_arg: Option<WithRange<FormalArg>>,
-    pub out: WithRange<Option<Ty>>,
+    pub normal_args: Vec<WithRange<FormalArg<UnqualifiedTy>>>,
+    pub variadic_arg: Option<WithRange<FormalArg<UnqualifiedTy>>>,
+    pub out: WithRange<Option<UnqualifiedTy>>,
     // The entries of its keyword list that are method keywords, in the order written.
     pub keywords: Vec<WithRange<cos::MethodKeyword>>,
     pub body: WithRange<String>,
@@ -418,7 +420,10 @@ impl RoutineElementDetails {
     }
 }
 
-type Args = (Vec<WithRange<FormalArg>>, Option<WithRange<FormalArg>>);
+type Args<T = Ty> = (
+    Vec<WithRange<FormalArg<T>>>,
+    Option<WithRange<FormalArg<T>>>,
+);
 
 fn import_args(pos: &impl Positions, params: Option<&cos::SpaceThen<cos::ParameterList>>) -> Args {
     let args = params
@@ -441,7 +446,7 @@ fn import_args(pos: &impl Positions, params: Option<&cos::SpaceThen<cos::Paramet
 }
 
 // A method's or query's `(...)` formal list, ranged against the class's whole-document `olc`.
-fn formal_args(olc: &OLC, spec: Option<&cos::FormalSpec>) -> Args {
+fn formal_args(olc: &OLC, spec: Option<&cos::FormalSpec>) -> Args<UnqualifiedTy> {
     let args = spec
         .iter()
         .flat_map(|spec| spec.formals().into_iter())
@@ -465,7 +470,7 @@ pub(crate) const QUERY_METHOD_SUFFIXES: [&str; 9] = [
 ];
 
 // A variadic parameter can only come last.
-fn split_args(mut args: Vec<WithRange<FormalArg>>) -> Args {
+fn split_args<T>(mut args: Vec<WithRange<FormalArg<T>>>) -> Args<T> {
     let variadic_arg = args.pop_if(|last| last.variadic);
     args.retain(|arg| !arg.variadic);
     (args, variadic_arg)
@@ -780,7 +785,7 @@ impl std::str::FromStr for ClassDetails {
         let doc = extract_document_comments(&gaps.map(|gap| gap.0.as_str()).collect::<String>());
         let mut name = with_range_name(&cls.name, &olc);
         let unpackaged = !name.it.contains('.');
-        crate::check::types::declared_class_name(&mut name.it);
+        name.it = ClassTy::from_with_context(name.it, USER, |_| true).name;
         let extends_list = cls.extends.as_ref().map(|e| &e.class_list);
         let import_list = cls.import().map(|i| &i.packages);
         let include_list = cls.include().map(|i| &*i.files);
@@ -1021,11 +1026,13 @@ fn process_member(olc: &OLC, src: &str, member: Ranged<cos::Member>) -> MemberKi
                 ..
             } => MemberKindSpecificDetails::Property {
                 ty: as_type.as_ref().map(|t| match t {
-                    Left(t) => Ty::from(&**t),
-                    Right(params) => with_params(Ty::from("%Library.String"), Some(params)),
+                    Left(t) => UnqualifiedTy::from(&**t),
+                    Right(params) => {
+                        with_params(Ty::from("%Library.String"), Some(params)).into()
+                    }
                 }),
                 collection: (as_type.as_ref().and_then(|t| t.as_ref().left()))
-                    .and_then(|t| Some((t.collection.as_ref()?.into(), Ty::from(&t.ty)))),
+                    .and_then(|t| Some((t.collection.as_ref()?.into(), UnqualifiedTy::from(&t.ty)))),
                 initial: initial_expression(keywords.as_ref(), olc),
                 multidimensional: typed(keywords.as_ref()).any(|keyword| {
                     matches!(keyword, cos::PropertyKeyword::MultiDimensional(flag) if flag.is_set())
@@ -1053,18 +1060,8 @@ fn process_member(olc: &OLC, src: &str, member: Ranged<cos::Member>) -> MemberKi
                     cos::PropertyKeyword::Cardinality(c) => Some((&c.value).into()),
                     _ => None,
                 });
-                let is_collection = matches!(
-                    cardinality,
-                    Some(bindings::Cardinality::Many | bindings::Cardinality::Children)
-                );
                 MemberKindSpecificDetails::Property {
-                    ty: if is_collection {
-                        Some(crate::check::types::relationship_object(
-                            class.map(|t| t.ty.class_name.print()),
-                        ))
-                    } else {
-                        class.map(|t| Ty::from(t.ty.class_name.print()))
-                    },
+                    ty: class.map(|t| Ty::from(t.ty.class_name.print()).into()),
                     collection: None,
                     initial: None,
                     multidimensional: false,
@@ -1081,7 +1078,7 @@ fn process_member(olc: &OLC, src: &str, member: Ranged<cos::Member>) -> MemberKi
             MemberKindSpecificDetails::Query {
                 normal_args,
                 variadic_arg,
-                ty: query.return_type.as_deref().map(Ty::from),
+                ty: query.return_type.as_deref().map(UnqualifiedTy::from),
                 has_text,
                 keywords,
             }
@@ -1133,7 +1130,7 @@ fn method_kind(
     let out = method
         .return_type
         .as_ref()
-        .map(|x| x.as_deref().map(Ty::from));
+        .map(|x| x.as_deref().map(UnqualifiedTy::from));
     let out = olc.with_range(out);
     let keywords = typed_entries(method.header.keywords.take(), olc);
     let raw_body = method.body.into_inner().into_inner();

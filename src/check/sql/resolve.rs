@@ -646,7 +646,8 @@ impl<'a> WorkspaceEnv<'a> {
                         if !(had || maybe) || !(procedure || is_query) {
                             continue;
                         }
-                        let projected = self.projects_query(cls, ty, origin);
+                        let ty = ty.map(|ty| ty.qualify(self, origin));
+                        let projected = self.projects_query(cls, ty.as_ref(), origin);
                         if projected == Some(false) {
                             continue;
                         }

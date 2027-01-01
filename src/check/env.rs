@@ -57,11 +57,12 @@ pub(crate) trait Namespace {
     const NS: MemberNs;
     // Measured on IRIS 2026.2: a missing one reads as `""` instead of failing.
     const MISSING_IS_EMPTY: bool = false;
-    // The type of a member a workspace class declares, and whether it's instance-only.
+    // The type of a member the workspace class `cls` declares, and whether it's instance-only.
     fn declared(
         member: &WithRange<MemberDetails>,
         uri: &str,
         cls: &ClassDetails,
+        env: &WorkspaceEnv,
     ) -> Option<(Self::Ty, bool)>;
     // Likewise for one IRIS reports, corrected by the mask.
     fn reported(member: bindings::MemberInfo) -> Option<(Self::Ty, bool)>;
@@ -132,6 +133,7 @@ impl<const AT_RUN: bool> Namespace for Parameters<AT_RUN> {
         member: &WithRange<MemberDetails>,
         _: &str,
         _: &ClassDetails,
+        _: &WorkspaceEnv,
     ) -> Option<(ParameterDetails, bool)> {
         match &member.kind {
             MemberKindSpecificDetails::Parameter(p) => Some((p.clone(), false)),
@@ -160,10 +162,10 @@ impl<A: Access> Namespace for Properties<A> {
     fn declared(
         member: &WithRange<MemberDetails>,
         _: &str,
-        _: &ClassDetails,
+        cls: &ClassDetails,
+        env: &WorkspaceEnv,
     ) -> Option<(PropertyTy, bool)> {
         let MemberKindSpecificDetails::Property {
-            ty,
             collection,
             multidimensional,
             ..
@@ -171,13 +173,14 @@ impl<A: Access> Namespace for Properties<A> {
         else {
             return None;
         };
+        let ty = env.property_ty(&member.kind, &cls.name.it);
         let ty = match collection {
-            _ if *multidimensional => PropertyTy::Multidimensional(ty.clone().unwrap_or_default()),
+            _ if *multidimensional => PropertyTy::Multidimensional(ty),
             Some((kind, element)) => PropertyTy::Collection {
                 kind: *kind,
-                element: element.clone(),
+                element: element.qualify(env, &cls.name.it),
             },
-            None => PropertyTy::Value(ty.clone().unwrap_or_default()),
+            None => PropertyTy::Value(ty),
         };
         Some((ty, true))
     }
@@ -262,6 +265,7 @@ impl Namespace for Methods {
         member: &WithRange<MemberDetails>,
         uri: &str,
         cls: &ClassDetails,
+        env: &WorkspaceEnv,
     ) -> Option<(TyProcedureOrAny, bool)> {
         let MemberKindSpecificDetails::MethodOrClassMethod(m) = &member.kind else {
             return None;
@@ -270,10 +274,14 @@ impl Namespace for Methods {
             normal_args: m
                 .normal_args
                 .iter()
-                .map(|arg| arg.it.clone().with_declared_at(arg.range))
+                .map(|arg| {
+                    arg.it
+                        .qualify(env, &cls.name.it)
+                        .with_declared_at(arg.range)
+                })
                 .collect(),
-            variadic_arg: m.variadic_arg.as_ref().map(|arg| arg.it.clone()),
-            out: m.out.it.clone(),
+            variadic_arg: (m.variadic_arg.as_ref()).map(|arg| arg.it.qualify(env, &cls.name.it)),
+            out: m.out.it.as_ref().map(|ty| ty.qualify(env, &cls.name.it)),
             procedure_block: Some(MethodKeywords::of(cls, m, &mut vec![]).public_list()),
             formal_list: true,
             uri: Some(uri.to_string()),
@@ -637,6 +645,13 @@ const REGISTERED_OBJECT_MEMBERS: &[&str] = &[
     "%ValidateObject",
 ];
 
+// The class name a parameter's value is, when it is a string literal of one.
+pub(crate) fn class_name_value(value: &str) -> Option<&str> {
+    let name = value.strip_prefix('"')?.strip_suffix('"')?;
+    let letters = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'%';
+    (!name.is_empty() && name.bytes().all(letters)).then_some(name)
+}
+
 impl<'a> WorkspaceEnv<'a> {
     // The method `mem` of `cls` overrides: the first a superclass declares, as `cls` sees it, with
     // the class that declares it. Nothing is reported for a class in the chain nobody can see.
@@ -764,15 +779,10 @@ impl<'a> WorkspaceEnv<'a> {
         };
         match resolved {
             Some(Class::Workspace(_, details)) => {
-                // Written relative to the declaring class, as every declared member type is.
-                let mut qualify = |ty: &mut Ty| self.qualify_ty(ty, &details.name.it);
                 // By name: of two properties generating one method name, the same one wins.
                 for (name, property) in BTreeMap::from_iter(&details.members.property) {
-                    if let MemberKindSpecificDetails::Property { ty, collection, .. } =
-                        &property.kind
-                    {
-                        let mut ty = ty.clone().unwrap_or_default();
-                        qualify(&mut ty);
+                    if let MemberKindSpecificDetails::Property { collection, .. } = &property.kind {
+                        let ty = self.property_ty(&property.kind, cls);
                         add(name, self.property_methods(ty, collection.is_some()));
                     }
                 }
@@ -796,17 +806,9 @@ impl<'a> WorkspaceEnv<'a> {
                     } = &query.kind
                     {
                         let normal = (normal_args.iter())
-                            .map(|arg| {
-                                let mut arg = arg.it.clone();
-                                arg.ty.class_names(&mut qualify);
-                                arg
-                            })
+                            .map(|arg| arg.it.qualify(self, cls))
                             .collect();
-                        let variadic = variadic_arg.as_ref().map(|arg| {
-                            let mut arg = arg.it.clone();
-                            arg.ty.class_names(&mut qualify);
-                            arg
-                        });
+                        let variadic = variadic_arg.as_ref().map(|arg| arg.it.qualify(self, cls));
                         add(name, query_methods(normal, variadic));
                     }
                 }
@@ -1176,18 +1178,11 @@ impl<'a> WorkspaceEnv<'a> {
         // A quoted class name binds; an `{expression}` or anything else binds to a class this
         // checker can't name, so the member is unknown rather than the default.
         let value = declared?;
-        let name = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
-        Some(match name {
-            Some(name)
-                if !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'%') =>
-            {
-                name.to_string()
-            }
-            _ => "%Library.Any".to_string(),
-        })
+        Some(
+            class_name_value(&value)
+                .unwrap_or("%Library.Any")
+                .to_string(),
+        )
     }
 
     // Where IRIS finds `mem` on `obj`: each class along the chain in precedence order, its own
@@ -1311,9 +1306,7 @@ impl<'a> WorkspaceEnv<'a> {
         match resolved {
             Some(Class::Workspace(uri, details)) => {
                 let member = details.member(N::NS, mem)?;
-                let (mut ty, is_instance_only) = N::declared(member, uri, details)?;
-                // A member's declared type names are written relative to the declaring class.
-                ty.class_names(&mut |t| self.qualify_ty(t, &details.name.it));
+                let (ty, is_instance_only) = N::declared(member, uri, details, self)?;
                 let location = bindings::Location::new(uri.to_string(), member.it.name.range);
                 Some(Found {
                     member: Member {
@@ -1355,40 +1348,82 @@ impl<'a> WorkspaceEnv<'a> {
             .collect()
     }
 
-    // `ty` as written in class `context`: its class names resolved as `qualify_class_name` does.
-    pub(crate) fn qualify_ty(&self, ty: &mut Ty, context: &str) {
-        if let Ty::OREF(ClsOrIns::Ins(c) | ClsOrIns::Cls(c)) = ty {
-            c.name = self.qualify_class_name(&c.name, Some(context));
-            for (param, arg) in c.params.iter_mut() {
-                if crate::mask::generic_default(&c.name, param).is_some() {
-                    *arg = quoted(&self.qualify_class_name(&unquoted(arg), Some(context)));
-                }
-            }
+    // The type of the property that `property` declares in the class `context`; a `many` or
+    // `children` relationship is the collection of the related objects.
+    pub(crate) fn property_ty(&self, property: &MemberKindSpecificDetails, context: &str) -> Ty {
+        use bindings::Cardinality::{Children, Many};
+        match property {
+            MemberKindSpecificDetails::Property {
+                ty,
+                cardinality: Some(Many | Children),
+                ..
+            } => relationship_object(ty.as_ref().map(|ty| ty.qualify(self, context).to_string())),
+            MemberKindSpecificDetails::Property { ty: Some(ty), .. } => ty.qualify(self, context),
+            _ => Ty::Any,
         }
     }
 
-    // IRIS resolves an unqualified class name (`Extends AbstractModel`, `##class(Date)`) in the
-    // referencing class's own package and its `Import`s, searched together: a name in more than
-    // one is a compile error (MPP5070 for a body reference, #5373 for a property type or
-    // superclass). A routine's resolves against `User`, which is tried last here for a class too.
+    // The class `name` stands for in the class `context`, or in a routine. Measured on IRIS
+    // 2026.2: a class looks a name without a package up in its own package and its `Import`s,
+    // inherited ones included, a routine in `User`, and neither anywhere else.
     pub(crate) fn qualify_class_name(&self, name: &str, context: Option<&str>) -> String {
-        let mut name = name.to_string();
-        normalize_class_name(&mut name);
-        if name.contains('.') {
-            return name;
-        }
-        let mut candidates = vec![];
-        if let Some(context) = context {
-            if let Some((package, _)) = context.rsplit_once('.') {
-                candidates.push(format!("{package}.{name}"));
+        self.class_ty(name, context, |cls| self.class_exists(cls))
+            .name
+    }
+
+    fn class_ty(
+        &self,
+        name: &str,
+        context: Option<&str>,
+        exists: impl FnMut(&str) -> bool,
+    ) -> ClassTy {
+        // Asked for only by a name without a package: finding the imports walks the ancestry.
+        let scope = std::iter::once_with(|| match context {
+            Some(context) => {
+                let own = context
+                    .rsplit_once('.')
+                    .map(|(package, _)| package.to_string());
+                let mut scope: Vec<String> = own.into_iter().collect();
+                for import in self.imports(context) {
+                    if !scope.contains(&import) {
+                        scope.push(import);
+                    }
+                }
+                scope
             }
-            candidates.extend(self.imports(context).iter().map(|p| format!("{p}.{name}")));
+            None => USER.map(String::from).to_vec(),
+        });
+        ClassTy::from_with_context(name.to_string(), scope.flatten(), exists)
+    }
+
+    // Qualifies the class name at `range`. IRIS refuses a name that more than one package in
+    // scope has, where it compiles the reference (a `#dim` it does not); a class whose lookup
+    // failed is not counted.
+    pub(crate) fn check_class_name(
+        &self,
+        name: &str,
+        context: Option<&str>,
+        range: bindings::Range,
+        compiled: bool,
+    ) -> String {
+        let mut classes = vec![];
+        let cls = self.class_ty(name, context, |cls| {
+            let class = self.resolve(cls);
+            if let Some(Class::Workspace(..) | Class::Iris(_)) = class {
+                classes.push(cls.to_string());
+            }
+            class.is_some()
+        });
+        if classes.len() > 1 {
+            let name = name.to_string();
+            let classes = classes.join(", ");
+            let kind = match compiled {
+                true => TypeErrorKind::AmbiguousClassName { name, classes },
+                false => TypeErrorKind::AmbiguousDimClassName { name, classes },
+            };
+            self.add_soft_error(kind.into(), range);
         }
-        candidates.push(format!("User.{name}"));
-        candidates
-            .into_iter()
-            .find(|candidate| self.class_exists(candidate))
-            .unwrap_or(name)
+        cls.name
     }
 
     // The `Import`s of the context, then of the ancestors it inherits them from. Finding the
@@ -1479,8 +1514,9 @@ impl<'a> WorkspaceEnv<'a> {
                             supers.reverse();
                         }
                         supers.extend(info.storage.clone());
-                        supers.iter_mut().for_each(normalize_class_name);
-                        supers
+                        (supers.into_iter())
+                            .map(|sup| ClassTy::from(sup).name)
+                            .collect()
                     }
                     Some(Class::Unknown(_)) | None => vec![],
                 };
@@ -2380,6 +2416,24 @@ impl<'a> CodeEnv<'a> {
         self.base
             .base
             .qualify_class_name(name, self.this.map(|this| this.name.as_str()))
+    }
+
+    // The class a string names at `range` (`$ClassMethod("Thing", ...)`), as a reference to it;
+    // none is no report, since a string says the class may be absent. Measured on IRIS 2026.2:
+    // the class is looked up at run time, in `User` alone for a name without a package.
+    pub(crate) fn class_in_string(&self, name: String, range: bindings::Range) -> Option<ClassTy> {
+        let cls = ClassTy::from_with_context(name, USER, |_| true);
+        self.named_class(&cls.name, range).map(|_| cls)
+    }
+
+    pub(crate) fn check_class_name(
+        &self,
+        name: &str,
+        range: bindings::Range,
+        compiled: bool,
+    ) -> String {
+        let this = self.this.map(|this| this.name.as_str());
+        (self.base.base).check_class_name(name, this, range, compiled)
     }
 
     // The labels of a brace-delimited body on top of the enclosing ones; a nested label shadows

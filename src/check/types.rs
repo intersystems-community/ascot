@@ -551,22 +551,20 @@ impl Ty {
     }
 }
 
-pub fn normalize_class_name(name: &mut String) {
-    if !name.contains(".") && name.starts_with("%") {
-        name.insert_str(1, "Library.");
-    }
-}
+// Measured on IRIS 2026.2: the one package in scope for a class name in a string
+// (`$ClassMethod("Thing", ...)`), in a routine, and in the header that declares the class.
+pub(crate) const USER: [&str; 1] = ["User"];
 
-// The name a class header declares. Measured: IRIS saves `Class Orders` as `User.Orders`.
-pub fn declared_class_name(name: &mut String) {
-    normalize_class_name(name);
-    if !name.contains('.') {
-        name.insert_str(0, "User.");
-    }
-}
-
-impl From<String> for ClassTy {
-    fn from(mut name: String) -> Self {
+impl ClassTy {
+    // The class `name` stands for among the packages of `scope`, the one place that completes a
+    // class name: a name with a package is itself, `%Name` is `%Library.Name`, and any other is
+    // `<package>.<name>` for the first package that `exists` accepts, every one being asked, or
+    // stays as the source has it when none does.
+    pub(crate) fn from_with_context(
+        mut name: String,
+        scope: impl IntoIterator<Item: AsRef<str>>,
+        mut exists: impl FnMut(&str) -> bool,
+    ) -> Self {
         // `%String(MAXLEN=50)`, as a declaration read from IRIS writes it.
         let mut params = BTreeMap::new();
         if let Some(i) = name.find('(') {
@@ -575,8 +573,23 @@ impl From<String> for ClassTy {
             }
             name.truncate(name[..i].trim_end().len());
         }
-        normalize_class_name(&mut name);
+        match (name.contains('.'), name.starts_with('%')) {
+            (true, _) => {}
+            (false, true) => name.insert_str(1, "Library."),
+            (false, false) => {
+                let completions = (scope.into_iter()).map(|p| format!("{}.{name}", p.as_ref()));
+                let classes: Vec<String> = completions.filter(|cls| exists(cls)).collect();
+                name = classes.into_iter().next().unwrap_or(name);
+            }
+        }
         ClassTy { name, params }
+    }
+}
+
+// The class `name` stands for with no package in scope.
+impl From<String> for ClassTy {
+    fn from(name: String) -> Self {
+        Self::from_with_context(name, [""; 0], |_| false)
     }
 }
 
@@ -784,16 +797,52 @@ impl From<&str> for Ty {
     }
 }
 
-impl From<&Type> for Ty {
-    fn from(value: &Type) -> Self {
-        with_params(Self::from(value.class_name.print()), value.params.as_ref())
+// A type a class's source declares, each class name as the source has it: only `qualify`, which
+// takes the declaring class, makes it the `Ty` the checker works on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnqualifiedTy(Ty);
+
+impl UnqualifiedTy {
+    pub(crate) fn qualify(&self, env: &WorkspaceEnv, context: &str) -> Ty {
+        let mut ty = self.0.clone();
+        if let Ty::OREF(ClsOrIns::Ins(cls) | ClsOrIns::Cls(cls)) = &mut ty {
+            cls.name = env.qualify_class_name(&cls.name, Some(context));
+            // A generic argument (`ELEMENTTYPE = "Thing"`) is read wherever the collection goes,
+            // so no package is in scope for it.
+            for (param, arg) in cls.params.iter_mut() {
+                if crate::mask::generic_default(&cls.name, param).is_some() {
+                    *arg = quoted(&ClassTy::from(unquoted(arg)).name);
+                }
+            }
+        }
+        ty
     }
 }
 
-impl From<&PropertyType> for Ty {
+// As the source has it.
+impl std::fmt::Display for UnqualifiedTy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl From<Ty> for UnqualifiedTy {
+    fn from(ty: Ty) -> Self {
+        UnqualifiedTy(ty)
+    }
+}
+
+impl From<&Type> for UnqualifiedTy {
+    fn from(value: &Type) -> Self {
+        let ty = Ty::from(value.class_name.print());
+        UnqualifiedTy(with_params(ty, value.params.as_ref()))
+    }
+}
+
+impl From<&PropertyType> for UnqualifiedTy {
     fn from(value: &PropertyType) -> Self {
         match &value.collection {
-            Some(kind) => CollectionKind::from(kind).class(None),
+            Some(kind) => UnqualifiedTy(CollectionKind::from(kind).class(None)),
             None => Self::from(&value.ty),
         }
     }
@@ -816,21 +865,21 @@ fn ref_mode(ctype: &CallType) -> Option<RefMode> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FormalArg {
+pub struct FormalArg<T = Ty> {
     pub mode: Option<RefMode>,
     pub name: String,
-    pub ty: Option<Ty>,
+    pub ty: Option<T>,
     pub default: Option<String>,
     // Where this parameter is declared, within `TyProcedure::uri`. For call-site errors.
     pub declared_at: Option<bindings::Range>,
     pub variadic: bool,
 }
 
-impl FormalArg {
+impl<T> FormalArg<T> {
     pub fn new(
         mode: Option<RefMode>,
         name: String,
-        ty: Option<Ty>,
+        ty: Option<T>,
         default: Option<String>,
     ) -> Self {
         Self {
@@ -853,7 +902,7 @@ impl FormalArg {
     }
 
     // Variadic arguments default to the empty sequence.
-    pub fn variadic(mode: Option<RefMode>, name: String, ty: Option<Ty>) -> Self {
+    pub fn variadic(mode: Option<RefMode>, name: String, ty: Option<T>) -> Self {
         Self {
             variadic: true,
             ..Self::new(mode, name, ty, Some("\"\"".to_string()))
@@ -861,14 +910,28 @@ impl FormalArg {
     }
 }
 
-impl From<&Formal> for FormalArg {
+impl From<&Formal> for FormalArg<UnqualifiedTy> {
     fn from(formal: &Formal) -> Self {
         let mode = formal.call_type.as_deref().and_then(ref_mode);
-        let (name, ty) = (formal.name.print(), formal.as_type.as_deref().map(Ty::from));
+        let ty = formal.as_type.as_deref().map(UnqualifiedTy::from);
+        let name = formal.name.print();
         if formal.variadic.is_some() {
             Self::variadic(mode, name, ty)
         } else {
             Self::new(mode, name, ty, formal.default.as_deref().map(Print::print))
+        }
+    }
+}
+
+impl FormalArg<UnqualifiedTy> {
+    pub(crate) fn qualify(&self, env: &WorkspaceEnv, context: &str) -> FormalArg {
+        FormalArg {
+            mode: self.mode,
+            name: self.name.clone(),
+            ty: self.ty.as_ref().map(|ty| ty.qualify(env, context)),
+            default: self.default.clone(),
+            declared_at: self.declared_at,
+            variadic: self.variadic,
         }
     }
 }
@@ -950,6 +1013,7 @@ pub(crate) fn ty_from_declared(t: Option<String>) -> Option<Ty> {
     t.filter(|t| !t.is_empty()).map(Ty::from)
 }
 
+// The type of a `many`/`children` relationship to the class `t`.
 pub(crate) fn relationship_object(t: Option<String>) -> Ty {
     let mut cls = ClassTy::from("%Library.RelationshipObject".to_string());
     cls.params = t
@@ -959,9 +1023,8 @@ pub(crate) fn relationship_object(t: Option<String>) -> Ty {
     Ty::OREF(ClsOrIns::Ins(cls))
 }
 
-// Every class name a type holds, for qualifying what a class wrote relative to itself: a member's
-// own type, and for a method each argument's type as well as the result's. The one walk every
-// member type takes before it leaves its declaring class.
+// Every type a member's type holds: its own, and for a method each argument's type as well as the
+// result's.
 pub(crate) trait ClassNames {
     fn class_names(&mut self, f: &mut dyn FnMut(&mut Ty));
 

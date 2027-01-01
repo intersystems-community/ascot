@@ -318,21 +318,14 @@ impl MethodDetails {
             env.base.add_soft_diagnostic(diagnostic);
         }
         let body_range = expanded_olc.span(header_len, expanded.len());
-        // The signature's types are written relative to the class: its package and `Import`s.
-        let qualified = |mut ty: Option<Ty>| {
-            if let Some(ty) = &mut ty {
-                env.base.qualify_ty(ty, &cls.class.name);
-            }
-            ty
-        };
-        let args = inputs_of(&self.normal_args, &self.variadic_arg);
-        let local_args: Vec<WithRange<FormalArg>> = (args.into_iter())
-            .map(|mut arg| {
-                arg.it.ty = qualified(arg.it.ty.take());
-                WithRange::new(arg.it, shifter.unrange(arg.range))
+        let args = self.normal_args.iter().chain(&self.variadic_arg);
+        let local_args: Vec<WithRange<FormalArg>> = args
+            .map(|arg| {
+                let qualified = arg.it.qualify(env.base, &cls.class.name);
+                WithRange::new(qualified, shifter.unrange(arg.range))
             })
             .collect();
-        let out = qualified(self.out.it.clone());
+        let out = (self.out.it.as_ref()).map(|ty| ty.qualify(env.base, &cls.class.name));
         // `%OnNew` is `%New`'s alone and takes `%New`'s own arguments, so it is no override.
         let overridden = (name != "%OnNew")
             .then(|| env.base.overridden_method(&cls.class.name, name))
@@ -583,7 +576,7 @@ fn declare_dims<'a>(
     for cos::DimDeclaration { name, as_type } in bare.declarations.items.iter() {
         let declared = match as_type.as_deref() {
             Some(cos::DimType::Simple(ty)) => {
-                let name = env.qualify_class_name(&ty.print());
+                let name = env.check_class_name(&ty.print(), env.range(as_type), false);
                 env.named_class(&name, env.range(as_type));
                 Ty::from(name)
             }
@@ -3390,7 +3383,8 @@ fn narrow_is_a<'a, T: Print>(
         && local.subs.is_empty()
     {
         let old_ty = flow.handle_get(local.clone())?.to_maybe_ty(env);
-        let target = Ty::from(class);
+        let exists = |cls: &str| env.class_exists(cls);
+        let target = Ty::from(ClassTy::from_with_context(class, USER, exists));
         let old = old_ty.maybe_defined();
         let classes = matches!((old, &target), (Some(Ty::OREF(_)), Ty::OREF(_)));
         let narrowed = match old {
@@ -3423,19 +3417,8 @@ fn parameter_receiver<'a>(
             if note {
                 env.add_soft_error(TypeErrorKind::ParameterOfString.into(), range);
             }
-            let package = match name.contains('.') || name.starts_with('%') {
-                true => "",
-                false => "User.",
-            };
-            let cls = ClassTy::from(format!("{package}{name}"));
-            if env.class_exists(&cls.name) {
-                env.named_class(&cls.name, range);
-                Ok(Ty::OREF(ClsOrIns::Cls(cls)))
-            } else {
-                let cls = cls.name;
-                env.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
-                Ok(Ty::Any)
-            }
+            let cls = env.class_in_string(name.clone(), range);
+            Ok(cls.map_or(Ty::Any, |cls| Ty::OREF(ClsOrIns::Cls(cls))))
         }
         _ => flow.with_range(range, |flow| flow.value(&value, || base.print())),
     }
@@ -4239,7 +4222,8 @@ impl<T: Print> CheckExprInner for ParenedExpr<T> {
                 // lost to auto-deref (`AtomicExpr::to_power_ty` itself never sees a range) —
                 // peek here to record the go-to-definition reference alongside it.
                 if let AtomicExpr::Class { cls, .. } = normal.deref().deref() {
-                    let name = env.qualify_class_name(&cls.deref().print());
+                    let name =
+                        env.check_class_name(&cls.deref().print(), env.range(normal.deref()), true);
                     env.named_class(&name, env.range(normal.deref()));
                 }
                 // Same trick, for a bare local-variable read's hover type — `subs: None` only,
@@ -4920,7 +4904,7 @@ pub(crate) fn check_cls(
     // A superclass is checked where it is named, like a `##class()` or a declared type; past one
     // nobody can see, a member lookup ends in a hint rather than an error (see `find`).
     for (later, sup) in cls.extends.iter().enumerate() {
-        let name = env.base.qualify_class_name(&sup.it, Some(&cls.name.it));
+        let name = (env.base).check_class_name(&sup.it, Some(&cls.name.it), sup.range, true);
         env.base.check_declared_class(&name, sup.range);
         if let (1.., Some(Some(class_type))) = (later, env.base.class_type(&name)) {
             let (cls, class_type) = (name.clone(), crate::declared::spelled(&class_type));
@@ -4945,7 +4929,8 @@ pub(crate) fn check_cls(
         diagnostics.extend(sql_reserved_name("Class", "SqlTableName", &short, table));
     }
     for written in &cls.keyword_classes {
-        let name = env.base.qualify_class_name(&written.it, Some(&cls.name.it));
+        let name =
+            (env.base).check_class_name(&written.it, Some(&cls.name.it), written.range, true);
         env.base.check_declared_class(&name, written.range);
     }
     // Available to every class without an explicit `Include` (see `CLASS_IMPLICIT_INCLUDES`) --
@@ -5081,7 +5066,8 @@ pub(crate) fn check_cls(
             diagnostics.push(member_keyword_issue(member, issue).into());
         }
         for written in &member.type_names {
-            let name = env.base.qualify_class_name(&written.it, Some(&cls.name.it));
+            let name =
+                (env.base).check_class_name(&written.it, Some(&cls.name.it), written.range, true);
             let known = env.base.check_declared_class(&name, written.range);
             // "Do not use the %Collection classes directly as the type of a property." (IRIS
             // documentation, Defining Collection Properties, KEY=GOBJ_propcoll)
@@ -5122,6 +5108,15 @@ pub(crate) fn check_cls(
                         class_type: crate::declared::spelled(&class_type),
                     },
                 };
+                diagnostics.push(kind.at(written.range).into());
+            }
+            // Measured on IRIS 2026.2: the class needs the class type `index`, its own or
+            // inherited from `%Library.FunctionalIndex`.
+            if let MemberKindSpecificDetails::Index(_) = &member.kind
+                && let Some(class_type) = env.base.class_type(&name)
+                && class_type != Some(Index)
+            {
+                let kind = TypeErrorKind::IndexClassNotIndex { cls: name.clone() };
                 diagnostics.push(kind.at(written.range).into());
             }
         }
@@ -5176,7 +5171,7 @@ pub(crate) fn check_cls(
         {
             let generated = MethodDetails {
                 is_class_method: true,
-                out: WithRange::new(Some(Ty::Any), value.range),
+                out: WithRange::new(Some(Ty::Any.into()), value.range),
                 header_start: env.olc().offset(value.range.start) + 1,
                 body: WithRange::new(body, value.range),
                 ..Default::default()
@@ -5253,9 +5248,9 @@ fn member_keyword_issue(
     .at(issue.range)
 }
 
-fn check_argument_order(
+fn check_argument_order<T>(
     style: Option<&crate::style::Styles>,
-    args: &[WithRange<FormalArg>],
+    args: &[WithRange<FormalArg<T>>],
     diagnostics: &mut Vec<bindings::Diagnostic>,
 ) {
     if style.and_then(|s| s.rules.allow_required_after_optional) != Some(false) {
@@ -5309,18 +5304,25 @@ fn check_property_or_parameter_declaration(
             initial,
             ..
         } => {
-            if let (Some(ty), Some(initial)) = (ty, initial) {
+            let ty = ty.as_ref().map(|ty| ty.qualify(env.base, class_name));
+            if let (Some(ty), Some(initial)) = (&ty, initial) {
                 let value = PowerTy::constant(initial.it.clone());
                 env.base
                     .check_pattern(&value, ty, initial.range, Some(&member.name.it));
             }
             // For `list Of X(...)` / `array Of X(...)` the parameters are the element's.
-            let element = collection.as_ref().map(|(_, element)| element);
-            if let Some(Ty::OREF(ClsOrIns::Ins(cty))) = element.or(ty.as_ref())
+            let element =
+                (collection.as_ref()).map(|(_, element)| element.qualify(env.base, class_name));
+            if let Some(Ty::OREF(ClsOrIns::Ins(cty))) = element.as_ref().or(ty.as_ref())
                 && !cty.params.is_empty()
             {
+                check_generic_args(env, cty, member.range);
+                // Measured on IRIS 2026.2: the type's own formal parameters serve a property as
+                // actual ones only when the type is a datatype class
+                // (`%ListOfObjects(ELEMENTTYPE = "Thing")` is ERROR #5480).
+                let own = env.base.is_datatype(&cty.name) != Some(false);
                 let candidates =
-                    type_param_sources(env, class_name, Some(&cty.name), collection.is_some());
+                    type_param_sources(env, class_name, &cty.name, own, collection.is_some());
                 // A missing type is reported on its own and says nothing about the parameter.
                 if !env.base.class_exists(&cty.name) {
                     return;
@@ -5377,6 +5379,13 @@ fn check_property_or_parameter_declaration(
         ),
         MemberKindSpecificDetails::Parameter(ParameterDetails { default, as_type }) => {
             let name = &member.name.it;
+            let generic =
+                |(cls, _): (String, _)| crate::mask::generic_default(&cls, name).is_some();
+            if let Some(value) = default
+                && env.base.ancestry(class_name).any(generic)
+            {
+                check_generic_arg(env, &value.it.print(), value.range);
+            }
             let mut declared = (env.base.inherited::<Parameters>(class_name, name))
                 .map(|found| (found.origin, found.member.ty.as_type));
             let nearest = declared.next();
@@ -5461,11 +5470,27 @@ fn check_property_or_parameter_declaration(
     }
 }
 
+// Reports a generic argument (`ELEMENTTYPE = "Thing"`) that names no class.
+fn check_generic_arg(env: &DocumentEnv, value: &str, range: bindings::Range) {
+    if let Some(name) = class_name_value(value) {
+        let cls = ClassTy::from(name.to_string()).name;
+        env.base.check_declared_class(&cls, range);
+    }
+}
+
+fn check_generic_args(env: &DocumentEnv, cty: &ClassTy, range: bindings::Range) {
+    for (param, arg) in &cty.params {
+        if crate::mask::generic_default(&cty.name, param).is_some() {
+            check_generic_arg(env, arg, range);
+        }
+    }
+}
+
 fn check_signature_type_params(
     env: &DocumentEnv,
     class_name: &str,
-    args: &[WithRange<FormalArg>],
-    out: Option<(&Ty, bindings::Range)>,
+    args: &[WithRange<FormalArg<UnqualifiedTy>>],
+    out: Option<(&UnqualifiedTy, bindings::Range)>,
     diagnostics: &mut Vec<bindings::Diagnostic>,
 ) {
     let written = (args.iter())
@@ -5478,17 +5503,18 @@ fn check_signature_type_params(
         })
         .chain(out.map(|(ty, range)| (ty, "the return value".to_string(), range)));
     for (ty, of, range) in written {
-        let Ty::OREF(ClsOrIns::Ins(cty)) = ty else {
+        let Ty::OREF(ClsOrIns::Ins(cty)) = ty.qualify(env.base, class_name) else {
             continue;
         };
         if cty.params.is_empty() {
             continue;
         }
-        let class = env.base.qualify_class_name(&cty.name, Some(class_name));
+        check_generic_args(env, &cty, range);
+        let class = cty.name;
         if !env.base.class_exists(&class) {
             continue;
         }
-        let candidates = type_param_sources(env, class_name, Some(&class), false);
+        let candidates = type_param_sources(env, class_name, &class, true, false);
         for name in cty.params.keys() {
             let (found, absent) = declares_param(env, &candidates, name, range);
             if !found && !absent.is_empty() {
@@ -5508,21 +5534,22 @@ fn check_signature_type_params(
     }
 }
 
-// The classes whose parameters a type written as `type_class(...)` takes: the type's own, its
-// property class's (`%Compiler.Type.Collection` for a `list Of`), and those of the containing
-// class's `PropertyClass` keyword, inherited.
+// The classes whose formal parameters a type written as `type_class(...)` takes: the type's
+// `own` if they count, its property class's (`%Compiler.Type.Collection` for a `list Of`), and those of
+// the containing class's `PropertyClass` keyword, inherited.
 fn type_param_sources(
     env: &DocumentEnv,
     class_name: &str,
-    type_class: Option<&str>,
+    type_class: &str,
+    own: bool,
     collection: bool,
 ) -> Vec<String> {
     let implicit = if collection {
         Some("%Compiler.Type.Collection")
     } else {
-        type_class.and_then(|ty| env.base.property_class(ty))
+        env.base.property_class(type_class)
     };
-    (type_class.into_iter().chain(implicit))
+    (own.then_some(type_class).into_iter().chain(implicit))
         .map(str::to_string)
         .chain(env.base.property_classes(class_name))
         .collect()
