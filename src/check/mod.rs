@@ -42,7 +42,7 @@ use crate::diagnostic_filter::Place;
 
 pub(crate) use env::{DocumentEnv, Labels, Outputs, WorkspaceEnv, labels_of};
 pub use errors::{
-    ArgCount, Available, Declared, Detail, DynamicGet, InRoutine, OverrideDifference, Suggestions,
+    ArgCount, Declared, Detail, DynamicGet, InRoutine, OverrideDifference, Suggestions,
     SuperclassOf, SyntaxScope, TypeErrorKind, TypeParamHint,
 };
 pub(crate) use errors::{
@@ -546,7 +546,7 @@ fn parameter_ty(env: &WorkspaceEnv, parameter: &ParameterDetails) -> Ty {
 fn holds(as_type: &cos::ParameterType, value: &ParameterValue) -> bool {
     use cos::ParameterType as P;
     match (as_type, value) {
-        (P::Other(_) | P::ConfigValue(..), _) => true,
+        (P::ConfigValue(..), _) => true,
         (P::CosExpression(..), ParameterValue::Literal(cos::Literal::String(text))) => {
             !text.print().trim_matches(['"', ' ']).is_empty()
         }
@@ -5358,16 +5358,7 @@ fn check_property_or_parameter_declaration(
             let superclass = (nearest.clone().into_iter().chain(declared))
                 .find(|(_, declares)| declares.is_some())
                 .or(nearest);
-            if let Some(cos::ParameterType::Other(other)) = as_type {
-                diagnostics.push(
-                    TypeErrorKind::UnrecognizedParameterType {
-                        meta_type: other.print(),
-                        available: Available(cos::PARAMETER_TYPE_NAMES),
-                    }
-                    .at(member.range)
-                    .into(),
-                );
-            } else if let (Some(has), Some((cls, declares))) = (as_type, &superclass)
+            if let (Some(has), Some((cls, declares))) = (as_type, &superclass)
                 && declares.as_ref() != Some(has)
             {
                 let declares = match declares {

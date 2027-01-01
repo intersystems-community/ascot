@@ -756,13 +756,17 @@ impl From<ClassTy> for Ty {
 pub fn parameter_ty(as_type: &cos::ParameterType) -> Ty {
     use cos::ParameterType as P;
     match as_type {
-        P::String(..) | P::ClassName(..) | P::CosCode(..) | P::CosIdentifier(..) => {
-            Ty::from("%Library.String")
-        }
-        P::Sql(..) | P::SqlIdentifier(..) | P::Text(..) => Ty::from("%Library.String"),
+        P::String(..)
+        | P::ClassName(..)
+        | P::CosCode(..)
+        | P::CosIdentifier(..)
+        | P::RowSpec(..)
+        | P::Sql(..)
+        | P::SqlIdentifier(..)
+        | P::Text(..) => Ty::from("%Library.String"),
         P::Integer(..) => Ty::from("%Library.Integer"),
         P::Boolean(..) => Ty::from("%Library.Boolean"),
-        P::CosExpression(..) | P::ConfigValue(..) | P::Other(_) => Ty::Any,
+        P::CosExpression(..) | P::ConfigValue(..) => Ty::Any,
     }
 }
 

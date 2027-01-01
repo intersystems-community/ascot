@@ -1317,23 +1317,6 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "'{entry}' is not {kind} keyword IRIS accepts"]
     UnrecognizedKeyword { kind: &'static str, entry: String },
-    /// A class parameter's `As` clause names a type that is not one of IRIS's parameter types, such
-    /// as `STRING`, `INTEGER`, `BOOLEAN` or `CLASSNAME`. The clause takes no class name, so a data
-    /// type class such as `%String` is reported too. IRIS compiles the parameter all the same and
-    /// ignores the type. Use one of the listed types, or leave the clause out.
-    ///
-    /// ```objectscript compiles
-    /// Class Demo.UnrecognizedParameterType Extends %RegisteredObject
-    /// {
-    ///
-    /// Parameter GREETING As %String = "hello"; //! A8317
-    ///
-    /// }
-    /// ```
-    #[code = "A8317"]
-    #[severity = Warning]
-    #[message = "'{meta_type}' is not a recognized parameter type; available: {available}"]
-    UnrecognizedParameterType { meta_type: String, available: Available },
     /// In this expression, an operator that usually binds loosely is directly followed by one that
     /// usually binds tightly. Such pairs include `+` then `*`, `=` then `+` and `&&` then `=`. IRIS
     /// compiles the expression and computes it strictly left to right, so `a + b * c` is
@@ -3756,16 +3739,6 @@ impl std::fmt::Display for Suggestions {
         } else {
             write!(f, "; did you mean: {}?", self.0.join(", "))
         }
-    }
-}
-
-/// The names a keyword could have been, comma-separated.
-#[derive(Debug)]
-pub struct Available(pub &'static [&'static str]);
-
-impl std::fmt::Display for Available {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0.join(", "))
     }
 }
 

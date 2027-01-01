@@ -117,7 +117,6 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A7548](A7548.md) | No QUIT or RETURN at the end of the body |
 | [A7731](A7731.md) | {value} doesn't match the pattern of {what} |
 | [A8139](A8139.md) | {source} is abstract, so this value may not be the {target} it is taken for |
-| [A8317](A8317.md) | '{meta_type}' is not a recognized parameter type; available: {available} |
 | [A8456](A8456.md) | This condition is always {value} |
 | [A8997](A8997.md) | Returns a '{actual}' where no return type is declared |
 | [A9241](A9241.md) | $SELECT without a default raises `<SELECT>` when no condition holds |

@@ -1985,9 +1985,9 @@ char_class!(pub IsLetterOrNumber, "letter or number", |c| c
     .is_ascii_alphanumeric());
 
 // https://docs.intersystems.com/iris20262/csp/docbook/DocBook.UI.Page.cls?KEY=RCOS_appx_identifiers#RCOS_appx_identifiers_class_members
-#[derive(Grammar, Clone)]
+#[derive(Grammar)]
 pub struct ClassMemberName(Raw<ClassMemberNameStruct>);
-#[derive(Grammar, Clone)]
+#[derive(Grammar)]
 pub struct ClassMemberNameStruct {
     first: IsLetterOrPercent,
     remaining: StringOf<IsLetterOrNumberIncludingUnicode>,
@@ -3451,44 +3451,41 @@ pub enum ParameterValue {
     Literal(Literal<FormalNumber>),
 }
 
-macro_rules! parameter_types {
-    ($names:ident; $($arm:ident: $name:literal;)*) => {
-        // KEY=ROBJ_parameter_syntax. Measured on IRIS 2026.2: any other single name compiles
-        // too, for the checker to report; a dotted class name or a collection is refused (#5559).
-        #[derive(Grammar, Clone)]
-        pub enum ParameterType {
-            $($arm(StringEqCI!($name), KeywordEnd),)*
-            Other(ClassMemberName),
-        }
-
-        pub const $names: &[&str] = &[$($name),*];
-    };
+// KEY=ROBJ_parameter_syntax. Measured on IRIS 2026.2: its class compiler takes any single name
+// as a parameter type; here a name that is not listed is a syntax error.
+#[derive(Grammar, Clone)]
+pub enum ParameterType {
+    Boolean(BooleanName, KeywordEnd),
+    ClassName(StringEqCI!("CLASSNAME"), KeywordEnd),
+    CosCode(StringEqCI!("COSCODE"), KeywordEnd),
+    CosExpression(StringEqCI!("COSEXPRESSION"), KeywordEnd),
+    CosIdentifier(StringEqCI!("COSIDENTIFIER"), KeywordEnd),
+    Integer(StringEqCI!("INTEGER"), KeywordEnd),
+    Sql(StringEqCI!("SQL"), KeywordEnd),
+    SqlIdentifier(StringEqCI!("SQLIDENTIFIER"), KeywordEnd),
+    String(StringEqCI!("STRING"), KeywordEnd),
+    Text(StringEqCI!("TEXT"), KeywordEnd),
+    ConfigValue(StringEqCI!("CONFIGVALUE"), KeywordEnd),
+    // Not documented: IRIS's library declares parameters `As ROWSPEC [ Flags = LIST ]`, a
+    // comma-separated column list such as a class query's ROWSPEC. Measured on IRIS 2026.2: a
+    // read gives the string as written, with the flag and without it, as for `STRING`.
+    RowSpec(StringEqCI!("ROWSPEC"), KeywordEnd),
 }
 
-parameter_types! {
-    PARAMETER_TYPE_NAMES;
-    Boolean: "BOOLEAN";
-    ClassName: "CLASSNAME";
-    CosCode: "COSCODE";
-    CosExpression: "COSEXPRESSION";
-    CosIdentifier: "COSIDENTIFIER";
-    Integer: "INTEGER";
-    Sql: "SQL";
-    SqlIdentifier: "SQLIDENTIFIER";
-    String: "STRING";
-    Text: "TEXT";
-    ConfigValue: "CONFIGVALUE";
+#[derive(Grammar, Clone)]
+#[tygr(inline)]
+pub enum BooleanName {
+    Documented(StringEqCI!("BOOLEAN")),
+    // Not documented, and taken for now: IRIS's library classes write these two, and should be
+    // fixed to say `BOOLEAN`.
+    Bool(StringEqCI!("BOOL")),
+    PercentBoolean(StringEqCI!("%Boolean")),
 }
 
 // The same type, however each is spelled.
 impl PartialEq for ParameterType {
     fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Other(name), Self::Other(other)) => {
-                name.print().eq_ignore_ascii_case(&other.print())
-            }
-            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
-        }
+        std::mem::discriminant(self) == std::mem::discriminant(other)
     }
 }
 
