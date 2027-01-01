@@ -2412,19 +2412,12 @@ impl<'a> CodeEnv<'a> {
             .qualify_class_name(name, self.this.map(|this| this.name.as_str()))
     }
 
-    // The class a string names at `range` (`$ClassMethod("Thing", ...)`): a reference to it, or
-    // the report that there is none. Measured on IRIS 2026.2: the class is looked up at run time,
-    // in `User` alone for a name without a package (<CLASS DOES NOT EXIST> *User.Thing).
+    // The class a string names at `range` (`$ClassMethod("Thing", ...)`), as a reference to it;
+    // none is no report, since a string says the class may be absent. Measured on IRIS 2026.2:
+    // the class is looked up at run time, in `User` alone for a name without a package.
     pub(crate) fn class_in_string(&self, name: String, range: bindings::Range) -> Option<ClassTy> {
         let cls = ClassTy::from_with_context(name, USER, |_| true);
-        if self.class_exists(&cls.name) {
-            self.named_class(&cls.name, range);
-            Some(cls)
-        } else {
-            let kind = TypeErrorKind::CannotFindClass { cls: cls.name };
-            self.add_soft_error(kind.into(), range);
-            None
-        }
+        self.named_class(&cls.name, range).map(|_| cls)
     }
 
     pub(crate) fn check_class_name(
