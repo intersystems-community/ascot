@@ -38,6 +38,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A4983](A4983.md) | Variable '{name}' is already declared |
 | [A5086](A5086.md) | Label '{label}' is not listed among the applicable tables; the statement gets SQLCODE -23 when it runs |
 | [A5090](A5090.md) | The macro '{name}' expands recursively without end |
+| [A5250](A5250.md) | An index's class must be an index class, and '{cls}' is not one, which IRIS refuses (ERROR #5250) |
 | [A5254](A5254.md) | Cannot inherit from final class '{cls}' |
 | [A5268](A5268.md) | {function} takes no by-reference argument |
 | [A5272](A5272.md) | Cannot change final {kind} '{name}' of {cls} |
@@ -119,6 +120,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A7408](A7408.md) | Label '{label}' is inside braces, where ascot does not follow labels, so the checks after it may be incomplete |
 | [A7548](A7548.md) | No QUIT or RETURN at the end of the body |
 | [A7731](A7731.md) | {value} doesn't match the pattern of {what} |
+| [A8063](A8063.md) | Class name '{name}' is ambiguous: {classes} |
 | [A8139](A8139.md) | {source} is abstract, so this value may not be the {target} it is taken for |
 | [A8456](A8456.md) | This condition is always {value} |
 | [A8997](A8997.md) | Returns a '{actual}' where no return type is declared |

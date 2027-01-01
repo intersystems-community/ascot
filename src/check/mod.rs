@@ -576,7 +576,7 @@ fn declare_dims<'a>(
     for cos::DimDeclaration { name, as_type } in bare.declarations.items.iter() {
         let declared = match as_type.as_deref() {
             Some(cos::DimType::Simple(ty)) => {
-                let name = env.qualify_class_name(&ty.print());
+                let name = env.check_class_name(&ty.print(), env.range(as_type), false);
                 env.named_class(&name, env.range(as_type));
                 Ty::from(name)
             }
@@ -3417,15 +3417,8 @@ fn parameter_receiver<'a>(
             if note {
                 env.add_soft_error(TypeErrorKind::ParameterOfString.into(), range);
             }
-            let cls = ClassTy::from_with_context(name.clone(), USER, |_| true);
-            if env.class_exists(&cls.name) {
-                env.named_class(&cls.name, range);
-                Ok(Ty::OREF(ClsOrIns::Cls(cls)))
-            } else {
-                let cls = cls.name;
-                env.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
-                Ok(Ty::Any)
-            }
+            let cls = env.class_in_string(name.clone(), range);
+            Ok(cls.map_or(Ty::Any, |cls| Ty::OREF(ClsOrIns::Cls(cls))))
         }
         _ => flow.with_range(range, |flow| flow.value(&value, || base.print())),
     }
@@ -4230,7 +4223,7 @@ impl<T: Print> CheckExprInner for ParenedExpr<T> {
                 // peek here to record the go-to-definition reference alongside it.
                 if let AtomicExpr::Class { cls, .. } = normal.deref().deref() {
                     let name =
-                        env.check_class_name(&cls.deref().print(), env.range(normal.deref()));
+                        env.check_class_name(&cls.deref().print(), env.range(normal.deref()), true);
                     env.named_class(&name, env.range(normal.deref()));
                 }
                 // Same trick, for a bare local-variable read's hover type — `subs: None` only,
@@ -4911,7 +4904,7 @@ pub(crate) fn check_cls(
     // A superclass is checked where it is named, like a `##class()` or a declared type; past one
     // nobody can see, a member lookup ends in a hint rather than an error (see `find`).
     for (later, sup) in cls.extends.iter().enumerate() {
-        let name = (env.base).check_class_name(&sup.it, Some(&cls.name.it), sup.range);
+        let name = (env.base).check_class_name(&sup.it, Some(&cls.name.it), sup.range, true);
         env.base.check_declared_class(&name, sup.range);
         if let (1.., Some(Some(class_type))) = (later, env.base.class_type(&name)) {
             let (cls, class_type) = (name.clone(), crate::declared::spelled(&class_type));
@@ -4937,7 +4930,8 @@ pub(crate) fn check_cls(
         diagnostics.extend(sql_reserved_name("Class", "SqlTableName", &short, table));
     }
     for written in &cls.keyword_classes {
-        let name = (env.base).check_class_name(&written.it, Some(&cls.name.it), written.range);
+        let name =
+            (env.base).check_class_name(&written.it, Some(&cls.name.it), written.range, true);
         env.base.check_declared_class(&name, written.range);
     }
     // Available to every class without an explicit `Include` (see `CLASS_IMPLICIT_INCLUDES`) --
@@ -5073,7 +5067,8 @@ pub(crate) fn check_cls(
             diagnostics.push(member_keyword_issue(member, issue).into());
         }
         for written in &member.type_names {
-            let name = (env.base).check_class_name(&written.it, Some(&cls.name.it), written.range);
+            let name =
+                (env.base).check_class_name(&written.it, Some(&cls.name.it), written.range, true);
             let known = env.base.check_declared_class(&name, written.range);
             // "Do not use the %Collection classes directly as the type of a property." (IRIS
             // documentation, Defining Collection Properties, KEY=GOBJ_propcoll)
@@ -5114,6 +5109,15 @@ pub(crate) fn check_cls(
                         class_type: crate::declared::spelled(&class_type),
                     },
                 };
+                diagnostics.push(kind.at(written.range).into());
+            }
+            // Measured on IRIS 2026.2: the class needs the class type `index`, its own or
+            // inherited from `%Library.FunctionalIndex`.
+            if let MemberKindSpecificDetails::Index(_) = &member.kind
+                && let Some(class_type) = env.base.class_type(&name)
+                && class_type != Some(Index)
+            {
+                let kind = TypeErrorKind::IndexClassNotIndex { cls: name.clone() };
                 diagnostics.push(kind.at(written.range).into());
             }
         }
@@ -5314,8 +5318,12 @@ fn check_property_or_parameter_declaration(
                 && !cty.params.is_empty()
             {
                 check_generic_args(env, cty, member.range);
+                // Measured on IRIS 2026.2: the type's own formal parameters serve a property as
+                // actual ones only when the type is a datatype class
+                // (`%ListOfObjects(ELEMENTTYPE = "Thing")` is ERROR #5480).
+                let own = env.base.is_datatype(&cty.name) != Some(false);
                 let candidates =
-                    type_param_sources(env, class_name, Some(&cty.name), collection.is_some());
+                    type_param_sources(env, class_name, &cty.name, own, collection.is_some());
                 // A missing type is reported on its own and says nothing about the parameter.
                 if !env.base.class_exists(&cty.name) {
                     return;
@@ -5490,7 +5498,7 @@ fn check_signature_type_params(
         if !env.base.class_exists(&class) {
             continue;
         }
-        let candidates = type_param_sources(env, class_name, Some(&class), false);
+        let candidates = type_param_sources(env, class_name, &class, true, false);
         for name in cty.params.keys() {
             let (found, absent) = declares_param(env, &candidates, name, range);
             if !found && !absent.is_empty() {
@@ -5510,21 +5518,22 @@ fn check_signature_type_params(
     }
 }
 
-// The classes whose parameters a type written as `type_class(...)` takes: the type's own, its
-// property class's (`%Compiler.Type.Collection` for a `list Of`), and those of the containing
-// class's `PropertyClass` keyword, inherited.
+// The classes whose formal parameters a type written as `type_class(...)` takes: the type's
+// `own` if they count, its property class's (`%Compiler.Type.Collection` for a `list Of`), and those of
+// the containing class's `PropertyClass` keyword, inherited.
 fn type_param_sources(
     env: &DocumentEnv,
     class_name: &str,
-    type_class: Option<&str>,
+    type_class: &str,
+    own: bool,
     collection: bool,
 ) -> Vec<String> {
     let implicit = if collection {
         Some("%Compiler.Type.Collection")
     } else {
-        type_class.and_then(|ty| env.base.property_class(ty))
+        env.base.property_class(type_class)
     };
-    (type_class.into_iter().chain(implicit))
+    (own.then_some(type_class).into_iter().chain(implicit))
         .map(str::to_string)
         .chain(env.base.property_classes(class_name))
         .collect()

@@ -1398,12 +1398,14 @@ impl<'a> WorkspaceEnv<'a> {
     }
 
     // Qualifies the class name at `range`. IRIS refuses a name that more than one package in
-    // scope has; a class whose lookup failed is not counted.
+    // scope has, where it compiles the reference (a `#dim` it does not); a class whose lookup
+    // failed is not counted.
     pub(crate) fn check_class_name(
         &self,
         name: &str,
         context: Option<&str>,
         range: bindings::Range,
+        compiled: bool,
     ) -> String {
         let mut classes = vec![];
         let cls = self.class_ty(name, context, |cls| {
@@ -1416,10 +1418,11 @@ impl<'a> WorkspaceEnv<'a> {
         if classes.len() > 1 {
             let name = name.to_string();
             let classes = classes.join(", ");
-            self.add_soft_error(
-                TypeErrorKind::AmbiguousClassName { name, classes }.into(),
-                range,
-            );
+            let kind = match compiled {
+                true => TypeErrorKind::AmbiguousClassName { name, classes },
+                false => TypeErrorKind::AmbiguousDimClassName { name, classes },
+            };
+            self.add_soft_error(kind.into(), range);
         }
         cls.name
     }
@@ -2406,10 +2409,29 @@ impl<'a> CodeEnv<'a> {
             .qualify_class_name(name, self.this.map(|this| this.name.as_str()))
     }
 
-    pub(crate) fn check_class_name(&self, name: &str, range: bindings::Range) -> String {
-        self.base
-            .base
-            .check_class_name(name, self.this.map(|this| this.name.as_str()), range)
+    // The class a string names at `range` (`$ClassMethod("Thing", ...)`): a reference to it, or
+    // the report that there is none. Measured on IRIS 2026.2: the class is looked up at run time,
+    // in `User` alone for a name without a package (<CLASS DOES NOT EXIST> *User.Thing).
+    pub(crate) fn class_in_string(&self, name: String, range: bindings::Range) -> Option<ClassTy> {
+        let cls = ClassTy::from_with_context(name, USER, |_| true);
+        if self.class_exists(&cls.name) {
+            self.named_class(&cls.name, range);
+            Some(cls)
+        } else {
+            let kind = TypeErrorKind::CannotFindClass { cls: cls.name };
+            self.add_soft_error(kind.into(), range);
+            None
+        }
+    }
+
+    pub(crate) fn check_class_name(
+        &self,
+        name: &str,
+        range: bindings::Range,
+        compiled: bool,
+    ) -> String {
+        let this = self.this.map(|this| this.name.as_str());
+        (self.base.base).check_class_name(name, this, range, compiled)
     }
 
     // The labels of a brace-delimited body on top of the enclosing ones; a nested label shadows
