@@ -3359,7 +3359,7 @@ fn class_receiver<T>(env: &CodeEnv<'_>, base: &Ranged<ExprOps<T>>) -> Option<Cls
         } = atom.deref().deref()
     {
         let cls = ClassTy::from(env.qualify_class_name(&cls.deref().print()));
-        Some(named_receiver(env, cls, env.range(base)))
+        Some(named_receiver(env, cls, env.range(atom.deref())))
     } else {
         None
     }
