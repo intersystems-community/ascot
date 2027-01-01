@@ -4935,8 +4935,7 @@ pub(crate) fn check_cls(
             );
         }
     }
-    let persistent = Some(Some(bindings::ClassType::Persistent));
-    let persistent = env.base.class_type(&cls.name.it) == persistent;
+    let persistent = env.base.is_persistent(&cls.name.it);
     if persistent && !cls.keywords.no_extent {
         let short = cls.name.it.rsplit('.').next().unwrap_or_default();
         let mut range = cls.name.range;
@@ -5401,6 +5400,23 @@ fn check_property_or_parameter_declaration(
                     }
                     .at(member.name.range)
                     .into(),
+                );
+            }
+            // Measured on IRIS 2026.2: a persistent class keeps its data in the global `<value>D`
+            // and does not compile when that is no global reference: #5565, or #1010 in the
+            // generated code for a subscripted value.
+            if name == "DEFAULTGLOBAL"
+                && env.base.is_persistent(class_name)
+                && let Some(value) = default
+                && let Some(Const::String(prefix)) = Const::from_literal(&value.it.print())
+                && !prefix.is_empty()
+                && <cos::GlobalReference>::parse(&format!("{prefix}D")).is_err()
+            {
+                let value = value.it.print();
+                diagnostics.push(
+                    TypeErrorKind::DefaultGlobalName { value }
+                        .at(member.range)
+                        .into(),
                 );
             }
             let expression = matches!(as_type, Some(cos::ParameterType::CosExpression(..)));
