@@ -845,20 +845,9 @@ impl WorkspaceStruct {
                         }
                         HMacroCommand::IfDef(..) | HMacroCommand::IfNDef(..) => {
                             let defined = definitions.contains_key(&macro_name_in(input));
-                            let (keep, reason) =
-                                if matches!(command.deref(), HMacroCommand::IfDef(..)) {
-                                    (defined, "the macro is not defined")
-                                } else {
-                                    (!defined, "the macro is defined")
-                                };
-                            self.resolve_branch(
-                                definitions,
-                                todos,
-                                dones,
-                                Some(keep),
-                                &origin,
-                                reason,
-                            )?;
+                            let keep =
+                                defined == matches!(command.deref(), HMacroCommand::IfDef(..));
+                            self.resolve_branch(definitions, todos, dones, Some(keep), &origin)?;
                         }
                         HMacroCommand::Undef(..) => {
                             let name = macro_name_in(input);
@@ -1211,19 +1200,12 @@ impl WorkspaceStruct {
                 None
             }
         };
-        self.resolve_branch(
-            definitions,
-            todos,
-            dones,
-            decided,
-            &item.1,
-            "its condition is 0",
-        )
+        self.resolve_branch(definitions, todos, dones, decided, &item.1)
     }
 
     // Keeps a taken branch (discarding the rest of the chain); drops
-    // a dropped one, at the directive `opener` for `reason`, and tries the closing `#elseif` in
-    // turn. An undecided branch (no `taken`) is kept, and the rest of its chain is not reported.
+    // a dropped one and tries the closing `#elseif` in turn. `opener` is the branch's directive;
+    // an undecided branch (no `taken`) is kept, and the rest of its chain is not reported.
     fn resolve_branch(
         &self,
         definitions: &mut Definitions<'_>,
@@ -1231,7 +1213,6 @@ impl WorkspaceStruct {
         dones: &mut DoneList,
         taken: Option<bool>,
         opener: &Origin,
-        reason: &'static str,
     ) -> Result<(), tygr::Error> {
         if taken != Some(false) {
             let mut branch = Vec::new();
@@ -1243,7 +1224,7 @@ impl WorkspaceStruct {
                     BranchEnd::Elseif(elseif) => elseif.1,
                 };
                 end = if taken.is_some() {
-                    dones.skip_branch(todos, &opener, "an earlier branch is taken")
+                    dones.skip_branch(todos, &opener)
                 } else {
                     scan_branch(todos, |_| {})
                 };
@@ -1251,7 +1232,7 @@ impl WorkspaceStruct {
             todos.push_items(branch);
             return Ok(());
         }
-        match dones.skip_branch(todos, opener, reason) {
+        match dones.skip_branch(todos, opener) {
             BranchEnd::EndIf | BranchEnd::Else(_) => Ok(()),
             BranchEnd::Elseif(elseif) => self.resolve_if(definitions, todos, dones, *elseif),
         }
@@ -1569,12 +1550,7 @@ impl DoneList {
 
     // Drops the branch that the directive at `opener` opens, and reports its code as not compiled
     // when the document itself holds it.
-    fn skip_branch<'a>(
-        &mut self,
-        todos: &mut TodoList<'a>,
-        opener: &Origin,
-        reason: &'static str,
-    ) -> BranchEnd<'a> {
+    fn skip_branch<'a>(&mut self, todos: &mut TodoList<'a>, opener: &Origin) -> BranchEnd<'a> {
         let mut code: Option<std::ops::Range<usize>> = None;
         let end = scan_branch(todos, |(unit, origin, _)| {
             let text = unit.print();
@@ -1586,8 +1562,8 @@ impl DoneList {
             }
         });
         if let Some(code) = code.filter(|_| opener.uri.is_none() && opener.depth == 0) {
-            let kind = TypeErrorKind::SkippedBranch { reason };
-            self.unresolved.push((kind, opener.with_range(code)));
+            self.unresolved
+                .push((TypeErrorKind::SkippedBranch, opener.with_range(code)));
         }
         end
     }

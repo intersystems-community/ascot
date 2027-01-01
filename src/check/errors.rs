@@ -945,8 +945,8 @@ type_error_kinds! {
     /// ```
     #[code = "A5541"]
     #[severity = Hint]
-    #[message = "Unused code: the preprocessor skips this branch because {reason}"]
-    SkippedBranch { reason: &'static str },
+    #[message = "Unused code: the preprocessor skips this branch"]
+    SkippedBranch,
     /// The code names a class, routine or include file that is not in the workspace, and the
     /// request to the IRIS instance for it failed. The instance is down or refuses the credentials,
     /// for example, so whether it holds the name is unknown. The name is taken to exist and nothing
@@ -3822,15 +3822,11 @@ impl TypeErrorKind {
 
     pub fn tags(&self) -> Vec<DiagnosticTag> {
         match self {
-            Self::SkippedBranch { .. }
+            Self::SkippedBranch
             | Self::Unreachable
             | Self::UnreadAssignment { .. }
             | Self::KeywordWithoutEffect { .. } => vec![DiagnosticTag::Unnecessary],
-            Self::Deprecated { .. }
-            | Self::LegacyZUtil {
-                replacement: Replacement(None),
-                ..
-            } => vec![DiagnosticTag::Deprecated],
+            Self::Deprecated { .. } | Self::LegacyZUtil { .. } => vec![DiagnosticTag::Deprecated],
             _ => vec![],
         }
     }

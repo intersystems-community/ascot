@@ -110,11 +110,12 @@ test("diagnostics, code actions and symbols come in LSP's shapes", async () => {
   assert.match(diagnostic.codeDescription.href, /^https:.*\/S2839$/);
   await workspace.open(
     "Tags.mac",
-    "ROUTINE Tags\nMain\n #if 0\n write 1\n #endif\n do $zu(68, 6)\n quit\n",
+    "ROUTINE Tags\nMain\n #if 0\n write 1\n #endif\n do $zu(68, 6), $zu(5)\n quit\n",
   );
   assert.deepEqual(
     (await workspace.diagnostics("Tags.mac")).map((d) => [d.code, d.tags]),
     [
+      ["A4418", [2]],
       ["A4418", [2]],
       ["A5541", [1]],
     ],
