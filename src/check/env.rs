@@ -785,8 +785,7 @@ impl<'a> WorkspaceEnv<'a> {
                 let declares_id_key = details.members.index.values().any(|index| {
                     matches!(&index.kind, MemberKindSpecificDetails::Index(index) if index.id_key)
                 });
-                let persistent = Some(Some(bindings::ClassType::Persistent));
-                if !declares_id_key && self.class_type(cls) == persistent {
+                if !declares_id_key && self.is_persistent(cls) {
                     add("IDKEY", self.index_methods(cls, &default_id_key()));
                 }
                 for (name, query) in &details.members.query {
@@ -1530,6 +1529,10 @@ impl<'a> WorkspaceEnv<'a> {
     // The class type IRIS compiles `cls` with, `Some(None)` for none: its own `ClassType`, else
     // its leftmost superclass's, whatever `Inheritance` says (IRIS 2026.2). `None` when a class
     // nobody can see decides.
+    pub(crate) fn is_persistent(&self, cls: &str) -> bool {
+        self.class_type(cls) == Some(Some(bindings::ClassType::Persistent))
+    }
+
     pub(crate) fn class_type(&self, cls: &str) -> Option<Option<bindings::ClassType>> {
         use bindings::ClassType::*;
         let (mut name, mut seen) = (cls.to_string(), HashSet::new());
@@ -1885,6 +1888,12 @@ impl<'a> WorkspaceEnv<'a> {
 
     pub(crate) fn touched_names(&self) -> HashSet<Name> {
         self.touched.borrow().clone()
+    }
+
+    // `build`'s result and the names it looked up, which are not this check's.
+    pub(super) fn apart<T>(&self, build: impl FnOnce() -> T) -> (T, HashSet<Name>) {
+        let outer = self.touched.take();
+        (build(), self.touched.replace(outer))
     }
 
     pub(super) fn resolve_uri(&self, kind: DocKind, name: &str) -> Option<String> {
