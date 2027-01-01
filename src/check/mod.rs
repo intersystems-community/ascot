@@ -4369,8 +4369,13 @@ fn call_label<'a>(
     if let Some(label) = &label
         && nested
     {
-        for name in env.label_writes(label) {
-            flow.invalidate(Local::bare(name), Ty::Any.into())?;
+        match env.label_writes(label) {
+            Some(names) => {
+                for name in names {
+                    flow.invalidate(Local::bare(name), Ty::Any.into())?;
+                }
+            }
+            None => flow.forget_all()?,
         }
     }
     Ok(result)
