@@ -5,8 +5,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: ascot version
-      description: Crate version or git commit.
+      label: Version
+      description: Release version or git commit.
     validations:
       required: true
   - type: input
@@ -19,7 +19,7 @@ body:
   - type: textarea
     id: repro
     attributes:
-      label: Steps to reproduce
+      label: How to reproduce?
       description: A minimal input that triggers the problem. Code snippets and screenshots help most.
     validations:
       required: true

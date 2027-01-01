@@ -1,4 +1,4 @@
-# Contributing to Ascot
+# Contributing
 
 Open an issue before starting a pull request; PRs without one will be asked to
 open it. Submit PRs from a fork.
