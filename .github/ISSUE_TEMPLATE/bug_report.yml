@@ -6,7 +6,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: Crate version or git commit.
+      description: Release version or git commit.
     validations:
       required: true
   - type: input
