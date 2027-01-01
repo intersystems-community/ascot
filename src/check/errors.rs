@@ -241,7 +241,8 @@ type_error_kinds! {
     /// writes it and in the packages that class imports. Here more than one of them has a class
     /// of that name. IRIS refuses to compile the class: `Class name conflict` (`MPP5070` or
     /// `ERROR #5070`) for a `##class()`, a formal argument or a return type, and `ERROR #5373` for
-    /// a property type or a superclass.
+    /// a superclass, the type of a property, relationship, projection or index, the class a foreign
+    /// key references, and a class named by `CompileAfter`, `DependsOn` or `PropertyClass`.
     ///
     /// ```objectscript
     /// Class Demo.Shop.Account Extends %RegisteredObject

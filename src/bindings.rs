@@ -160,8 +160,8 @@ impl Range {
     }
 }
 
-impl From<&check::types::FormalArg> for wit_bind::NormalArg {
-    fn from(arg: &check::types::FormalArg) -> Self {
+impl<T: std::fmt::Display> From<&check::types::FormalArg<T>> for wit_bind::NormalArg {
+    fn from(arg: &check::types::FormalArg<T>) -> Self {
         Self {
             mode: arg.mode,
             name: arg.name.clone(),
@@ -171,8 +171,8 @@ impl From<&check::types::FormalArg> for wit_bind::NormalArg {
     }
 }
 
-impl From<&check::types::FormalArg> for wit_bind::VariadicArg {
-    fn from(arg: &check::types::FormalArg) -> Self {
+impl<T: std::fmt::Display> From<&check::types::FormalArg<T>> for wit_bind::VariadicArg {
+    fn from(arg: &check::types::FormalArg<T>) -> Self {
         Self {
             mode: arg.mode,
             name: arg.name.clone(),
@@ -236,17 +236,9 @@ impl From<&details::MemberKindSpecificDetails> for wit_bind::MemberKind {
             } => {
                 let multidimensional = *multidimensional;
                 let sql_field_name = sql_field_name.as_ref().map(|name| name.it.clone());
-                // A `many`/`children` relationship was read as the collection of the related
-                // objects (see `details`); reported as the relationship it is.
                 if cardinality.is_some() {
                     return MemberKind::Relationship(wit_bind::RelationshipInfo {
-                        t: match (cardinality, ty) {
-                            (
-                                Some(Cardinality::Many | Cardinality::Children),
-                                Some(check::types::Ty::OREF(check::types::ClsOrIns::Ins(cls))),
-                            ) => cls.param("ELEMENTTYPE"),
-                            _ => ty.as_ref().map(|t| t.to_string()),
-                        },
+                        t: ty.as_ref().map(|t| t.to_string()),
                         cardinality: *cardinality,
                         sql_field_name,
                     });

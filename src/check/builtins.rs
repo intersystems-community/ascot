@@ -1136,7 +1136,8 @@ fn named_member<'a>(
     let obj = match (receiver.deref(), class) {
         (Some(expr), true) => {
             expr.to_ty(env, flow)?;
-            let cls = literal(expr).map(|cls| (**env).qualify_class_name(&cls, None));
+            let exists = |cls: &str| env.class_exists(cls);
+            let cls = literal(expr).map(|cls| ClassTy::from_with_context(cls, USER, exists).name);
             let cls = cls.filter(|cls| env.named_class(cls, env.range(receiver)).is_some());
             cls.map(|cls| as_class(&cls))
         }

@@ -312,21 +312,14 @@ impl MethodDetails {
             env.base.add_soft_diagnostic(diagnostic);
         }
         let body_range = expanded_olc.span(header_len, expanded.len());
-        // The signature's types are written relative to the class: its package and `Import`s.
-        let qualified = |mut ty: Option<Ty>| {
-            if let Some(ty) = &mut ty {
-                env.base.qualify_ty(ty, &cls.class.name);
-            }
-            ty
-        };
-        let args = inputs_of(&self.normal_args, &self.variadic_arg);
-        let local_args: Vec<WithRange<FormalArg>> = (args.into_iter())
-            .map(|mut arg| {
-                arg.it.ty = qualified(arg.it.ty.take());
-                WithRange::new(arg.it, shifter.unrange(arg.range))
+        let args = self.normal_args.iter().chain(&self.variadic_arg);
+        let local_args: Vec<WithRange<FormalArg>> = args
+            .map(|arg| {
+                let qualified = arg.it.qualify(env.base, &cls.class.name);
+                WithRange::new(qualified, shifter.unrange(arg.range))
             })
             .collect();
-        let out = qualified(self.out.it.clone());
+        let out = (self.out.it.as_ref()).map(|ty| ty.qualify(env.base, &cls.class.name));
         // `%OnNew` is `%New`'s alone and takes `%New`'s own arguments, so it is no override.
         let overridden = (name != "%OnNew")
             .then(|| env.base.overridden_method(&cls.class.name, name))
@@ -3341,7 +3334,8 @@ fn narrow_is_a<'a, T: Print>(
         && local.subs.is_empty()
     {
         let old_ty = flow.handle_get(local.clone())?.to_maybe_ty(env);
-        let target = Ty::from(class);
+        let exists = |cls: &str| env.class_exists(cls);
+        let target = Ty::from(ClassTy::from_with_context(class, USER, exists));
         let old = old_ty.maybe_defined();
         let classes = matches!((old, &target), (Some(Ty::OREF(_)), Ty::OREF(_)));
         let narrowed = match old {
@@ -3371,11 +3365,7 @@ fn parameter_receiver<'a, T: Print>(
     match value.as_const() {
         Some(types::Const::String(name)) => {
             env.add_soft_error(TypeErrorKind::ParameterOfString.into(), range);
-            let package = match name.contains('.') || name.starts_with('%') {
-                true => "",
-                false => "User.",
-            };
-            let cls = ClassTy::from(format!("{package}{name}"));
+            let cls = ClassTy::from_with_context(name.clone(), USER, |_| true);
             if env.class_exists(&cls.name) {
                 env.named_class(&cls.name, range);
                 Ok(Ty::OREF(ClsOrIns::Cls(cls)))
@@ -4886,7 +4876,7 @@ pub(crate) fn check_cls(
         diagnostics.extend(sql_reserved_name("Class", "SqlTableName", &short, table));
     }
     for written in &cls.keyword_classes {
-        let name = env.base.qualify_class_name(&written.it, Some(&cls.name.it));
+        let name = (env.base).check_class_name(&written.it, Some(&cls.name.it), written.range);
         env.base.check_declared_class(&name, written.range);
     }
     // Available to every class without an explicit `Include` (see `CLASS_IMPLICIT_INCLUDES`) --
@@ -5153,9 +5143,9 @@ fn member_keyword_issue(
     .at(issue.range)
 }
 
-fn check_argument_order(
+fn check_argument_order<T>(
     style: Option<&crate::style::Styles>,
-    args: &[WithRange<FormalArg>],
+    args: &[WithRange<FormalArg<T>>],
     diagnostics: &mut Vec<bindings::Diagnostic>,
 ) {
     if style.and_then(|s| s.rules.allow_required_after_optional) != Some(false) {
@@ -5209,16 +5199,19 @@ fn check_property_or_parameter_declaration(
             initial,
             ..
         } => {
-            if let (Some(ty), Some(initial)) = (ty, initial) {
+            let ty = ty.as_ref().map(|ty| ty.qualify(env.base, class_name));
+            if let (Some(ty), Some(initial)) = (&ty, initial) {
                 let value = PowerTy::constant(initial.it.clone());
                 env.base
                     .check_pattern(&value, ty, initial.range, Some(&member.name.it));
             }
             // For `list Of X(...)` / `array Of X(...)` the parameters are the element's.
-            let element = collection.as_ref().map(|(_, element)| element);
-            if let Some(Ty::OREF(ClsOrIns::Ins(cty))) = element.or(ty.as_ref())
+            let element =
+                (collection.as_ref()).map(|(_, element)| element.qualify(env.base, class_name));
+            if let Some(Ty::OREF(ClsOrIns::Ins(cty))) = element.as_ref().or(ty.as_ref())
                 && !cty.params.is_empty()
             {
+                check_generic_args(env, cty, member.range);
                 let candidates =
                     type_param_sources(env, class_name, Some(&cty.name), collection.is_some());
                 // A missing type is reported on its own and says nothing about the parameter.
@@ -5275,7 +5268,17 @@ fn check_property_or_parameter_declaration(
             ty.as_ref().map(|ty| (ty, member.range)),
             diagnostics,
         ),
-        MemberKindSpecificDetails::Parameter { as_type, .. } => {
+        MemberKindSpecificDetails::Parameter {
+            as_type, default, ..
+        } => {
+            let generic = |(cls, _): (String, _)| {
+                crate::mask::generic_default(&cls, &member.name.it).is_some()
+            };
+            if let Some(value) = default
+                && env.base.ancestry(class_name).any(generic)
+            {
+                check_generic_arg(env, value, member.range);
+            }
             if let Some(meta_type) = as_type
                 && !contains_ci(PARAMETER_TYPE_KEYWORDS, meta_type)
             {
@@ -5293,11 +5296,27 @@ fn check_property_or_parameter_declaration(
     }
 }
 
+// Reports a generic argument (`ELEMENTTYPE = "Thing"`) that names no class.
+fn check_generic_arg(env: &DocumentEnv, value: &str, range: bindings::Range) {
+    if let Some(name) = class_name_value(value) {
+        let cls = ClassTy::from(name.to_string()).name;
+        env.base.check_declared_class(&cls, range);
+    }
+}
+
+fn check_generic_args(env: &DocumentEnv, cty: &ClassTy, range: bindings::Range) {
+    for (param, arg) in &cty.params {
+        if crate::mask::generic_default(&cty.name, param).is_some() {
+            check_generic_arg(env, arg, range);
+        }
+    }
+}
+
 fn check_signature_type_params(
     env: &DocumentEnv,
     class_name: &str,
-    args: &[WithRange<FormalArg>],
-    out: Option<(&Ty, bindings::Range)>,
+    args: &[WithRange<FormalArg<UnqualifiedTy>>],
+    out: Option<(&UnqualifiedTy, bindings::Range)>,
     diagnostics: &mut Vec<bindings::Diagnostic>,
 ) {
     let written = (args.iter())
@@ -5310,13 +5329,14 @@ fn check_signature_type_params(
         })
         .chain(out.map(|(ty, range)| (ty, "the return value".to_string(), range)));
     for (ty, of, range) in written {
-        let Ty::OREF(ClsOrIns::Ins(cty)) = ty else {
+        let Ty::OREF(ClsOrIns::Ins(cty)) = ty.qualify(env.base, class_name) else {
             continue;
         };
         if cty.params.is_empty() {
             continue;
         }
-        let class = env.base.qualify_class_name(&cty.name, Some(class_name));
+        check_generic_args(env, &cty, range);
+        let class = cty.name;
         if !env.base.class_exists(&class) {
             continue;
         }
