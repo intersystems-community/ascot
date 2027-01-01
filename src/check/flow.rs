@@ -1065,7 +1065,8 @@ impl<'a> Flow<'a> {
         Ok(())
     }
 
-    // What a loop that is not checked leaves behind: any name may hold any value.
+    // What a line that is not followed leaves behind: any name may hold any value, every earlier
+    // write may have been read, and the body may have ended.
     pub(crate) fn forget_all(&mut self) -> Result<(), QuasiTypeError> {
         self.invalidate_all()?;
         self.bindings()?.unseen = true;

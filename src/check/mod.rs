@@ -1262,7 +1262,7 @@ impl CheckCommandInner for cos::Command {
                     flow.add_soft_diagnostic(unimplemented(
                         "Do without arguments and its dotted block",
                     ));
-                    return Ok(());
+                    return check_pc(pc, env, flow, |flow| flow.forget_all());
                 };
                 check_pc(pc, env, flow, |flow| {
                     for arg in args.items(env) {
