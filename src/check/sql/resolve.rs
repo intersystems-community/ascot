@@ -115,16 +115,14 @@ struct Projected {
 #[derive(Clone)]
 enum What {
     Table,
-    View(String),
-    // IRIS 2026.2, measured: a class query without `SqlProc` takes its name, which no other
-    // declaration may then have (ERROR #5083), though SQL cannot call it.
-    Query(String),
-    Procedure {
+    Member {
         member: String,
         is_query: bool,
-        // How many arguments a call may pass; `None` where that is not known.
-        takes: Option<usize>,
-        variadic: bool,
+        // How many arguments a call may pass, `None` where that is not known, and whether it is
+        // variadic; `None` where SQL cannot call it: a view, or a class query without `SqlProc`.
+        // IRIS 2026.2, measured: that query takes its name, which no other declaration may then
+        // have (ERROR #5083).
+        call: Option<(Option<usize>, bool)>,
     },
 }
 
@@ -134,12 +132,12 @@ impl Projected {
         let of = |member: &str| format!("{}.{member}", self.cls);
         match &self.what {
             What::Table => (SqlMemberKind::Class, self.cls.clone()),
-            What::Procedure {
-                member, is_query, ..
-            } if !is_query => (SqlMemberKind::Method, of(member)),
-            What::View(query) | What::Query(query) | What::Procedure { member: query, .. } => {
-                (SqlMemberKind::Query, of(query))
-            }
+            What::Member {
+                member,
+                is_query: true,
+                ..
+            } => (SqlMemberKind::Query, of(member)),
+            What::Member { member, .. } => (SqlMemberKind::Method, of(member)),
         }
     }
 }
@@ -148,11 +146,10 @@ impl Projected {
 fn claimed(claims: &[Projected]) -> Lookup<Option<ProcInfo>> {
     match claims {
         [only] => match &only.what {
-            What::Procedure {
+            What::Member {
                 member,
                 is_query,
-                takes,
-                variadic,
+                call: Some((takes, variadic)),
             } => Lookup::Found(takes.map(|takes| ProcInfo {
                 is_query: *is_query,
                 takes,
@@ -194,6 +191,10 @@ fn properties(class: &Option<Class>) -> Vec<(String, MemberKind)> {
     }
 }
 
+fn schema_of(cls: &str) -> String {
+    sql_schema(cls.rsplit_once('.').map_or("User", |(package, _)| package))
+}
+
 fn package_of(schema: &str) -> String {
     if schema.eq_ignore_ascii_case("SQLUser") {
         "User".to_string()
@@ -210,7 +211,7 @@ impl<'a> WorkspaceEnv<'a> {
             .is_none_or(|iris| iris.sql_names_declared())
     }
 
-    fn with_index<R>(&self, f: impl FnOnce(&Index) -> R) -> R {
+    fn with_names<R>(&self, procedures: bool, f: impl FnOnce(&Names) -> R) -> R {
         self.resolve_uri(DocKind::Cls, crate::SQL_NAMES);
         let build = || {
             let (index, mut reads) = self.apart(|| self.build_index());
@@ -219,7 +220,12 @@ impl<'a> WorkspaceEnv<'a> {
             reads.retain(|(kind, name)| self.workspace.resolve_uri(*kind, name).is_none());
             (index, reads)
         };
-        f(&self.workspace.cached(&self.workspace.sql_index, build))
+        let index = self.workspace.cached(&self.workspace.sql_index, build);
+        f(if procedures {
+            &index.procedures
+        } else {
+            &index.tables
+        })
     }
 
     fn build_index(&self) -> Index {
@@ -242,7 +248,7 @@ impl<'a> WorkspaceEnv<'a> {
         for sup in &details.extends {
             self.index_class(index, seen, &self.qualify_class_name(&sup.it, Some(cls)));
         }
-        let schema = sql_schema(cls.rsplit_once('.').map_or("User", |(package, _)| package));
+        let schema = schema_of(cls);
         for table in self.sql_tables(cls) {
             index.tables.insert(&schema, table);
         }
@@ -278,7 +284,11 @@ impl<'a> WorkspaceEnv<'a> {
                 tables.push(Projected {
                     cls: cls.to_string(),
                     sql_name: name.to_string(),
-                    what: query.map_or(What::Table, |query| What::View(query.to_string())),
+                    what: query.map_or(What::Table, |query| What::Member {
+                        member: query.to_string(),
+                        is_query: true,
+                        call: None,
+                    }),
                     sure: self.class_type(cls).is_some(),
                     location: Some(Location::new(uri.clone(), at.unwrap_or(details.name.range))),
                 });
@@ -476,10 +486,7 @@ impl<'a> WorkspaceEnv<'a> {
     // The tables, or the stored procedures, the workspace's classes project, each with its schema:
     // what a name that is not found may have been meant to be.
     pub(crate) fn sql_names(&self, procedures: bool) -> Vec<(String, String)> {
-        let names = self.with_index(|index| match procedures {
-            true => index.procedures.order.clone(),
-            false => index.tables.order.clone(),
-        });
+        let names = self.with_names(procedures, |names| names.order.clone());
         // SQL cannot call a class query without `SqlProc`.
         let found = |(schema, name): &(String, String)| {
             !procedures || matches!(self.sql_procedure(schema, name), Lookup::Found(_))
@@ -520,9 +527,8 @@ impl<'a> WorkspaceEnv<'a> {
     // compiles them, then what a class only IRIS has takes as its `Class_Member`, the class
     // before the first underscore.
     fn claims(&self, procedures: bool, schema: &str, name: &str) -> Vec<Projected> {
-        let claims = self.with_index(|index| match procedures {
-            true => index.procedures.claims.get(&key(schema, name)).cloned(),
-            false => index.tables.claims.get(&key(schema, name)).cloned(),
+        let claims = self.with_names(procedures, |names| {
+            names.claims.get(&key(schema, name)).cloned()
         });
         let mut claims = claims.unwrap_or_default();
         if procedures && let Some((short, _)) = name.split_once('_') {
@@ -553,10 +559,21 @@ impl<'a> WorkspaceEnv<'a> {
             return vec![];
         }
         let declared = self.sql_names_declared();
-        let sql_name = |origin: &str, name: &str, declared: Option<&str>| {
-            declared
-                .filter(|_| origin == cls)
-                .map_or_else(|| default_procedure_name(cls, name), str::to_string)
+        let member = |origin: &str, key: (bool, &str), named: Option<&str>, call, sure, at| {
+            let (is_query, name) = key;
+            Projected {
+                cls: cls.to_string(),
+                sql_name: named
+                    .filter(|_| origin == cls)
+                    .map_or_else(|| default_procedure_name(cls, name), str::to_string),
+                what: What::Member {
+                    member: name.to_string(),
+                    is_query,
+                    call,
+                },
+                sure,
+                location: at,
+            }
         };
         let classes: Vec<_> = self.ancestry(cls).collect();
         // `unseen`: `cls` has a superclass nobody can see; `passed`: the walk below is past one.
@@ -651,23 +668,9 @@ impl<'a> WorkspaceEnv<'a> {
                             continue;
                         }
                         let sure = sure && !maybe && projected.is_some() && class_type.is_some();
-                        let member = m.name.it.clone();
-                        members.push(Projected {
-                            cls: cls.to_string(),
-                            sql_name: sql_name(origin, &m.name.it, named.as_deref()),
-                            what: if procedure {
-                                What::Procedure {
-                                    member,
-                                    is_query,
-                                    takes: sure.then_some(takes),
-                                    variadic,
-                                }
-                            } else {
-                                What::Query(member)
-                            },
-                            sure,
-                            location: Some(Location::new(uri.clone(), m.name.range)),
-                        });
+                        let call = procedure.then_some((sure.then_some(takes), variadic));
+                        let at = Location::new(uri.clone(), m.name.range);
+                        members.push(member(origin, key, named.as_deref(), call, sure, Some(at)));
                     }
                 }
                 Some(Class::Iris(info)) => {
@@ -698,33 +701,17 @@ impl<'a> WorkspaceEnv<'a> {
                         if projected == Some(false) {
                             continue;
                         }
-                        let member = m.name.clone();
-                        members.push(Projected {
-                            cls: cls.to_string(),
-                            sql_name: sql_name(
-                                origin,
-                                &m.name,
-                                sig.sql.as_ref().and_then(|sql| sql.name.as_deref()),
-                            ),
-                            what: if procedure == Some(false) {
-                                What::Query(member)
-                            } else {
-                                What::Procedure {
-                                    member,
-                                    is_query,
-                                    // Not `passed`: IRIS may reach the unseen class before this
-                                    // one.
-                                    takes: (!unseen).then_some(sig.normal.len()),
-                                    variadic: sig.variadic.is_some(),
-                                }
-                            },
-                            // IRIS's declarations do not tell an abstract or generated method.
-                            sure: declared
-                                && is_query
-                                && projected.is_some()
-                                && !open.borrow().contains(&key),
-                            location: None,
-                        });
+                        let named = sig.sql.as_ref().and_then(|sql| sql.name.as_deref());
+                        // Not `passed`: IRIS may reach the unseen class before this one.
+                        let takes = (!unseen).then_some(sig.normal.len());
+                        let call =
+                            (procedure != Some(false)).then_some((takes, sig.variadic.is_some()));
+                        // IRIS's declarations do not tell an abstract or generated method.
+                        let sure = declared
+                            && is_query
+                            && projected.is_some()
+                            && !open.borrow().contains(&key);
+                        members.push(member(origin, key, named, call, sure, None));
                     }
                     // A live instance lists a class's members in no fixed order.
                     members[start..].sort_by_key(Projected::named);
@@ -800,7 +787,7 @@ impl<'a> WorkspaceEnv<'a> {
         if self.resolve_uri(DocKind::Cls, name).as_deref() != Some(uri) {
             return vec![];
         }
-        let schema = sql_schema(name.rsplit_once('.').map_or("User", |(package, _)| package));
+        let schema = schema_of(name);
         let inherits = |other: &str| self.ancestry(other).any(|(ancestor, _)| ancestor == *name);
         let mut taken = vec![];
         let mine = [self.sql_tables(name), self.sql_members(name)];
@@ -914,7 +901,7 @@ impl Resolver for Checker<'_, '_> {
     // whatever `SqlSchemaName` the class has. For a routine, its `#import`s', else `SQLUser`.
     fn schemas(&self, at: usize) -> Vec<String> {
         let own = match self.code.this() {
-            Ok(this) => sql_schema(this.name().rsplit_once('.').map_or("User", |(p, _)| p)),
+            Ok(this) => schema_of(this.name()),
             Err(_) => "SQLUser".to_string(),
         };
         let (mut schemas, mut imports) = directive_schemas(self.code.expanded_before(at), &own);
