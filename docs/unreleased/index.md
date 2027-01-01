@@ -61,6 +61,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A7095](A7095.md) | This value is undefined{expr} |
 | [A7139](A7139.md) | Only $CASE's last argument may omit the value before its colon |
 | [A7217](A7217.md) | An offset cannot enter the procedure block at label '{label}' (IRIS: `<NOLINE>`) |
+| [A7316](A7316.md) | DEFAULTGLOBAL takes a global name with its caret, like "^Demo.Data", not {value} |
 | [A7340](A7340.md) | Field '{field}' not found in the applicable tables ({tables}); the statement gets SQLCODE -29 when it runs{suggestions} |
 | [A7342](A7342.md) | Argument {position} of {function} can't be left empty |
 | [A7415](A7415.md) | Argument default '{default}' is neither a literal nor an expression in braces, which IRIS refuses (ERROR #5559) |

@@ -752,6 +752,23 @@ type_error_kinds! {
         value: String,
         source: &'static str,
     },
+    /// `DEFAULTGLOBAL` gives a persistent class the prefix of the globals that hold its data, so
+    /// its value is a global name with the caret: with `"^Demo.Data"` the data is in
+    /// `^Demo.DataD`. This value is no global name, and IRIS refuses to compile the class with
+    /// `#5565: Error registering reference`. Write the name with its caret.
+    ///
+    /// ```objectscript
+    /// Class Demo.DefaultGlobalName Extends %Persistent
+    /// {
+    ///
+    /// Parameter DEFAULTGLOBAL = "Demo.Data"; //! A7316
+    ///
+    /// }
+    /// ```
+    #[code = "A7316"]
+    #[severity = Error]
+    #[message = "DEFAULTGLOBAL takes a global name with its caret, like \"^Demo.Data\", not {value}"]
+    DefaultGlobalName { value: String },
     /// A parameter declared `As COSEXPRESSION` holds an ObjectScript expression in quotes, which
     /// IRIS runs each time the parameter is read. This one has no value, an empty one, or one in
     /// braces. IRIS refuses to compile the class with `#1054: Invalid expression`. Give the
