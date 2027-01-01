@@ -5124,6 +5124,15 @@ pub(crate) fn check_cls(
                 };
                 diagnostics.push(kind.at(written.range).into());
             }
+            let class = |name: &str| Ty::OREF(ClsOrIns::Ins(ClassTy::from(name.to_string())));
+            if let MemberKindSpecificDetails::Projection = &member.kind
+                && (env.base)
+                    .is_class_or_subclass(&class(&name), &class("%Projection.AbstractProjection"))
+                    == Some(false)
+            {
+                let kind = TypeErrorKind::ProjectionClassNotProjection { cls: name.clone() };
+                diagnostics.push(kind.at(written.range).into());
+            }
         }
         let name = &member.name.it;
         let (kind, origin) = match MemberNs::of(&member.kind) {
