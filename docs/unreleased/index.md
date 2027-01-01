@@ -28,6 +28,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A3825](A3825.md) | Option '{option}' is given twice; TRUNCATE TABLE and LOAD accept each option once |
 | [A3850](A3850.md) | ${name} is not a recognized function{suggestions} |
 | [A3942](A3942.md) | MultiDimensional property '{name}' takes a subscript, not empty parentheses |
+| [A3963](A3963.md) | '{entry}' contradicts {with} |
 | [A4025](A4025.md) | The callee's public list names '{name}', which is private here |
 | [A4304](A4304.md) | {what} is not allowed in {context} (IRIS: {iris}) |
 | [A4439](A4439.md) | Cannot find routine '{routine}' in the workspace or on the IRIS instance |
@@ -91,6 +92,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A3372](A3372.md) | '{name}' is not a parameter of {class}, the type of {of}{hint} |
 | [A3717](A3717.md) | Class '{name}' is also declared in {other_uri} |
 | [A3904](A3904.md) | The macro '{name}' is defined in the body of method '{method}', which only the methods compiled after it see |
+| [A3962](A3962.md) | '{entry}' has no effect: {reason} |
 | [A4344](A4344.md) | An error here re-enters the handler {var} still names |
 | [A4418](A4418.md) | {call} is a legacy $ZUTIL call{replacement} |
 | [A4476](A4476.md) | Output formal argument '{name}' is never assigned |

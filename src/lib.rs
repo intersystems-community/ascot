@@ -423,7 +423,7 @@ impl WorkspaceStruct {
             .map_err(|err| tygr_error_to_diagnostics(err, &text, kind.syntax_scope()))
             .map(|(mut name, generated)| {
                 if kind == DocKind::Cls {
-                    check::types::normalize_class_name(&mut name.it);
+                    check::types::declared_class_name(&mut name.it);
                 }
                 DocCache {
                     kind,
@@ -847,7 +847,8 @@ impl WorkspaceStruct {
             selection_range: details.name.range,
         };
         let members = details.members.in_order().into_iter();
-        Some((root, members.map(member_symbol).collect()))
+        let symbols = members.map(|member| member_symbol(member, &details));
+        Some((root, symbols.collect()))
     }
 
     // The routine declared in `uri` and its labels, as a `textDocument/documentSymbol` outline.
@@ -1666,13 +1667,13 @@ impl Workspace {
                     .declared_at(location.range)
                     .map(|m| MemberInfo {
                         uri: Some(location.uri.clone()),
-                        ..MemberInfo::from(m)
+                        ..MemberInfo::of(m, &target)
                     });
             }
         }
         Some(MemberInfo {
             uri: Some(uri),
-            ..MemberInfo::from(member)
+            ..MemberInfo::of(member, &details)
         })
     }
 
@@ -1715,8 +1716,8 @@ fn include_names(names: &HashSet<String>) -> HashSet<Name> {
 // A member as a `documentSymbol` entry, with the keyword it is declared with.
 type MemberSymbol = (bindings::SymbolInfo, &'static str);
 
-fn member_symbol(member: &WithRange<MemberDetails>) -> MemberSymbol {
-    let kind = bindings::MemberKind::from(&member.it.kind);
+fn member_symbol(member: &WithRange<MemberDetails>, cls: &ClassDetails) -> MemberSymbol {
+    let kind = bindings::MemberKind::of(member, cls);
     let symbol = bindings::SymbolInfo {
         name: member.it.name.to_string(),
         kind: bindings::member_kind_to_symbol_kind(&kind),
@@ -3212,9 +3213,9 @@ SELECT 1
         let details: ClassDetails = "Class T.I Extends %Persistent\n{\nProperty Name As %String;\nProperty Age As %Integer;\nProperty Tags As list Of %String;\nIndex Full On (Name As Exact, Tags(ELEMENTS)) [ Data = (Name, Age), Condition = {Age > 5}, SqlName = FULL_IDX, Internal, Unique, Type = bitslice ];\nIndex Ext [ Extent ];\n}\n"
             .parse()
             .unwrap();
+        let index = |name| details.member(details::MemberNs::Index, name).unwrap();
         let bindings::MemberKind::Index(full) =
-            bindings::MemberInfo::from(details.member(details::MemberNs::Index, "Full").unwrap())
-                .kind
+            bindings::MemberInfo::of(index("Full"), &details).kind
         else {
             panic!()
         };
@@ -3238,8 +3239,7 @@ SELECT 1
         assert_eq!(full.type_, Some(bindings::IndexType::Bitslice));
         assert!(full.internal && full.unique && !full.primary_key && !full.id_key && !full.extent);
         let bindings::MemberKind::Index(ext) =
-            bindings::MemberInfo::from(details.member(details::MemberNs::Index, "Ext").unwrap())
-                .kind
+            bindings::MemberInfo::of(index("Ext"), &details).kind
         else {
             panic!()
         };
