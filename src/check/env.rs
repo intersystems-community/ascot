@@ -19,21 +19,21 @@ use std::{
     ops::Deref,
 };
 
-use tygr::OLC;
+use tygr::{OLC, Parse, Print};
 
-use crate::bindings::{InlayHint, MemberKind, RefMode};
+use crate::bindings::{InlayHint, MemberKind, ParameterInfo, RefMode};
 use crate::check::errors::*;
 use crate::check::flow::{Flow, Join, OutputCell};
 use crate::check::keywords::MethodKeywords;
 use crate::check::types::*;
 pub use crate::details::Positions;
 use crate::details::{
-    ClassDetails, MemberDetails, MemberKindSpecificDetails, MemberNs, RoutineElementDetails,
-    WithRange,
+    ClassDetails, MemberDetails, MemberKindSpecificDetails, MemberNs, ParameterDetails,
+    RoutineElementDetails, WithRange,
 };
 use crate::diagnostic_filter::Place;
 use crate::{
-    Definitions, DocKind, MacroDefinitions, Name, SourceMap, WorkspaceStruct, bindings,
+    Definitions, DocKind, MacroDefinitions, Name, SourceMap, WorkspaceStruct, bindings, cos,
     format::{Finding, Span},
     macro_expand::Fidelity,
 };
@@ -123,8 +123,9 @@ fn serves(hook: &TyProcedure, name_arg: usize, mem: &str) -> bool {
     .is_none_or(|pattern| crate::check::pattern::matches(&pattern, mem) != Some(false))
 }
 
+// A parameter is held as written; `parameter_ty` types a read of it.
 impl<const AT_RUN: bool> Namespace for Parameters<AT_RUN> {
-    type Ty = Ty;
+    type Ty = ParameterDetails;
     const NS: MemberNs = MemberNs::Parameter;
     const MISSING_IS_EMPTY: bool = AT_RUN;
 
@@ -133,18 +134,24 @@ impl<const AT_RUN: bool> Namespace for Parameters<AT_RUN> {
         _: &str,
         _: &ClassDetails,
         _: &WorkspaceEnv,
-    ) -> Option<(Ty, bool)> {
-        let MemberKindSpecificDetails::Parameter { ty, .. } = &member.kind else {
-            return None;
-        };
-        Some((ty.clone().unwrap_or_default(), false))
+    ) -> Option<(ParameterDetails, bool)> {
+        match &member.kind {
+            MemberKindSpecificDetails::Parameter(p) => Some((p.clone(), false)),
+            _ => None,
+        }
     }
 
-    fn reported(member: bindings::MemberInfo) -> Option<(Ty, bool)> {
-        let MemberKind::Parameter(p) = member.kind else {
+    // The one place a reported parameter's text becomes the grammar's type and value.
+    fn reported(member: bindings::MemberInfo) -> Option<(ParameterDetails, bool)> {
+        let MemberKind::Parameter(ParameterInfo { t, v }) = member.kind else {
             return None;
         };
-        Some((p.t.as_deref().map(parameter_ty).unwrap_or_default(), false))
+        let parameter = ParameterDetails {
+            as_type: t.and_then(|t| <cos::ParameterType>::parse(&t).ok()),
+            default: (v.and_then(|v| <cos::ParameterValue>::parse(&v).ok()))
+                .map(|v| WithRange::new(v, Default::default())),
+        };
+        Some((parameter, false))
     }
 }
 
@@ -663,9 +670,17 @@ impl<'a> WorkspaceEnv<'a> {
 
     // The nearest superclass declaration of `mem` in `N`'s namespace, which `cls`'s own overrides.
     pub(crate) fn overridden<N: Namespace>(&self, cls: &str, mem: &str) -> Option<Found<N::Ty>> {
-        self.ancestry(cls)
-            .skip(1)
-            .find_map(|(_, resolved)| self.declared_in::<N>(&resolved, mem))
+        self.inherited::<N>(cls, mem).next()
+    }
+
+    // The superclass declarations of `mem` in `N`'s namespace, the nearest first.
+    pub(crate) fn inherited<'s, N: Namespace>(
+        &'s self,
+        cls: &str,
+        mem: &'s str,
+    ) -> impl Iterator<Item = Found<N::Ty>> + 's {
+        (self.ancestry(cls).skip(1))
+            .filter_map(move |(_, resolved)| self.declared_in::<N>(&resolved, mem))
     }
 
     // The names in `N`'s namespace along `cls`'s chain -- all ObjectScript can refer to there.
@@ -1142,9 +1157,9 @@ impl<'a> WorkspaceEnv<'a> {
             .find_map(|(_, resolved)| match &resolved {
                 Some(Class::Workspace(_, details)) => {
                     match &details.member(MemberNs::Parameter, param)?.kind {
-                        crate::details::MemberKindSpecificDetails::Parameter {
-                            default, ..
-                        } => Some(default.clone()),
+                        MemberKindSpecificDetails::Parameter(p) => {
+                            Some(p.default.as_ref().map(|v| v.it.print()))
+                        }
                         _ => None,
                     }
                 }

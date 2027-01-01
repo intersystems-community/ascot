@@ -70,6 +70,8 @@ impl bindings::Location {
 
 use std::ops::Deref;
 
+use tygr::Print;
+
 use crate::check::keywords::{MethodKeywords, evaluate};
 
 pub use wit_bind::*;
@@ -261,14 +263,13 @@ impl wit_bind::MemberKind {
                     },
                 })
             }
-            // The meta-type as written (`INTEGER`), which is what IRIS reports too; `ty` is
-            // ascot's reading of it.
-            MemberKindSpecificDetails::Parameter {
-                as_type, default, ..
-            } => MemberKind::Parameter(wit_bind::ParameterInfo {
-                t: as_type.clone(),
-                v: default.clone(),
-            }),
+            // The meta-type as written (`INTEGER`), which is what IRIS reports too.
+            MemberKindSpecificDetails::Parameter(parameter) => {
+                MemberKind::Parameter(wit_bind::ParameterInfo {
+                    t: parameter.as_type.as_ref().map(Print::print),
+                    v: parameter.default.as_ref().map(|v| v.it.print()),
+                })
+            }
             MemberKindSpecificDetails::ForeignKey => MemberKind::ForeignKey,
             MemberKindSpecificDetails::Index(index) => MemberKind::Index(index.into()),
             MemberKindSpecificDetails::Projection => MemberKind::Projection,
