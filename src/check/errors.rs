@@ -593,6 +593,78 @@ type_error_kinds! {
         cls: String,
         difference: OverrideDifference,
     },
+    /// A subclass redeclares a class parameter of a superclass with a different `As` type, or with
+    /// a type where the superclass writes none. The superclass's methods read the parameter as the
+    /// superclass declares it, and get the subclass's value. IRIS compiles the class. In the
+    /// subclass, write the superclass's type or none: without one the parameter keeps it.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.Shape
+    /// {
+    ///
+    /// Parameter SIDES As INTEGER = 0;
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.Square Extends Demo.Shape
+    /// {
+    ///
+    /// Parameter SIDES As STRING = "four"; //! A2764
+    ///
+    /// }
+    /// ```
+    #[code = "A2764"]
+    #[severity = Warning]
+    #[message = "Parameter '{name}' is declared As {has} here, but {declares} in superclass {cls}"]
+    OverrideParameterType {
+        name: String,
+        has: String,
+        declares: String,
+        cls: String,
+    },
+    /// The value of a class parameter does not fit its `As` type, written on the parameter or
+    /// inherited from a superclass. The message gives the type as declared, the ObjectScript type
+    /// that stands for, and what the value is. IRIS compiles the class and keeps the value as
+    /// written, so `+5`, `5.0` and `"5"` are no integers, and code that reads the parameter gets
+    /// a value of another type than the declaration promises. Change the value or the type.
+    ///
+    /// ```objectscript compiles
+    /// Class Demo.ParameterValueType Extends %RegisteredObject
+    /// {
+    ///
+    /// Parameter LIMIT As INTEGER = "ten"; //! A5127
+    ///
+    /// }
+    /// ```
+    #[code = "A5127"]
+    #[severity = Warning]
+    #[message = "Parameter '{name}' is declared As {meta_type} ({target}), but its value {value} is {source}"]
+    ParameterValueType {
+        name: String,
+        meta_type: String,
+        target: Ty,
+        value: String,
+        source: &'static str,
+    },
+    /// A parameter declared `As COSEXPRESSION` holds an ObjectScript expression in quotes, which
+    /// IRIS runs each time the parameter is read. This one has no value, an empty one, or one in
+    /// braces. IRIS refuses to compile the class with `#1054: Invalid expression`. Give the
+    /// expression as a quoted string.
+    ///
+    /// ```objectscript
+    /// Class Demo.ExpressionParameterWithoutValue Extends %RegisteredObject
+    /// {
+    ///
+    /// Parameter STARTED As COSEXPRESSION; //! A6408
+    ///
+    /// }
+    /// ```
+    #[code = "A6408"]
+    #[severity = Error]
+    #[message = "An `As COSEXPRESSION` parameter needs an expression in quotes as its value"]
+    ExpressionParameterWithoutValue,
     /// `##super()` calls the superclass's version of the method it appears in, but no superclass
     /// declares a method of that name. A `%DispatchMethod` or a property of that name in a
     /// superclass does not take its place. IRIS reports `MPP5386` when it compiles the class, and
@@ -1301,23 +1373,6 @@ type_error_kinds! {
     #[severity = Error]
     #[message = "'{entry}' is not {kind} keyword IRIS accepts"]
     UnrecognizedKeyword { kind: &'static str, entry: String },
-    /// A class parameter's `As` clause names a type that is not one of IRIS's parameter types, such
-    /// as `STRING`, `INTEGER`, `BOOLEAN` or `CLASSNAME`. The clause takes no class name, so a data
-    /// type class such as `%String` is reported too. IRIS compiles the parameter all the same and
-    /// ignores the type. Use one of the listed types, or leave the clause out.
-    ///
-    /// ```objectscript compiles
-    /// Class Demo.UnrecognizedParameterType Extends %RegisteredObject
-    /// {
-    ///
-    /// Parameter GREETING As %String = "hello"; //! A8317
-    ///
-    /// }
-    /// ```
-    #[code = "A8317"]
-    #[severity = Warning]
-    #[message = "'{meta_type}' is not a recognized parameter type; available: {available}"]
-    UnrecognizedParameterType { meta_type: String, available: Available },
     /// In this expression, an operator that usually binds loosely is directly followed by one that
     /// usually binds tightly. Such pairs include `+` then `*`, `=` then `+` and `&&` then `=`. IRIS
     /// compiles the expression and computes it strictly left to right, so `a + b * c` is
@@ -3740,16 +3795,6 @@ impl std::fmt::Display for Suggestions {
         } else {
             write!(f, "; did you mean: {}?", self.0.join(", "))
         }
-    }
-}
-
-/// The names a keyword could have been, comma-separated.
-#[derive(Debug)]
-pub struct Available(pub &'static [&'static str]);
-
-impl std::fmt::Display for Available {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0.join(", "))
     }
 }
 

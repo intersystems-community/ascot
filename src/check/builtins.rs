@@ -580,8 +580,22 @@ impl CheckExprInner for cos::FunctionCall {
                 },
                 ..
             } => {
-                class.check(env, flow)?;
-                check_read_args(env, flow, [Some(parameter.deref().deref())], "%String")
+                let receiver = match class.deref().deref() {
+                    Some(base) => {
+                        super::parameter_receiver(base, env.range(class.deref()), false, env, flow)?
+                    }
+                    None => env.this_ty(flow),
+                };
+                let name = parameter.deref().deref();
+                let string = check_read_args(env, flow, [Some(name)], "%String")?;
+                match string_literal(name) {
+                    Some(id) => {
+                        let range = env.range(name);
+                        let ty = super::read_parameter::<RunParameters>(env, &receiver, id, range)?;
+                        Ok(ty.into())
+                    }
+                    None => Ok(string),
+                }
             }
             FunctionCall::Piece(c) => {
                 refuse_empty("$PIECE", 4, c.to.iter().map(|arg| arg.is_none()))?;
@@ -1116,6 +1130,14 @@ fn check_property_target<'a>(
     })
 }
 
+// The string a string literal spells.
+fn string_literal(expr: &Expr) -> Option<String> {
+    match Const::from_literal(&expr.print()) {
+        Some(Const::String(name)) => Some(name),
+        _ => None,
+    }
+}
+
 // The receiver and member that `$METHOD(obj, "name")`, `$PROPERTY(obj, "name")` or, as `class`
 // says, `$CLASSMETHOD("C", "name")` names in string literals, an omitted receiver being the
 // current one; `None` for an object whose class is unknown or a data type, which holds any object.
@@ -1128,15 +1150,11 @@ fn named_member<'a>(
     name: &Ranged<Expr>,
     class: bool,
 ) -> Result<Option<(Ty, String)>, QuasiTypeError> {
-    let literal = |expr: &Expr| match Const::from_literal(&expr.print()) {
-        Some(Const::String(name)) => Some(name),
-        _ => None,
-    };
     let as_class = |name: &str| ClsOrIns::Cls(ClassTy::from(name.to_string()));
     let obj = match (receiver.deref(), class) {
         (Some(expr), true) => {
             expr.to_ty(env, flow)?;
-            let cls = literal(expr).map(|cls| (**env).qualify_class_name(&cls, None));
+            let cls = string_literal(expr).map(|cls| (**env).qualify_class_name(&cls, None));
             let cls = cls.filter(|cls| env.named_class(cls, env.range(receiver)).is_some());
             cls.map(|cls| as_class(&cls))
         }
@@ -1149,7 +1167,7 @@ fn named_member<'a>(
     };
     let _ = name.to_ty(env, flow)?;
     Ok(obj
-        .zip(literal(name))
+        .zip(string_literal(name))
         .map(|(obj, name)| (Ty::OREF(obj), name)))
 }
 

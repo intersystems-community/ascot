@@ -17,10 +17,10 @@ use either::Either::{Left, Right};
 use tygr::{Grammar, IntoInner, OLC, Parse, Prefix, Print, Ranged, StringOf};
 
 use crate::bindings::{self, RefMode};
-use crate::check::types::{Const, FormalArg, Ty, TyProcedure, parameter_ty, with_params};
+use crate::check::types::{Const, FormalArg, Ty, TyProcedure, with_params};
 use crate::cos::{self, AllowMacro, FailableKeyword, HasMemberKeyword, KeywordList};
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct WithRange<T> {
     pub it: T,
     pub range: bindings::Range,
@@ -175,7 +175,7 @@ impl MemberNs {
     // named `X`, and IRIS compiles a same-named method beside it.
     pub(crate) fn of(kind: &MemberKindSpecificDetails) -> Self {
         match kind {
-            MemberKindSpecificDetails::Parameter { .. } => Self::Parameter,
+            MemberKindSpecificDetails::Parameter(_) => Self::Parameter,
             MemberKindSpecificDetails::Property { .. } => Self::Property,
             MemberKindSpecificDetails::MethodOrClassMethod(..)
             | MemberKindSpecificDetails::ClientMethod => Self::Method,
@@ -296,6 +296,13 @@ pub struct IndexKey {
     pub collation: Option<String>,
 }
 
+// A parameter as written.
+#[derive(Clone, Default)]
+pub struct ParameterDetails {
+    pub as_type: Option<cos::ParameterType>,
+    pub default: Option<WithRange<cos::ParameterValue>>,
+}
+
 pub enum MemberKindSpecificDetails {
     MethodOrClassMethod(Box<MethodDetails>),
     Property {
@@ -315,13 +322,7 @@ pub enum MemberKindSpecificDetails {
         // A relationship's; `None` for a property.
         cardinality: Option<bindings::Cardinality>,
     },
-    Parameter {
-        ty: Option<Ty>,
-        default: Option<String>,
-        // Raw meta-type text (e.g. `"STRING"`), kept separately from `ty` since an unrecognized
-        // meta-type maps `ty` to `Ty::Any`, indistinguishable from no declared type at all.
-        as_type: Option<String>,
-    },
+    Parameter(ParameterDetails),
     ClientMethod,
     ForeignKey,
     Index(IndexDetails),
@@ -338,6 +339,7 @@ pub enum MemberKindSpecificDetails {
     },
 }
 
+#[derive(Default)]
 pub struct MethodDetails {
     pub is_class_method: bool,
     pub normal_args: Vec<WithRange<FormalArg>>,
@@ -1005,12 +1007,11 @@ fn process_member(olc: &OLC, src: &str, member: Ranged<cos::Member>) -> MemberKi
             )
         }
         cos::Member::Parameter(parameter) => {
-            let as_type = parameter.as_type.as_deref().map(Print::print);
-            MemberKindSpecificDetails::Parameter {
-                ty: as_type.as_deref().map(parameter_ty),
-                default: parameter.default.as_ref().map(|v| v.deref().print()),
-                as_type,
-            }
+            let default = parameter.default.map(|v| (olc.range(&v.prefixed), v.prefixed));
+            MemberKindSpecificDetails::Parameter(ParameterDetails {
+                default: default.map(|(range, v)| WithRange::new(v.into_inner(), range)),
+                as_type: parameter.as_type.map(|t| t.ann),
+            })
         }
         cos::Member::Projection(_) => MemberKindSpecificDetails::Projection,
         cos::Member::Property(property) => match property {
