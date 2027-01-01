@@ -1914,6 +1914,7 @@ impl CheckCommandInner for cos::Command {
             }
             // An `Else` not following a line-level `If` is likewise undocumented and unmodeled:
             // its line is skipped with a hint, and checking goes on.
+            // Measured: IRIS refuses an `ElseIf` there (#1026), so it has nothing to forget.
             cos::Command::ElseIf(..) => {
                 flow.add_soft_diagnostic(unimplemented("Stand-alone ElseIf Command"));
                 Ok(())
