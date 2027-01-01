@@ -4875,12 +4875,12 @@ fn undescribed(
     })
 }
 
-// What IRIS does with a class keyword it can't place: refuse the class for a bad `ClassType`,
-// silently drop anything else.
+// What IRIS does with a class keyword it can't place: refuse the class for a bad `ClassType` or
+// `Language`, silently drop anything else.
 
 fn class_keyword_issue(issue: &WithRange<details::KeywordIssue>) -> TypeError {
     let details::KeywordIssue { entry, keyword } = &issue.it;
-    if keyword.eq_ignore_ascii_case("ClassType") {
+    if matches!(&*keyword.to_lowercase(), "classtype" | "language") {
         TypeErrorKind::UnrecognizedKeyword {
             kind: "a class",
             entry: entry.clone(),
