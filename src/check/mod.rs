@@ -693,7 +693,7 @@ fn check_block_body<'a>(
         Some((cos::RoutineElement::Subroutine(_), d)) => env.label_entry(&d.name.it),
         _ => None,
     };
-    flow.tail_call(first.map(|first| &first.output), flow.range())?;
+    flow.tail_call(first, flow.range())?;
     // The labels read the body's variables from their own flows, so the deferred
     // "never read"/"never assigned" reports for the main body can't be trusted.
     flow.mark_incomplete();
@@ -850,17 +850,19 @@ fn check_label_body<'a>(
         if let (Some(output), Some(next)) = (entry.output.get(), next) {
             let _ = next.output.set(output.clone());
         }
+        if let Some(next) = next.filter(|_| entry.elsewhere.get()) {
+            next.elsewhere.set(true);
+        }
         return Ok(vec![]);
     };
-    let output = entry.output.get_or_init(Default::default);
     let effects = Flow::with_label(
         env,
         range,
         details.args(),
-        output.clone(),
+        Some(entry),
         env.take_trap_join(&details.name.it),
         sub,
-        next.map(|next| &next.output),
+        next,
     )?;
     if entry.nested {
         env.record_label_writes(&details.name.it, effects.writes);
@@ -1180,6 +1182,9 @@ fn check_goto_case<'a>(
         match target.as_variable() {
             Some(label) => {
                 let range = env.range(target);
+                if let Some(entry) = env.label_entry(&label.print()) {
+                    flow.run_into(entry);
+                }
                 call_label(
                     env,
                     flow,
@@ -1404,10 +1409,11 @@ impl CheckCommandInner for cos::Command {
                                                 .into());
                                             }
                                             // A nested label reached by Goto returns for the body.
-                                            if let Some(entry) = env.label_entry(&label)
-                                                && entry.nested
-                                            {
-                                                flow.share_output(&entry.output);
+                                            if let Some(entry) = env.label_entry(&label) {
+                                                if entry.nested {
+                                                    flow.share_output(&entry.output);
+                                                }
+                                                flow.run_into(entry);
                                             }
                                         }
                                         let _ =
@@ -4781,8 +4787,7 @@ fn check_loose_lines(
     next: Option<&env::LabelEntry>,
 ) -> Option<bindings::Diagnostic> {
     let range = body_end_range(env, lines)?;
-    let next = next.map(|next| &next.output);
-    match Flow::with_label(env, range, vec![], Default::default(), None, lines, next) {
+    match Flow::with_label(env, range, vec![], None, None, lines, next) {
         Ok(effects) => {
             if let Some(hint) = creates_hint(range.start, effects.creates) {
                 env.hint(hint);

@@ -314,18 +314,20 @@ impl<'a> Flow<'a> {
         }
     }
 
-    // A label, held to `output` (see `LabelEntry::output`); an error handler starts from `join`,
-    // the states it can be entered from (see `Traps`). Its `body` falls through to `next`.
-    // Returns what it creates.
+    // The label `entry`, held to its output (see `LabelEntry::output`), or lines under no label;
+    // an error handler starts from `join`, the states it can be entered from (see `Traps`). Its
+    // `body` falls through to `next`. Returns what it creates.
     pub(crate) fn with_label(
         env: &'a CodeEnv<'a>,
         range: bindings::Range,
         args: Vec<WithRange<FormalArg>>,
-        output: OutputCell,
+        entry: Option<&LabelEntry>,
         mut join: Option<Join>,
         body: &impl CheckCommand,
-        next: Option<&OnceCell<OutputCell>>,
+        next: Option<&LabelEntry>,
     ) -> Result<Effects, TypeError> {
+        let output = entry.map(|entry| entry.output.get_or_init(Default::default).clone());
+        let elsewhere = entry.is_some_and(|entry| entry.elsewhere.get());
         // Another label of the block runs under the trap too, and its state is not in `join`.
         if let Some(join) = &mut join
             && !env.only_label()
@@ -333,11 +335,15 @@ impl<'a> Flow<'a> {
             join.bindings.widen(env);
         }
         let handler = |flow: &mut Self| {
+            if let (true, Some(bindings)) = (elsewhere, &mut flow.bindings) {
+                bindings.namespace = IrisNamespace::Unknown;
+            }
             let checked = body.check(env, flow);
             env.deposit_traps(flow.take_traps());
             checked?;
             flow.tail_call(next, range)
         };
+        let output = output.unwrap_or_default();
         Self::run(env, range, args, None, output, join, handler, false, false)
     }
 
@@ -369,12 +375,19 @@ impl<'a> Flow<'a> {
         }
     }
 
+    // This path goes on at `label`, whose own check starts in the namespace of entry.
+    pub(crate) fn run_into(&self, label: &LabelEntry) {
+        if !self.in_entry() {
+            label.elsewhere.set(true);
+        }
+    }
+
     // Falling off the end of a body is a tail call of the label that follows it: that label
     // returns for this body, and reads what it assigned (so the deferred "never read" reports
     // can't be trusted). With nothing to run into, that's worth a word.
     pub(crate) fn tail_call(
         &mut self,
-        next: Option<&OnceCell<OutputCell>>,
+        next: Option<&LabelEntry>,
         range: bindings::Range,
     ) -> Result<(), TypeError> {
         if self.bindings.is_none() {
@@ -382,7 +395,8 @@ impl<'a> Flow<'a> {
         }
         match next {
             Some(next) => {
-                self.share_output(next);
+                self.share_output(&next.output);
+                self.run_into(next);
                 self.mark_incomplete();
             }
             None if self.bindings.as_ref().is_some_and(|it| it.unseen) => {}
@@ -1155,12 +1169,17 @@ impl<'a> Flow<'a> {
         Ok(())
     }
 
+    // Whether this path is in the namespace the body was entered in, the environment's.
+    pub(crate) fn in_entry(&self) -> bool {
+        use IrisNamespace::*;
+        let entry = |bindings: &Bindings| matches!(bindings.namespace, Entry | EntryNamed(_));
+        self.bindings.as_ref().is_none_or(entry)
+    }
+
     // Whether `name`, a class or routine named in code, is the environment's: a `%` one is in
     // every namespace (measured), another only where the body was entered.
     pub(crate) fn resolves(&self, name: &str) -> bool {
-        use IrisNamespace::*;
-        let entry = |bindings: &Bindings| matches!(bindings.namespace, Entry | EntryNamed(_));
-        name.starts_with('%') || self.bindings.as_ref().is_none_or(entry)
+        name.starts_with('%') || self.in_entry()
     }
 
     pub(crate) fn invalidate_all(&mut self) -> Result<(), QuasiTypeError> {
