@@ -1116,7 +1116,7 @@ mod bounded_asking {
     #[test]
     fn a_name_a_declaration_file_ahead_answers_is_never_asked_of_the_server() {
         let (server, iris) = lookups();
-        let declarations = br#"{"version":"1.0.0","namespace":"%SYS","classes":{"Lib.A":{"header":"Class Lib.A","members":[{"header":"ClassMethod Declared()"}]}},"includes":{},"routines":{}}"#;
+        let declarations = br#"{"version":"2.0.0","namespace":"%SYS","groups":[{"namespaces":["%SYS"],"classes":{"Lib.A":{"header":"Class Lib.A","members":[{"header":"ClassMethod Declared()"}]}},"includes":{},"routines":{}}]}"#;
         let declarations = crate::Declarations::from_bytes(declarations).unwrap();
         // In an `Arc`, whose `changed` must forward: the trait's default asks nothing.
         let chain = crate::Chain(vec![Box::new(declarations), Box::new(Arc::new(iris))]);

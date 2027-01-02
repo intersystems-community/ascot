@@ -652,7 +652,7 @@ mod tests {
     #[test]
     fn settings_arrive_with_initialize_and_change_with_the_configuration() {
         let uri = "file:///t/%5B%5D%5E%7C/T.mac";
-        let text = "ROUTINE T\nTest() {\n Write ##class(%File).Exists(x)\n}\n";
+        let text = "ROUTINE T\nTest() {\n Write x\n}\n";
         let document =
             json!({"uri": uri, "languageId": "objectscript", "version": 1, "text": text});
         let sent = session(
@@ -666,8 +666,13 @@ mod tests {
                 ),
             ],
         );
-        // An `iris` that can't be opened is reported and left at its default, where `%File` is.
-        assert_eq!(sent_as(&sent, "window/showMessage").len(), 1, "{sent:?}");
+        // An `iris` that can't be opened is reported and left at its default, which a build
+        // between releases cannot open either.
+        let shown = sent_as(&sent, "window/showMessage");
+        assert!(
+            shown[0]["message"].as_str().unwrap().contains("app.decls"),
+            "{sent:?}"
+        );
         let codes: Vec<Vec<Value>> = sent_as(&sent, "textDocument/publishDiagnostics")
             .iter()
             .map(|params| {

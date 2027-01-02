@@ -16,10 +16,10 @@ use crate::check::types::{Const, mode_prefix, quoted};
 use crate::details::ClassDetails;
 
 /// The declaration format's version, semver: a file is readable while its major part matches.
-pub(crate) const DECLARATIONS_VERSION: &str = "1.1.0";
+pub(crate) const DECLARATIONS_VERSION: &str = "2.0.0";
 
-/// One namespace as `ascot declare` writes it: each `IrisContext` lookup as a map from its
-/// argument to its answer. A class holds only its own members; ascot walks its superclasses.
+/// An instance as `ascot declare` writes it, seen from `namespace`: the lookups answer from the
+/// groups that name it.
 #[derive(Serialize, Deserialize, Default)]
 pub struct Declarations {
     pub version: String,
@@ -27,8 +27,19 @@ pub struct Declarations {
     /// The instance's `$ZVERSION`; empty in a file from before it was recorded.
     #[serde(default)]
     pub iris_version: String,
+    // Absent from a 1.x file, which the version then refuses.
+    #[serde(default)]
+    pub groups: Vec<Group>,
+}
+
+/// The documents that exactly `namespaces` see, each alike: each `IrisContext` lookup as a map
+/// from its argument to its answer. A class holds only its own members; ascot walks its
+/// superclasses.
+#[derive(Serialize, Deserialize, Default)]
+pub struct Group {
+    pub namespaces: Vec<String>,
     pub classes: BTreeMap<String, DeclaredClass>,
-    // Each class parsed once per `Declarations`, on first lookup.
+    // Each class parsed once per `Group`, on first lookup.
     #[serde(skip)]
     pub(crate) parsed: Mutex<HashMap<String, Option<ClassInfo>>>,
     /// `.inc` files by name without the extension.
@@ -67,31 +78,28 @@ impl Declarations {
 /// file holds what the source would, and no more.
 impl IrisContext for Declarations {
     fn get_cls(&self, cls: &str) -> Result<Option<ClassInfo>, String> {
-        let mut parsed = self.parsed.lock().unwrap();
-        if let Some(info) = parsed.get(cls) {
-            return Ok(info.clone());
-        }
-        let info = self.classes.get(cls).and_then(|c| c.to_class_info(cls));
-        parsed.insert(cls.to_string(), info.clone());
-        Ok(info)
+        let declared = self.view().find_map(|g| Some((g, g.classes.get(cls)?)));
+        Ok(declared.and_then(|(group, class)| {
+            let mut parsed = group.parsed.lock().unwrap();
+            let info = parsed.entry(cls.to_string());
+            info.or_insert_with(|| class.to_class_info(cls)).clone()
+        }))
     }
 
     fn get_inc(&self, name: &str) -> Result<Option<Source>, String> {
-        Ok(self.includes.get(name).cloned())
+        Ok(self.view().find_map(|g| g.includes.get(name)).cloned())
     }
 
     fn get_rtn(&self, name: &str) -> Result<Option<RoutineInfo>, String> {
-        Ok(self.routines.get(name).cloned())
+        Ok(self.view().find_map(|g| g.routines.get(name)).cloned())
     }
 
     fn sql_names_declared(&self) -> bool {
-        !self.version.starts_with("1.0.")
+        true
     }
 
     fn find_cls_by_sql(&self, schema: &str, table: &str) -> Result<Option<String>, String> {
-        let mut in_package = false;
         for name in self.in_schema(schema) {
-            in_package = true;
             let Some(info) = self.get_cls(name)? else {
                 continue;
             };
@@ -101,15 +109,14 @@ impl IrisContext for Declarations {
                 return Ok(Some(name.clone()));
             }
         }
-        self.settled(in_package)
+        Ok(None)
     }
 
     // A `SqlName` some class declares, else the class before the underscore of a default
     // `Class_Member` name, under which every procedure the class projects goes.
     fn find_sql_proc(&self, schema: &str, name: &str) -> Result<Option<String>, String> {
-        let (mut in_package, mut by_default) = (false, None);
+        let mut by_default = None;
         for cls in self.in_schema(schema) {
-            in_package = true;
             let short = cls.rsplit('.').next().unwrap_or(cls);
             if let Some(prefix) = name.get(..short.len())
                 && prefix.eq_ignore_ascii_case(short)
@@ -127,28 +134,27 @@ impl IrisContext for Declarations {
                 return Ok(Some(cls.clone()));
             }
         }
-        match by_default {
-            Some(cls) => Ok(Some(cls)),
-            None => self.settled(in_package),
-        }
+        Ok(by_default)
     }
 }
 
 impl Declarations {
-    fn in_schema<'a>(&'a self, schema: &'a str) -> impl Iterator<Item = &'a String> + 'a {
-        self.classes.keys().filter(move |name| {
-            name.rsplit_once('.')
-                .is_some_and(|(package, _)| crate::sql_schema(package).eq_ignore_ascii_case(schema))
-        })
+    fn view(&self) -> impl Iterator<Item = &Group> {
+        (self.groups.iter()).filter(|g| g.namespaces.contains(&self.namespace))
     }
 
-    // Without SQL names recorded, a class of the package may still project the name: no answer.
-    fn settled(&self, in_package: bool) -> Result<Option<String>, String> {
-        if in_package && !self.sql_names_declared() {
-            Err("the declarations predate SQL names".to_string())
-        } else {
-            Ok(None)
-        }
+    // In name order, so that which of two classes answers does not depend on their groups.
+    fn in_schema(&self, schema: &str) -> Vec<&String> {
+        let mut names: Vec<&String> = (self.view())
+            .flat_map(|g| g.classes.keys())
+            .filter(|name| {
+                name.rsplit_once('.').is_some_and(|(package, _)| {
+                    crate::sql_schema(package).eq_ignore_ascii_case(schema)
+                })
+            })
+            .collect();
+        names.sort();
+        names
     }
 }
 

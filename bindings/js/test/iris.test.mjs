@@ -312,9 +312,8 @@ test("the bundled declarations are the default; none is the strictest check", as
 
 // A declaration file's bytes stand in for a server too, gzipped as the asset ships or not.
 test("a declaration file's bytes are the environment; none is the strictest check", async () => {
-  const declarations = JSON.stringify({
-    version: "1.0.0",
-    namespace: "%SYS",
+  const group = {
+    namespaces: ["%SYS"],
     classes: {
       "%Library.String": { header: "Class %String [ ClassType = datatype ]", members: [] },
       "Demo.Lib": {
@@ -324,7 +323,8 @@ test("a declaration file's bytes are the environment; none is the strictest chec
     },
     includes: {},
     routines: {},
-  });
+  };
+  const declarations = JSON.stringify({ version: "2.0.0", namespace: "%SYS", groups: [group] });
   const source = [
     "Class Demo.Use",
     "{",
@@ -380,7 +380,7 @@ test("a request that fails leaves what it was for taken on trust, saying why", a
 test("a list of sources is asked in order; a bad declaration file is refused", async () => {
   const file = (method) =>
     new TextEncoder().encode(
-      `{"version":"1.0.0","namespace":"%SYS","classes":{"%Library.String":{"header":"Class %String [ ClassType = datatype ]","members":[]},"Demo.Base":{"header":"Class Demo.Base","members":[{"header":"ClassMethod ${method}() As %String"}]}},"includes":{},"routines":{}}`,
+      `{"version":"2.0.0","namespace":"%SYS","groups":[{"namespaces":["%SYS"],"classes":{"%Library.String":{"header":"Class %String [ ClassType = datatype ]","members":[]},"Demo.Base":{"header":"Class Demo.Base","members":[{"header":"ClassMethod ${method}() As %String"}]}},"includes":{},"routines":{}}]}`,
     );
   const source =
     "Class Demo.Use\n{\nClassMethod M() As %String\n{\n Quit ##class(Demo.Base).Hello()\n}\n}\n";

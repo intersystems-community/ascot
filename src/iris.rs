@@ -9,7 +9,7 @@ use crate::IrisContext;
 use crate::atelier::AtelierContext;
 pub(crate) use crate::declared::Declarations;
 #[cfg(any(feature = "declare", test))]
-pub(crate) use crate::declared::{DECLARATIONS_VERSION, DeclaredClass};
+pub(crate) use crate::declared::{DECLARATIONS_VERSION, DeclaredClass, Group};
 #[cfg(feature = "network")]
 use crate::iris_connection::RawAtelier;
 
@@ -32,10 +32,19 @@ pub fn open(iris: &str, namespace: Option<&str>) -> Result<Option<Box<dyn IrisCo
         ));
     }
     if let Some(release) = crate::release::Release::parse(iris) {
+        let unreleased = |err: String| {
+            format!(
+                "{err}\nascot {} takes pre-built declarations from its own release only; a build \
+                 between releases has none: give a declaration file (in a checkout, \
+                 declarations/iris-community-{}.ascot.decls) or an instance",
+                env!("CARGO_PKG_VERSION"),
+                crate::release::DEFAULT_RELEASE
+            )
+        };
         let file = crate::release::cache_dir()?.join(release.asset());
         if !file.exists() {
             #[cfg(feature = "network")]
-            crate::download::fetch(&release)?;
+            crate::download::fetch(&release).map_err(unreleased)?;
             #[cfg(not(feature = "network"))]
             return Err(format!(
                 "pre-built declarations this build of ascot cannot download (it lacks the \
@@ -43,7 +52,7 @@ pub fn open(iris: &str, namespace: Option<&str>) -> Result<Option<Box<dyn IrisCo
                 file.display()
             ));
         }
-        return open_file(&file, Some(release.namespace())).map(Some);
+        return (open_file(&file, Some(release.namespace())).map(Some)).map_err(unreleased);
     }
     if let Some(path) = iris.strip_prefix("file://") {
         return open_file(Path::new(path), namespace).map(Some);
@@ -192,10 +201,8 @@ mod tests {
 
     #[test]
     fn declarations_round_trip_through_their_file_and_answer_every_lookup() {
-        let declarations = Declarations {
-            version: DECLARATIONS_VERSION.to_string(),
-            namespace: "USER".to_string(),
-            iris_version: "IRIS for UNIX 2026.1".to_string(),
+        let group = Group {
+            namespaces: vec!["USER".to_string()],
             classes: [("A.B".to_string(), DeclaredClass::from(&class_info("A.B")))].into(),
             includes: [(
                 "MyInc".to_string(),
@@ -221,6 +228,12 @@ mod tests {
             .into(),
             ..Default::default()
         };
+        let declarations = Declarations {
+            version: DECLARATIONS_VERSION.to_string(),
+            namespace: "USER".to_string(),
+            iris_version: "IRIS for UNIX 2026.1".to_string(),
+            groups: vec![group],
+        };
         let path = declaration_file("round-trip", &declarations);
         let loaded = Declarations::load(&path).unwrap();
         assert_eq!(loaded.namespace, "USER");
@@ -229,7 +242,7 @@ mod tests {
         assert_eq!(loaded.get_cls("A.C"), Ok(None));
         assert_eq!(
             loaded.get_inc("MyInc"),
-            Ok(Some(declarations.includes["MyInc"].clone()))
+            Ok(Some(declarations.groups[0].includes["MyInc"].clone()))
         );
         assert_eq!(loaded.get_inc("%occErrors"), Ok(None));
         assert_eq!(loaded.get_rtn("Nope"), Ok(None));
@@ -305,7 +318,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ascot-version-{}.json", std::process::id()));
         std::fs::write(
             &path,
-            r#"{"version":"0.9.0","namespace":"USER","classes":{},"includes":{},"routines":{}}"#,
+            r#"{"version":"1.1.0","namespace":"USER","classes":{},"includes":{},"routines":{}}"#,
         )
         .unwrap();
         let err = open(path.to_str().unwrap(), None).err().unwrap();

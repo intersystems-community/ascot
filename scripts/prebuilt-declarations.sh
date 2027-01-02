@@ -42,7 +42,8 @@ until [ "$(curl -s -o /dev/null -w '%{http_code}' -u _SYSTEM:SYS "http://localho
 python3 - "$OUT" "$ROOT/src/mask.json" "$NAME" "$NAMESPACE" <<'PY'
 import gzip, json, re, subprocess, sys
 out, mask, name, namespace = sys.argv[1:5]
-d = json.load(gzip.open(out))
+doc = json.load(gzip.open(out))
+d = doc["groups"][0]
 mask = json.load(open(mask))
 # A routine declared without labels has no source: ask the terminal for its object code's labels,
 # clearing the routine buffer first so a failed ZLOAD doesn't report the previous routine's.
@@ -140,7 +141,7 @@ for cls, masked in mask["classes"].items():
     base["members"] = [m for m in base["members"] if shape(m["header"])[1].lower() not in {n.lower() for n in masked.get("drop", [])}]
 if missing:
     print(f"mask.json: {len(missing)} class(es) are not in {namespace}, e.g. {missing[0]}", file=sys.stderr)
-json.dump(d, open(out, "w"), separators=(",", ":"))
+json.dump(doc, open(out, "w"), separators=(",", ":"))
 print(f"{named} of {len(compiled)} compiled-only routines got their label names; "
       f"{replaced} member(s) replaced ({extended} extended with arguments the release appended), {added} added and "
       f"{sum(len(c.get('drop', [])) for c in mask['classes'].values())} dropped by the mask")

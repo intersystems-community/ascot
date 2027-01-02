@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use crate::DocKind;
 use crate::atelier::{AtelierContext, class_infos, routine_names};
 use crate::bindings::{RoutineInfo, Source};
-use crate::iris::{DECLARATIONS_VERSION, Declarations, DeclaredClass};
+use crate::iris::{DECLARATIONS_VERSION, Declarations, DeclaredClass, Group};
 use crate::iris_connection::RawAtelier;
 
 const BATCH: usize = 100;
@@ -115,13 +115,28 @@ impl RawAtelier {
         }
         Ok(Declarations {
             version: DECLARATIONS_VERSION.to_string(),
-            namespace,
+            namespace: namespace.clone(),
             iris_version,
-            classes: classes.into_inner().unwrap(),
-            includes: includes.into_inner().unwrap(),
-            routines: routines.into_inner().unwrap(),
-            ..Default::default()
+            groups: vec![Group {
+                namespaces: vec![namespace],
+                classes: classes.into_inner().unwrap(),
+                includes: includes.into_inner().unwrap(),
+                routines: routines.into_inner().unwrap(),
+                ..Default::default()
+            }],
         })
+    }
+}
+
+impl Declarations {
+    /// How many classes, include files and routines the file holds, by `DocKind`.
+    pub fn counts(&self) -> [usize; 3] {
+        let count = |of: fn(&Group) -> usize| self.groups.iter().map(of).sum();
+        [
+            count(|group| group.classes.len()),
+            count(|group| group.includes.len()),
+            count(|group| group.routines.len()),
+        ]
     }
 }
 
