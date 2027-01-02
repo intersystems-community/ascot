@@ -3455,32 +3455,28 @@ pub enum ParameterValue {
 // as a parameter type; here a name that is not listed is a syntax error.
 #[derive(Grammar, Clone)]
 pub enum ParameterType {
-    Boolean(BooleanName, KeywordEnd),
+    Boolean(Also<StringEqCI!("BOOLEAN"), Either<StringEqCI!("BOOL"), StringEqCI!("%Boolean")>>),
     ClassName(StringEqCI!("CLASSNAME"), KeywordEnd),
     CosCode(StringEqCI!("COSCODE"), KeywordEnd),
     CosExpression(StringEqCI!("COSEXPRESSION"), KeywordEnd),
     CosIdentifier(StringEqCI!("COSIDENTIFIER"), KeywordEnd),
-    Integer(StringEqCI!("INTEGER"), KeywordEnd),
+    Integer(Also<StringEqCI!("INTEGER"), StringEqCI!("%Integer")>),
     Sql(StringEqCI!("SQL"), KeywordEnd),
     SqlIdentifier(StringEqCI!("SQLIDENTIFIER"), KeywordEnd),
-    String(StringEqCI!("STRING"), KeywordEnd),
+    String(Also<StringEqCI!("STRING"), StringEqCI!("%String")>),
     Text(StringEqCI!("TEXT"), KeywordEnd),
     ConfigValue(StringEqCI!("CONFIGVALUE"), KeywordEnd),
     // Not documented: IRIS's library declares parameters `As ROWSPEC [ Flags = LIST ]`, a
     // comma-separated column list such as a class query's ROWSPEC. Measured on IRIS 2026.2: a
     // read gives the string as written, with the flag and without it, as for `STRING`.
     RowSpec(StringEqCI!("ROWSPEC"), KeywordEnd),
+    // Neither is documented, so the parameter is as one without a type.
+    Number(Also<StringEqCI!("NUMBER"), StringEqCI!("%Numeric")>),
 }
 
-#[derive(Grammar, Clone)]
-#[tygr(inline)]
-pub enum BooleanName {
-    Documented(StringEqCI!("BOOLEAN")),
-    // Not documented, and taken for now: IRIS's library classes write these two, and should be
-    // fixed to say `BOOLEAN`.
-    Bool(StringEqCI!("BOOL")),
-    PercentBoolean(StringEqCI!("%Boolean")),
-}
+// A name, or a spelling that is not documented and taken for now: IRIS's library classes write
+// it, and should be fixed to say a documented name.
+type Also<Name, Spelling> = (Either<Name, Spelling>, KeywordEnd);
 
 // The same type, however each is spelled.
 impl PartialEq for ParameterType {

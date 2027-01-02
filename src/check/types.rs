@@ -774,7 +774,7 @@ pub fn parameter_ty(as_type: &cos::ParameterType) -> Ty {
         | P::Text(..) => Ty::from("%Library.String"),
         P::Integer(..) => Ty::from("%Library.Integer"),
         P::Boolean(..) => Ty::from("%Library.Boolean"),
-        P::CosExpression(..) | P::ConfigValue(..) => Ty::Any,
+        P::CosExpression(..) | P::ConfigValue(..) | P::Number(..) => Ty::Any,
     }
 }
 
