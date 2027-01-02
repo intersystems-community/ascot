@@ -823,7 +823,8 @@ fn check_vector_arg<'a>(
         && let Some(AtomicExpr::Member { member, args: None }) = expr.as_atomic()
         && let cos::MemberRef::Normal { id } = member.deref().deref()
     {
-        super::require_multidimensional(env, flow, id)?;
+        let obj = super::prefix_receiver(&member.prefix, env, flow)?;
+        super::require_multidimensional(env, &obj, id)?;
     }
     check_lenient_arg(env, flow, arg)?;
     Ok(())
@@ -955,10 +956,10 @@ fn check_set_var_list<'a>(
                 }
             }
             Some(GetTarget::Member { member, args }) => {
+                let obj = super::prefix_receiver(&member.prefix, env, flow)?;
                 if args.is_none() {
-                    super::require_multidimensional(env, flow, member.deref())?;
+                    super::require_multidimensional(env, &obj, member.deref())?;
                 }
-                let obj = env.this_or_any(flow);
                 super::check_set_member(env, flow, obj, member.deref(), args.as_ref())?;
             }
             Some(GetTarget::Sub { base, op }) => {
