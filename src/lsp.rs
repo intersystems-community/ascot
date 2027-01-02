@@ -532,7 +532,15 @@ impl From<LspRange> for Range {
 fn to_lsp_inlay_hint(hint: InlayHint) -> LspInlayHint {
     LspInlayHint {
         position: to_lsp_position(hint.position),
-        label: LspInlayHintLabel::String(hint.label),
+        label: LspInlayHintLabel::LabelParts(
+            (hint.label.into_iter())
+                .map(|part| lsp_types::InlayHintLabelPart {
+                    value: part.value,
+                    location: part.location.and_then(to_lsp_location),
+                    ..Default::default()
+                })
+                .collect(),
+        ),
         kind: None,
         text_edits: None,
         tooltip: None,

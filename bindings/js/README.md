@@ -170,29 +170,8 @@ and a symbol kind are its numbers, a deprecated symbol has its `tags: [1]`, a di
 code has `tags: [1]` and one on a deprecated name `tags: [2]`, and a code action's `edit.changes`
 is its map from uri to edits.
 
-| Method                                          | Returns                                                                                     |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `open(uri, text)`                               | uris whose analysis is now stale                                                            |
-| `close(uri)`                                    | uris whose analysis is now stale                                                            |
-| `setEnv(iris?)`                                 | every uri: new sources stale all analysis; rejects for a declaration file that doesn't read |
-| `setStyle(style, indentUnit?)`                  | every uri, none for the style in force; `undefined` is no style; rejects an invalid one     |
-| `setInlayHints(options)`                        | every uri: a new spelling of the hints stales every check                                   |
-| `setDiagnostics(filter)`                        | every uri: a new filter may change every report; none for the filter in force               |
-| `processDocs(n)`                                | `Progress`: checks up to `n` documents that have no current check; `0` only reports         |
-| `diagnostics(uri)`                              | LSP `Diagnostic[]`, their `source` `"ascot"`                                                |
-| `inlayHint(uri, range)`                         | `InlayHint[]`                                                                               |
-| `definition(uri, position)`                     | `LocationLink \| undefined`: the whole declaration to reveal, the name to select            |
-| `references(uri, position, includeDeclaration)` | `Location[]`                                                                                |
-| `hover(uri, position)`                          | markdown `string \| undefined`                                                              |
-| `documentSymbol(uri)`                           | LSP `DocumentSymbol[] \| undefined`: the class or routine over its members or labels        |
-| `workspaceSymbol(query)`                        | LSP `SymbolInformation[]`: what has the query in its name, ignoring ASCII case              |
-| `format(uri)`                                   | `TextEdit[]`; `undefined` exactly when no style is in force, for the host to format itself  |
-| `codeActions(uri, range)`                       | LSP `CodeAction[]`: a style finding's fix; a line that turns a code off for the next line   |
-| `queryCls(query)`                               | `[uri, ClassInfo][]` for classes by prefix                                                  |
-| `queryMem(cls, query)`                          | `MemberInfo[]`: a class's members by prefix, the inherited ones included                    |
-
-All result types (`Diagnostic`, `Location`, `ClassInfo`, `MemberInfo`, ...) are exported
-from the package.
+The methods and every result type are in the package's type declarations: `dist/index.d.ts`
+declares `Workspace` over the engine's methods in `generated/interfaces/iris-ascot-exported.d.ts`.
 
 A `definition` whose `targetRange` ends at 0:0 has no place in the workspace: `targetUri` is
 the server's document, as the host named it, and the host asks the server where in it the

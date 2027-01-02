@@ -624,9 +624,16 @@ interface common {
         tags: list<diagnostic-tag>,
     }
 
+    // LSP's InlayHintLabelPart: a piece of a hint's label.
+    record inlay-hint-label-part {
+        value: string,
+        // The declaration of the class the part names, where a click on the part goes.
+        location: option<location>,
+    }
+
     record inlay-hint {
         position: position,
-        label: string,
+        label: list<inlay-hint-label-part>,
         padding-left: bool,
         padding-right: bool,
     }

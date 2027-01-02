@@ -447,10 +447,30 @@ impl PowerTy {
     }
 }
 
-impl std::fmt::Display for PowerTy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+// What a type prints into: text, with each class name apart, `cls` in full and as `shown`.
+pub(crate) trait TypeSink: std::fmt::Write {
+    fn class(&mut self, _cls: &str, shown: &str) -> std::fmt::Result {
+        self.write_str(shown)
+    }
+}
+
+impl TypeSink for std::fmt::Formatter<'_> {}
+
+macro_rules! display_as_printed {
+    ($($ty:ty),*) => {$(
+        impl std::fmt::Display for $ty {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.print(f)
+            }
+        }
+    )*};
+}
+display_as_printed!(PowerTy, MaybeTy, ClassTy, ClsOrIns, Ty);
+
+impl PowerTy {
+    pub(crate) fn print(&self, f: &mut impl TypeSink) -> std::fmt::Result {
         match self {
-            PowerTy::Plain(ty) => ty.fmt(f),
+            PowerTy::Plain(ty) => ty.print(f),
             PowerTy::OneOf(cs) => {
                 let cs: Vec<_> = cs.iter().map(Const::to_string).collect();
                 match cs.as_slice() {
@@ -471,10 +491,12 @@ impl std::fmt::Display for PowerTy {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "\"{}\":{}", name, ty)?;
+                    write!(f, "\"{}\":", name)?;
+                    ty.print(f)?;
                 }
                 if let Some(ty) = default {
-                    write!(f, ", :{}", ty)?;
+                    write!(f, ", :")?;
+                    ty.print(f)?;
                 }
                 write!(f, ")")
             }
@@ -483,11 +505,14 @@ impl std::fmt::Display for PowerTy {
     }
 }
 
-impl std::fmt::Display for MaybeTy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl MaybeTy {
+    pub(crate) fn print(&self, f: &mut impl TypeSink) -> std::fmt::Result {
         match self {
-            MaybeTy::Plain(ty) => ty.fmt(f),
-            MaybeTy::Maybe(ty) => write!(f, "{}?", ty),
+            MaybeTy::Plain(ty) => ty.print(f),
+            MaybeTy::Maybe(ty) => {
+                ty.print(f)?;
+                write!(f, "?")
+            }
             MaybeTy::Undefined => write!(f, "<UNDEFINED>"),
         }
     }
@@ -636,11 +661,11 @@ impl Ty {
     }
 }
 
-impl std::fmt::Display for ClassTy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl ClassTy {
+    pub(crate) fn print(&self, f: &mut impl TypeSink) -> std::fmt::Result {
         match self.name.strip_prefix("%Library.") {
-            Some(this) if !this.contains('.') => write!(f, "%{}", this)?,
-            _ => write!(f, "{}", self.name)?,
+            Some(this) if !this.contains('.') => f.class(&self.name, &format!("%{this}"))?,
+            _ => f.class(&self.name, &self.name)?,
         }
         let args: Vec<_> = (self.params.iter())
             .map(|(name, value)| format!("{name} = {value}"))
@@ -712,11 +737,15 @@ impl Default for PropertyTy {
     }
 }
 
-impl std::fmt::Display for ClsOrIns {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl ClsOrIns {
+    pub(crate) fn print(&self, f: &mut impl TypeSink) -> std::fmt::Result {
         match self {
-            ClsOrIns::Ins(cty) => write!(f, "{}", cty),
-            ClsOrIns::Cls(cty) => write!(f, "Class '{}'", cty),
+            ClsOrIns::Ins(cty) => cty.print(f),
+            ClsOrIns::Cls(cty) => {
+                write!(f, "Class '")?;
+                cty.print(f)?;
+                write!(f, "'")
+            }
         }
     }
 }
@@ -727,12 +756,12 @@ impl Ty {
     }
 }
 
-impl std::fmt::Display for Ty {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Ty {
+    pub(crate) fn print(&self, f: &mut impl TypeSink) -> std::fmt::Result {
         match self {
             Ty::Any => write!(f, "Any"),
             Ty::EmptyStr => write!(f, "\"\""),
-            Ty::OREF(cls_or_ins) => cls_or_ins.fmt(f),
+            Ty::OREF(cls_or_ins) => cls_or_ins.print(f),
             Ty::This => write!(f, "This"),
             Ty::Param(name) => write!(f, "..#{name}"),
         }
@@ -1131,6 +1160,36 @@ mod tests {
         for falsy in ["abc", " 1", "", "0x", "-0", "00", "0E5", "."] {
             assert!(!string(falsy).truthy(), "{falsy}");
         }
+    }
+
+    // A sink is told every class name of a type, and the text is what the type displays as.
+    #[test]
+    fn a_type_prints_each_class_name_apart() {
+        use std::fmt::Write;
+        #[derive(Default)]
+        struct Names(String, Vec<String>);
+        impl std::fmt::Write for Names {
+            fn write_str(&mut self, text: &str) -> std::fmt::Result {
+                self.0.write_str(text)
+            }
+        }
+        impl TypeSink for Names {
+            fn class(&mut self, cls: &str, shown: &str) -> std::fmt::Result {
+                self.1.push(cls.to_string());
+                self.0.write_str(shown)
+            }
+        }
+        let case = |name: &str| MaybeTy::Maybe(Ty::from(name));
+        let ty = PowerTy::case(
+            0,
+            vec![("0", case("Demo.Circle"))],
+            Some(case("%Library.String")),
+        );
+        let mut names = Names::default();
+        ty.print(&mut names).unwrap();
+        assert_eq!(names.0, "$CASE(%0, \"0\":Demo.Circle?, :%String?)");
+        assert_eq!(names.0, ty.to_string());
+        assert_eq!(names.1, ["Demo.Circle", "%Library.String"]);
     }
 
     #[test]

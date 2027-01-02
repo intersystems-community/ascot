@@ -1771,6 +1771,10 @@ mod tests {
         (workspace, base_uri, sub_uri)
     }
 
+    fn text(hint: &bindings::InlayHint) -> String {
+        hint.label.iter().map(|part| &*part.value).collect()
+    }
+
     fn span(range: bindings::Range) -> ((u32, u32), (u32, u32)) {
         (
             (range.start.line, range.start.character),
@@ -2378,8 +2382,8 @@ mod tests {
             workspace
                 .inlay_hint(uri.clone(), bindings::Range::default())
                 .into_iter()
-                .find(|h| h.label.contains("Integer"))
-                .map(|h| (h.label, h.padding_left, h.padding_right))
+                .find(|h| text(h).contains("Integer"))
+                .map(|h| (text(&h), h.padding_left, h.padding_right))
         };
         let spelled = |type_annotation| bindings::InlayHintOptions {
             type_annotation: Some(type_annotation),
@@ -2396,6 +2400,42 @@ mod tests {
         assert_eq!(type_hint(), Some(("As %Integer".to_string(), true, true)));
     }
 
+    // A class name is a part that goes where go to definition on the name goes; the text around
+    // it, and a class with no declaration to go to, is plain.
+    #[test]
+    fn a_class_name_in_a_type_hint_goes_to_the_class() {
+        let workspace = Workspace::new();
+        workspace.open(
+            "Circle.cls".to_string(),
+            "Class Test.Circle {\nClassMethod Make() As Test.Circle {\n quit \"\"\n}\n}\n"
+                .to_string(),
+        );
+        let uri = "Use.cls".to_string();
+        workspace.open(
+            uri.clone(),
+            "Class Test.Use {\nClassMethod Run() {\n set c = ##class(Test.Circle).Make()\n set n = ..Count()\n}\nClassMethod Count() As %Integer {\n quit 1\n}\n}\n".to_string(),
+        );
+        let part = |value: &str, location| bindings::InlayHintLabelPart {
+            value: value.to_string(),
+            location,
+        };
+        let link = workspace.definition(uri.clone(), (2, 20).into()).unwrap();
+        let circle = bindings::Location::new(link.target_uri, link.target_selection_range);
+        assert_eq!(circle.to_string(), "Circle.cls:1:7-18");
+        let labels: Vec<_> = (workspace
+            .inlay_hint(uri, bindings::Range::default())
+            .into_iter())
+        .map(|h| h.label)
+        .collect();
+        assert_eq!(
+            labels,
+            [
+                vec![part("As ", None), part("Test.Circle", Some(circle))],
+                vec![part("As %Integer", None)],
+            ]
+        );
+    }
+
     #[test]
     fn creates_hint_shows_non_new_variable_written_in_subroutine() {
         let workspace = Workspace::new();
@@ -2410,7 +2450,7 @@ mod tests {
         assert_clean(&workspace, &uri);
 
         let hints = workspace.inlay_hint(uri, bindings::Range::default());
-        assert!(hints.iter().any(|h| h.label.contains("[foo]")), "{hints:?}");
+        assert!(hints.iter().any(|h| text(h).contains("[foo]")), "{hints:?}");
     }
 
     #[test]
@@ -2429,7 +2469,7 @@ mod tests {
         assert!(
             hints
                 .iter()
-                .any(|h| h.label.starts_with('[') && h.label.contains("foo")),
+                .any(|h| text(h).starts_with('[') && text(h).contains("foo")),
             "{hints:?}"
         );
     }
@@ -2449,7 +2489,7 @@ mod tests {
         assert_clean(&workspace, &uri);
 
         let hints = workspace.inlay_hint(uri, bindings::Range::default());
-        assert!(!hints.iter().any(|h| h.label.starts_with('[')), "{hints:?}");
+        assert!(!hints.iter().any(|h| text(h).starts_with('[')), "{hints:?}");
     }
 
     // An argumentless `Do` with its dotted block, and a stand-alone `Else`, get a hint and are
@@ -4955,8 +4995,8 @@ SELECT 1
         let ends: Vec<(String, u32, u32)> = workspace
             .inlay_hint(uri, bindings::Range::default())
             .into_iter()
-            .filter(|h| h.label.starts_with("end "))
-            .map(|h| (h.label, h.position.line, h.position.character))
+            .filter(|h| text(h).starts_with("end "))
+            .map(|h| (text(&h), h.position.line, h.position.character))
             .collect();
         assert_eq!(
             ends,
