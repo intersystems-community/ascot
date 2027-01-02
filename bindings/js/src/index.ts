@@ -46,10 +46,15 @@ export type Workspace = {
 export type DiagnosticSeverity = (typeof SEVERITIES)[wit.DiagnosticSeverity];
 const SEVERITIES = { error: 1, warning: 2, information: 3, hint: 4 } as const;
 
+/** LSP's `DiagnosticTag`: 1 for unused code, which an editor fades, 2 for deprecated code. */
+export type DiagnosticTag = (typeof TAGS)[wit.DiagnosticTag];
+const TAGS = { unnecessary: 1, deprecated: 2 } as const;
+
 /** LSP's `Diagnostic`. */
-export type Diagnostic = Omit<wit.Diagnostic, "severity" | "codeDescription"> & {
+export type Diagnostic = Omit<wit.Diagnostic, "severity" | "codeDescription" | "tags"> & {
 	severity: DiagnosticSeverity;
 	codeDescription: { href: string };
+	tags: DiagnosticTag[];
 	source: "ascot";
 };
 
@@ -95,6 +100,7 @@ const toDiagnostic = (d: wit.Diagnostic): Diagnostic => ({
 	...d,
 	severity: SEVERITIES[d.severity],
 	codeDescription: { href: d.codeDescription },
+	tags: d.tags.map((tag) => TAGS[tag]),
 	source: "ascot",
 });
 

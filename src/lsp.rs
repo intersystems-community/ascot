@@ -32,8 +32,8 @@ use lsp_types::{
 use crate::{
     Workspace,
     bindings::{
-        Diagnostic, DiagnosticSeverity, GuestWorkspace, InlayHint, Location, Position, Range,
-        SymbolInfo, SymbolKind, TextEdit,
+        Diagnostic, DiagnosticSeverity, DiagnosticTag, GuestWorkspace, InlayHint, Location,
+        Position, Range, SymbolInfo, SymbolKind, TextEdit,
     },
     settings::Settings,
 };
@@ -570,6 +570,13 @@ fn to_lsp_diagnostic(diagnostic: Diagnostic) -> LspDiagnostic {
         source: Some("ascot".to_string()),
         message: diagnostic.message,
         related_information: (!related_information.is_empty()).then_some(related_information),
+        tags: (!diagnostic.tags.is_empty()).then(|| {
+            let tag = |tag| match tag {
+                DiagnosticTag::Unnecessary => lsp_types::DiagnosticTag::UNNECESSARY,
+                DiagnosticTag::Deprecated => lsp_types::DiagnosticTag::DEPRECATED,
+            };
+            diagnostic.tags.into_iter().map(tag).collect()
+        }),
         ..Default::default()
     }
 }
@@ -838,6 +845,7 @@ mod tests {
             severity: DiagnosticSeverity::Error,
             code: "A1234".into(),
             code_description: "https://docs.rs/ascot".into(),
+            tags: vec![],
         };
         let lsp = to_lsp_diagnostic(diagnostic);
         assert_eq!(lsp.code, Some(NumberOrString::String("A1234".into())));

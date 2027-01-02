@@ -37,7 +37,7 @@ ClassMethod M() As %Status
 await ws.diagnostics("file:///T.cls");
 // [{ severity: 1, message: "Returns nothing where '%Status' is declared", source: "ascot",
 //    range: { start: { line: 6, character: 5 }, ... }, relatedInformation: [...], code: "A6781",
-//    codeDescription: { href: "https://intersystems-community.github.io/ascot/.../A6781" } }]
+//    codeDescription: { href: "https://intersystems-community.github.io/ascot/.../A6781" }, tags: [] }]
 
 await ws.hover("file:///T.cls", { line: 5, character: 7 }); // the `x` being written
 // "```objectscript\n%DataType = 1\n```"
@@ -166,8 +166,9 @@ directory; a closed editor tab is usually not a removal, so keep the on-disk tex
 exports, all returning promises. Positions and ranges are zero-based line/character pairs,
 as in the Language Server Protocol, and what `diagnostics`, `codeActions`, `documentSymbol` and
 `workspaceSymbol` return is the protocol's own, for a server to pass on as it is: a severity
-and a symbol kind are its numbers, a deprecated symbol has its `tags: [1]`, and a code action's
-`edit.changes` is its map from uri to edits.
+and a symbol kind are its numbers, a deprecated symbol has its `tags: [1]`, a diagnostic on unused
+code has `tags: [1]` and one on a deprecated name `tags: [2]`, and a code action's `edit.changes`
+is its map from uri to edits.
 
 | Method                                          | Returns                                                                                     |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------- |

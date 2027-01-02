@@ -37,6 +37,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A4963](A4963.md) | Quit inside a loop or Try block takes no value; this one carries {actual} |
 | [A4983](A4983.md) | Variable '{name}' is already declared |
 | [A5086](A5086.md) | Label '{label}' is not listed among the applicable tables; the statement gets SQLCODE -23 when it runs |
+| [A5089](A5089.md) | A projection's class must extend %Projection.AbstractProjection, and '{cls}' does not, which IRIS refuses (ERROR #5089) |
 | [A5090](A5090.md) | The macro '{name}' expands recursively without end |
 | [A5254](A5254.md) | Cannot inherit from final class '{cls}' |
 | [A5268](A5268.md) | {function} takes no by-reference argument |
@@ -169,6 +170,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | Code | Message |
 | --- | --- |
 | [A1765](A1765.md) | A $ETRAP that only jumps to a label is what `Set $ZTrap = "{label}"` does; $ZTRAP is scoped to this frame, where $ETRAP is inherited by callees |
+| [A5541](A5541.md) | Unused code: the preprocessor skips this branch |
 | [A5780](A5780.md) | ZQUIT unwinds here only because this procedure block has no private variables; with any, it fails with `<COMMAND>` |
 | [A5847](A5847.md) | {call} is not documented for IRIS; $ZUTIL was superseded by class methods and special variables |
 | [A7762](A7762.md) | '{name}' is never read before it is assigned; `Output` fits better than `ByRef` |
