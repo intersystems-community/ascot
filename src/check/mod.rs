@@ -3359,8 +3359,8 @@ fn prefix_receiver<'a>(
             if let Some(oref) = oref {
                 check_cast_receiver(env, flow, oref)?;
             }
-            let name = ClassTy::from(env.qualify_class_name(&cls.prefixed.deref().print()));
-            Ok(match named_receiver(env, name, env.range(cls)) {
+            let class = ClassTy::from(env.qualify_class_name(&cls.prefixed.deref().print()));
+            Ok(match named_receiver(env, class, env.range(cls)) {
                 ClsOrIns::Cls(cls) if oref.is_some() => ClsOrIns::Ins(Ty::OREF(cls)),
                 obj => obj,
             })
