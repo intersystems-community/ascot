@@ -3217,15 +3217,18 @@ impl TryFrom<&cos::Operator> for TermOp {
 // `lhs op rhs` as a term over one variable's quasity, when one side is a constant and the other
 // such a term: the shape a condition refines a flow on.
 fn related(lhs: &PowerTy, op: TermOp, rhs: &PowerTy) -> Option<PowerTy> {
+    let as_term = |ty: &PowerTy| match ty {
+        PowerTy::Term { target, term } => Some((*target, term.clone())),
+        PowerTy::Namespace(var, _) => Some((*var, Term::Target)),
+        _ => None,
+    };
     let (target, term) = match (lhs, rhs) {
-        (c, PowerTy::Term { target, term }) if let Some(c) = c.as_const() => (
-            *target,
-            Term::infix(Term::Const(c.clone()), op, term.clone()),
-        ),
-        (PowerTy::Term { target, term }, c) if let Some(c) = c.as_const() => (
-            *target,
-            Term::infix(term.clone(), op, Term::Const(c.clone())),
-        ),
+        (c, term) if let (Some(c), Some((target, term))) = (c.as_const(), as_term(term)) => {
+            (target, Term::infix(Term::Const(c.clone()), op, term))
+        }
+        (term, c) if let (Some(c), Some((target, term))) = (c.as_const(), as_term(term)) => {
+            (target, Term::infix(term, op, Term::Const(c.clone())))
+        }
         _ => return None,
     };
     Some(PowerTy::Term { target, term })
@@ -3255,9 +3258,7 @@ fn check_infix<'a, X>(
             }
             let rhs = rhs_node.to_ranged_power_ty(env, flow)?;
             if let Ok(o) = TermOp::try_from(op)
-                && let (l, r) = (flow.tested(&lhs), flow.tested(&rhs))
-                && let Some(related) =
-                    related(l.as_ref().unwrap_or(&lhs), o, r.as_ref().unwrap_or(&rhs))
+                && let Some(related) = related(&lhs, o, &rhs)
             {
                 return Ok(related);
             }
