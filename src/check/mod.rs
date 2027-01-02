@@ -551,7 +551,7 @@ fn parameter_ty(env: &WorkspaceEnv, parameter: &ParameterDetails) -> Ty {
 fn holds(as_type: &cos::ParameterType, value: &ParameterValue) -> bool {
     use cos::ParameterType as P;
     match (as_type, value) {
-        (P::ConfigValue(..), _) => true,
+        (P::ConfigValue(..) | P::Number(..), _) => true,
         (P::CosExpression(..), ParameterValue::Literal(cos::Literal::String(text))) => {
             !text.print().trim_matches(['"', ' ']).is_empty()
         }
