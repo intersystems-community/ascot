@@ -1839,11 +1839,16 @@ fn check_data<'a>(
         let (name, subs) = (variable.name.clone(), vec![Ty::Any]);
         flow.handle_get(Local { name, subs })?;
     }
-    let maybe_subscript = flow.subscriptable(&variable.name)?;
+    let subscripts = flow.subscripts(&variable.name)?;
+    // `$DATA` is 10 on a path with descendants and no value. Past a line that is not followed,
+    // where each of the two is only a maybe, no such path is known.
+    let valueless =
+        !flow.unseen()? || new_ty.maybe_defined().is_none() || !subscripts.maybe_undefined();
     let var = flow.fresh();
     let mut cases = vec![];
-    for (undefined, defined) in once(("0", "1")).chain(maybe_subscript.then_some(("10", "11"))) {
-        if new_ty.maybe_undefined() {
+    let nodes = subscripts.maybe_defined().map(|_| ("10", "11", valueless));
+    for (undefined, defined, known) in once(("0", "1", true)).chain(nodes) {
+        if known && new_ty.maybe_undefined() {
             cases.push((undefined, MaybeTy::Undefined));
         }
         if let Some(ty) = new_ty.maybe_defined() {
