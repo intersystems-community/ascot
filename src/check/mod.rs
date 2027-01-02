@@ -5136,7 +5136,7 @@ pub(crate) fn check_cls(
                 };
                 diagnostics.push(kind.at(written.range).into());
             }
-            let class = |name: &str| Ty::OREF(ClsOrIns::Ins(ClassTy::from(name.to_string())));
+            let class = |name: &str| Ty::OREF(ClassTy::from(name.to_string()));
             if let MemberKindSpecificDetails::Projection = &member.kind
                 && (env.base)
                     .is_class_or_subclass(&class(&name), &class("%Projection.AbstractProjection"))
