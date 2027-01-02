@@ -1955,13 +1955,12 @@ impl CheckCommandInner for cos::Command {
             cos::Command::JS(cos::JSCommand { content, .. }) => {
                 check_embedded_expressions(flow, &content.print())
             }
-            // An `Else` not following a line-level `If` is likewise undocumented and unmodeled:
-            // its line is skipped with a hint, and checking goes on.
-            // Measured: IRIS refuses an `ElseIf` there (#1026), so it has nothing to forget.
             cos::Command::ElseIf(..) => {
-                flow.add_soft_diagnostic(unimplemented("Stand-alone ElseIf Command"));
+                flow.add_soft_diagnostic(TypeErrorKind::ElseIfWithoutIf.into());
                 Ok(())
             }
+            // An `Else` not following a line-level `If` is likewise undocumented and unmodeled:
+            // its line is skipped with a hint, and checking goes on.
             cos::Command::Else(..) => {
                 flow.add_soft_diagnostic(unimplemented("Stand-alone Else Command"));
                 flow.forget_all()

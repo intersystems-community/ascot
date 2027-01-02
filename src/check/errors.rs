@@ -3358,11 +3358,11 @@ type_error_kinds! {
     #[message = "The callee's public list names '{name}', which is private here"]
     RequirePrivateVariable { name: String },
     /// ascot does not check this construct, though IRIS compiles it. ascot skips an argumentless
-    /// `Do` and its dotted block, then checks what follows. It likewise skips an `Else` or `ElseIf`
-    /// not directly after an `If`, such as one after a dotted `Do` block. A `Goto` with no argument
-    /// or several, a `Break` with one, or a `Kill` of a macro ends the method's or label's
-    /// checking. So does a `#Dim` as `List Of` or `Array Of`, or `##quoteExp(...)`. A `Do` of a
-    /// label or an `If` block is checked.
+    /// `Do` and its dotted block, then checks what follows. It likewise skips an `Else` not directly
+    /// after an `If`, such as one after a dotted `Do` block. A `Goto` with no argument or several,
+    /// a `Break` with one, or a `Kill` of a macro ends the method's or label's checking. So does a
+    /// `#Dim` as `List Of` or `Array Of`, or `##quoteExp(...)`. A `Do` of a label or an `If` block
+    /// is checked.
     ///
     /// ```objectscript compiles
     /// ROUTINE Demo.Unimplemented
@@ -3377,6 +3377,21 @@ type_error_kinds! {
     #[severity = Information]
     #[message = "Type checking not implemented for '{what}'"]
     Unimplemented { what: String },
+    /// An `ElseIf` continues only an `If` whose block is in braces. Here it starts a line, follows
+    /// another command, or follows an `If` that takes commands on its line. IRIS refuses to compile
+    /// it (`#1026: Invalid command : 'ElseIf'`). Put the `If`'s commands in braces.
+    ///
+    /// ```objectscript
+    /// ROUTINE Demo.ElseIfWithoutIf
+    /// Main(count)
+    ///     If count < 1 Write "none", !
+    ///     ElseIf count = 1 { Write "one", ! } //! A5648
+    ///     Quit
+    /// ```
+    #[code = "A5648"]
+    #[severity = Error]
+    #[message = "ElseIf without a preceding If"]
+    ElseIfWithoutIf,
     /// A method uses a macro that another method's body `#define`s. IRIS compiles a class's methods
     /// into one routine in name order, and a `#define` holds for the rest of the routine. In a
     /// method that sorts before the defining one, the macro is undefined, and IRIS refuses to

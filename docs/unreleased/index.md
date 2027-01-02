@@ -45,6 +45,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A5431](A5431.md) | A Caché Direct callback raises `<_CALLBACK SYNTAX>`: IRIS has no client to call |
 | [A5491](A5491.md) | A relationship's class must be persistent, and '{cls}' has class type {class_type}, which IRIS refuses (ERROR #{error}) |
 | [A5523](A5523.md) | Too many arguments: the callee takes {takes} |
+| [A5648](A5648.md) | ElseIf without a preceding If |
 | [A5789](A5789.md) | CONTINUE is not within a loop |
 | [A5967](A5967.md) | {source} is incompatible with {target} |
 | [A6071](A6071.md) | Wrong number of arguments: '{name}' takes {takes}; the statement fails when it runs |

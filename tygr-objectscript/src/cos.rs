@@ -1527,12 +1527,43 @@ pub enum KillArgument {
     Except(Paren<VecSep<Ranged<SetTarget>, CommaSep<MGap>>>),
 }
 
-#[derive(Grammar)]
-#[tygr(inline)]
+#[derive(Parse)]
+#[tygr(inline, try_from_infallible = IfBranchesSource)]
 pub struct IfBranches {
     pub thn: Ranged<Block>,
     pub eifs: Vec<LGapX<ElseIfBranch>>,
     pub els: Option<LGapX<ElseBranch>>,
+}
+
+// Measured: only a block in braces is continued by an `ElseIf`; after commands on the `If`'s line,
+// IRIS refuses one (#1026).
+#[derive(Grammar)]
+#[tygr(inline)]
+pub enum IfBranchesSource {
+    Braces(
+        Ranged<CurryBlock>,
+        Vec<LGapX<ElseIfBranch>>,
+        Option<LGapX<ElseBranch>>,
+    ),
+    Line(Ranged<Block>, Option<LGapX<ElseBranch>>),
+}
+
+impl Print for IfBranches {
+    fn print_to(&self, buf: &mut String) {
+        self.thn.print_to(buf);
+        self.eifs.print_to(buf);
+        self.els.print_to(buf);
+    }
+}
+
+impl From<IfBranchesSource> for IfBranches {
+    fn from(source: IfBranchesSource) -> Self {
+        let (thn, eifs, els) = match source {
+            IfBranchesSource::Braces(thn, eifs, els) => (thn.map(Block::Curry), eifs, els),
+            IfBranchesSource::Line(thn, els) => (thn, vec![], els),
+        };
+        IfBranches { thn, eifs, els }
+    }
 }
 
 #[derive(Grammar)]
