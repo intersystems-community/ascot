@@ -693,7 +693,7 @@ fn check_block_body<'a>(
         Some((cos::RoutineElement::Subroutine(_), d)) => env.label_entry(&d.name.it),
         _ => None,
     };
-    flow.tail_call(first.map(|first| &first.output), flow.range())?;
+    flow.tail_call(first, flow.range())?;
     // The labels read the body's variables from their own flows, so the deferred
     // "never read"/"never assigned" reports for the main body can't be trusted.
     flow.mark_incomplete();
@@ -850,17 +850,19 @@ fn check_label_body<'a>(
         if let (Some(output), Some(next)) = (entry.output.get(), next) {
             let _ = next.output.set(output.clone());
         }
+        if let Some(next) = next.filter(|_| entry.elsewhere.get()) {
+            next.elsewhere.set(true);
+        }
         return Ok(vec![]);
     };
-    let output = entry.output.get_or_init(Default::default);
     let effects = Flow::with_label(
         env,
         range,
         details.args(),
-        output.clone(),
+        Some(entry),
         env.take_trap_join(&details.name.it),
         sub,
-        next.map(|next| &next.output),
+        next,
     )?;
     if entry.nested {
         env.record_label_writes(&details.name.it, effects.writes);
@@ -1180,6 +1182,9 @@ fn check_goto_case<'a>(
         match target.as_variable() {
             Some(label) => {
                 let range = env.range(target);
+                if let Some(entry) = env.label_entry(&label.print()) {
+                    flow.run_into(entry);
+                }
                 call_label(
                     env,
                     flow,
@@ -1404,10 +1409,11 @@ impl CheckCommandInner for cos::Command {
                                                 .into());
                                             }
                                             // A nested label reached by Goto returns for the body.
-                                            if let Some(entry) = env.label_entry(&label)
-                                                && entry.nested
-                                            {
-                                                flow.share_output(&entry.output);
+                                            if let Some(entry) = env.label_entry(&label) {
+                                                if entry.nested {
+                                                    flow.share_output(&entry.output);
+                                                }
+                                                flow.run_into(entry);
                                             }
                                         }
                                         let _ =
@@ -1563,6 +1569,9 @@ impl CheckCommandInner for cos::Command {
                                             "ERROR #1032; only $ESTACK, $ETRAP, $NAMESPACE and $ROLES can be NEWed",
                                             env.range(target),
                                         );
+                                    }
+                                    if let SpecialVariable::NAMESPACE(_) = special.deref().deref() {
+                                        flow.restore_namespace()?;
                                     }
                                 }
                                 cos::NewArgument::Single(cos::AllowMacro::Plain(
@@ -1792,7 +1801,11 @@ impl CheckCommandInner for cos::Command {
                 })
             }
             cos::Command::ZNspace(cos::ZNspaceCommand { pc, e, .. }) => {
-                check_pc(pc, env, flow, |flow| e.inner_check(env, flow))
+                check_pc(pc, env, flow, |flow| {
+                    let name = e.to_ranged_power_ty(env, flow)?;
+                    ranged_quasi_ty_to_ty(env, flow, &name, Some(&|| e.print()))?;
+                    flow.switch_namespace(&name)
+                })
             }
             cos::Command::Job(cos::JobCommand { pc, args, .. }) => {
                 check_pc(pc, env, flow, |flow| {
@@ -1887,7 +1900,9 @@ impl CheckCommandInner for cos::Command {
                                     check_xecute_params(env, flow, params)?;
                                 }
                             }
-                            flow.read_write_publics(true)
+                            flow.read_write_publics(true)?;
+                            // Measured: a switch the code makes outlasts it.
+                            flow.switch_namespace(&Ty::Any.into())
                         })?;
                     }
                     Ok(())
@@ -2658,6 +2673,12 @@ impl CheckCommandInner for cos::SetArgument {
                     let context = "a multiple Set target";
                     not_allowed_in(env, "$ZTRAP", context, "<UNIMPLEMENTED>", target_range);
                 }
+                SetTarget::Special(var)
+                    if let SpecialVariable::NAMESPACE(_) | SpecialVariable::ZNSPACE(_) =
+                        var.deref() =>
+                {
+                    flow.switch_namespace(&ty)?;
+                }
                 SetTarget::Special(special) => {
                     let literal = cos::OSString::parse(&self.value.print()).is_ok();
                     check_trap_set(env, flow, special, &ty, literal, env.range(&self.value))?;
@@ -2928,7 +2949,7 @@ fn check_ztrap_value<'a>(
             refused_in_block(env, "A routine-qualified trap label", "ERROR #1058", range)
         }
         (label, Some(routine)) => {
-            resolve_label_soft(env, label, routine, range)?;
+            resolve_label_soft(env, flow, label, routine, range)?;
         }
         (Some(label), None) => arm_handler(env, flow, TrapVar::ZTrap, label, range)?,
         (None, None) => cannot_find_label(env, text.to_string(), range),
@@ -3196,15 +3217,18 @@ impl TryFrom<&cos::Operator> for TermOp {
 // `lhs op rhs` as a term over one variable's quasity, when one side is a constant and the other
 // such a term: the shape a condition refines a flow on.
 fn related(lhs: &PowerTy, op: TermOp, rhs: &PowerTy) -> Option<PowerTy> {
+    let as_term = |ty: &PowerTy| match ty {
+        PowerTy::Term { target, term } => Some((*target, term.clone())),
+        PowerTy::Namespace(var, _) => Some((*var, Term::Target)),
+        _ => None,
+    };
     let (target, term) = match (lhs, rhs) {
-        (c, PowerTy::Term { target, term }) if let Some(c) = c.as_const() => (
-            *target,
-            Term::infix(Term::Const(c.clone()), op, term.clone()),
-        ),
-        (PowerTy::Term { target, term }, c) if let Some(c) = c.as_const() => (
-            *target,
-            Term::infix(term.clone(), op, Term::Const(c.clone())),
-        ),
+        (c, term) if let (Some(c), Some((target, term))) = (c.as_const(), as_term(term)) => {
+            (target, Term::infix(Term::Const(c.clone()), op, term))
+        }
+        (term, c) if let (Some(c), Some((target, term))) = (c.as_const(), as_term(term)) => {
+            (target, Term::infix(term, op, Term::Const(c.clone())))
+        }
         _ => return None,
     };
     Some(PowerTy::Term { target, term })
@@ -3430,16 +3454,27 @@ fn parameter_receiver<'a>(
                 false => "User.",
             };
             let cls = ClassTy::from(format!("{package}{name}"));
-            if env.class_exists(&cls.name) {
-                env.named_class(&cls.name, range);
-                Ok(Ty::OREF(ClsOrIns::Cls(cls)))
-            } else {
-                let cls = cls.name;
-                env.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
-                Ok(Ty::Any)
+            let ty = class_where_run(env, flow, ClsOrIns::Cls(cls), range);
+            if let Ty::OREF(cls) = &ty {
+                env.named_class(cls.name(), range);
             }
+            Ok(ty)
         }
         _ => flow.with_range(range, |flow| flow.value(&value, || base.print())),
+    }
+}
+
+// The type of `obj`, a class that code names where it runs: untyped when there is no such class,
+// reported at `range`, and in a namespace that is not the environment's.
+fn class_where_run(env: &CodeEnv, flow: &Flow, obj: ClsOrIns, range: bindings::Range) -> Ty {
+    if !flow.resolves(obj.name()) {
+        Ty::Any
+    } else if env.class_exists(obj.name()) {
+        Ty::OREF(obj)
+    } else {
+        let cls = obj.name().to_string();
+        env.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
+        Ty::Any
     }
 }
 
@@ -4220,6 +4255,9 @@ impl CheckExprInner for SpecialVariable {
                 }
                 .into())
             }
+            SpecialVariable::NAMESPACE(_) | SpecialVariable::ZNSPACE(_) => {
+                Ok(flow.read_namespace())
+            }
             _ => Ok(Ty::Any.into()),
         }
     }
@@ -4297,12 +4335,7 @@ impl CheckExprInner for AtomicExpr {
                         ClsOrIns::Ins(cls)
                     }
                 };
-                if !env.class_exists(obj.name()) {
-                    let cls = obj.name().to_string();
-                    flow.add_soft_diagnostic(TypeErrorKind::CannotFindClass { cls }.into());
-                    return Ok(Ty::Any.into());
-                }
-                Ok(PowerTy::plain(Ty::OREF(obj)))
+                Ok(class_where_run(env, flow, obj, flow.range()).into())
             }
             AtomicExpr::Member { member, args } => {
                 defined(check_own_member(member.deref(), args.as_ref(), env, flow)?)
@@ -4384,7 +4417,7 @@ fn call_label<'a>(
             .as_deref()
             .and_then(|label| env.label_entry(label))
             .is_some_and(|entry| entry.nested);
-    let proc = resolve_label_soft(env, label.clone(), routine, range)?;
+    let proc = resolve_label_soft(env, flow, label.clone(), routine, range)?;
     // `label+n` enters the procedure part-way, where its formal list no longer applies, and which
     // line that is depends on the compiled routine: the label is confirmed, the rest is untyped.
     // A procedure block's lines only its label enters: IRIS raises <NOLINE> when the call runs.
@@ -4441,11 +4474,14 @@ fn call_label<'a>(
 // reach: say why, and leave the reference untyped.
 fn resolve_label_soft(
     env: &CodeEnv<'_>,
+    flow: &Flow<'_>,
     label: Option<String>,
     routine: Option<String>,
     range: bindings::Range,
 ) -> Result<TyProcedureOrAny, QuasiTypeError> {
+    let elsewhere = (routine.as_deref()).is_some_and(|routine| !flow.resolves(routine));
     let proc = match env.resolve_label(label, routine) {
+        _ if elsewhere => TyProcedureOrAny::Any,
         Err(
             err @ QuasiTypeError::WithoutRange(
                 TypeErrorKind::CannotFindLabel { .. }
@@ -4753,8 +4789,7 @@ fn check_loose_lines(
     next: Option<&env::LabelEntry>,
 ) -> Option<bindings::Diagnostic> {
     let range = body_end_range(env, lines)?;
-    let next = next.map(|next| &next.output);
-    match Flow::with_label(env, range, vec![], Default::default(), None, lines, next) {
+    match Flow::with_label(env, range, vec![], None, None, lines, next) {
         Ok(effects) => {
             if let Some(hint) = creates_hint(range.start, effects.creates) {
                 env.hint(hint);

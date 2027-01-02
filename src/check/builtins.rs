@@ -715,6 +715,9 @@ impl CheckExprInner for cos::FunctionCall {
                 let params = each_arg(params).map(|param| (&**param, env.range(param)));
                 check_xecute_params(env, flow, params)?;
                 flow.read_write_publics(false)?;
+                if flow.is_live() {
+                    flow.switch_namespace(&Ty::Any.into())?;
+                }
                 Ok(Ty::Any.into())
             }
             FunctionCall::Compile { args, .. } => check_compile(env, flow, args),
@@ -1155,6 +1158,7 @@ fn named_member<'a>(
         (Some(expr), true) => {
             expr.to_ty(env, flow)?;
             let cls = string_literal(expr).map(|cls| (**env).qualify_class_name(&cls, None));
+            let cls = cls.filter(|cls| flow.resolves(cls));
             let cls = cls.filter(|cls| env.named_class(cls, env.range(receiver)).is_some());
             cls.map(|cls| as_class(&cls))
         }
@@ -1463,7 +1467,7 @@ fn check_zu_args<'a>(
         };
         env.add_soft_error(kind.into(), env.range(kw));
     }
-    for arg in args.items(env) {
+    for (i, arg) in args.items(env).enumerate() {
         let Some(fun_arg) = arg.deref() else { continue };
         match fun_arg {
             cos::FunArg::ColonNormal(ec) => {
@@ -1474,7 +1478,12 @@ fn check_zu_args<'a>(
                 let _ = e.to_ty(env, flow)?;
             }
             cos::FunArg::Normal { expr, .. } => {
-                let _ = arg.as_ref().map(|_| expr).to_ty(env, flow)?;
+                let ty = arg.as_ref().map(|_| expr).to_ranged_power_ty(env, flow)?;
+                ranged_quasi_ty_to_ty(env, flow, &ty, Some(&|| expr.print()))?;
+                // Measured: `$ZU(5, name)` switches wherever it is evaluated; `$ZU(5)` reads.
+                if literals == [5] && (i, args.items.len()) == (1, 2) {
+                    flow.switch_namespace(&ty)?;
+                }
             }
             cos::FunArg::Star { md, .. } => {
                 if let Some(md) = md {

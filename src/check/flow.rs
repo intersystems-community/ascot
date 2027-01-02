@@ -1,5 +1,5 @@
 //! Flow-sensitive state for one code block: which local variables are defined on the current
-//! path, with what type, and whether they have been read yet.
+//! path, with what type, and whether they have been read yet; and the namespace the path is in.
 //!
 //! `Flow` is forked at `If`/`Else`, loops, `Try`/`Catch` and `Quit`/`Return`, and the branches
 //! are merged back with `merge_bindings`. That merge is where "may be undefined", "assigned
@@ -172,7 +172,7 @@ impl Traps {
         undeclared: &Binding,
     ) -> Result<(), QuasiTypeError> {
         match self.joins.get_mut(&label) {
-            Some(mine) => mine.bindings.merge(Some(join.bindings), env, undeclared),
+            Some(mine) => (mine.bindings.merge(Some(join.bindings), env, undeclared)).map(drop),
             None => {
                 self.joins.insert(label, join);
                 Ok(())
@@ -185,6 +185,54 @@ impl Traps {
 pub(crate) struct Join {
     var: TrapVar,
     bindings: Bindings,
+}
+
+// The namespace a path runs in: the one its body was entered in, or one switched to.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IrisNamespace {
+    #[default]
+    Entry,
+    // Still the one on entry, which a condition on `$NAMESPACE` says has this name.
+    EntryNamed(String),
+    Named(String),
+    Unknown,
+}
+
+impl IrisNamespace {
+    // The namespace `name`: where the body was entered when that is the environment's own.
+    // Measured: IRIS upper-cases the name.
+    fn named(name: String, env: &WorkspaceEnv<'_>) -> Self {
+        let name = name.to_uppercase();
+        let entry = (env.workspace.iris.as_ref()).and_then(|iris| iris.default_namespace());
+        if entry.is_some_and(|entry| entry.to_uppercase() == name) {
+            IrisNamespace::Entry
+        } else {
+            IrisNamespace::Named(name)
+        }
+    }
+
+    // The namespace where a path in `self` and one in `that` meet; `None` when they differ.
+    fn join(&self, that: &Self) -> Option<Self> {
+        use IrisNamespace::*;
+        match (self, that) {
+            (Unknown, _) | (_, Unknown) => Some(Unknown),
+            (EntryNamed(entry), Named(name)) | (Named(name), EntryNamed(entry)) => {
+                (entry == name).then(|| Named(name.clone()))
+            }
+            (Entry | EntryNamed(_), Entry | EntryNamed(_)) if self != that => Some(Entry),
+            _ => (self == that).then(|| self.clone()),
+        }
+    }
+}
+
+impl std::fmt::Display for IrisNamespace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IrisNamespace::Entry | IrisNamespace::EntryNamed(_) => write!(f, "the one on entry"),
+            IrisNamespace::Named(name) => write!(f, "'{name}'"),
+            IrisNamespace::Unknown => write!(f, "an unknown one"),
+        }
+    }
 }
 
 // The life time 'a is for the entire code block (i.e., method body or a stand-alone expression)
@@ -278,18 +326,20 @@ impl<'a> Flow<'a> {
         }
     }
 
-    // A label, held to `output` (see `LabelEntry::output`); an error handler starts from `join`,
-    // the states it can be entered from (see `Traps`). Its `body` falls through to `next`.
-    // Returns what it creates.
+    // The label `entry`, held to its output (see `LabelEntry::output`), or lines under no label;
+    // an error handler starts from `join`, the states it can be entered from (see `Traps`). Its
+    // `body` falls through to `next`. Returns what it creates.
     pub(crate) fn with_label(
         env: &'a CodeEnv<'a>,
         range: bindings::Range,
         args: Vec<WithRange<FormalArg>>,
-        output: OutputCell,
+        entry: Option<&LabelEntry>,
         mut join: Option<Join>,
         body: &impl CheckCommand,
-        next: Option<&OnceCell<OutputCell>>,
+        next: Option<&LabelEntry>,
     ) -> Result<Effects, TypeError> {
+        let output = entry.map(|entry| entry.output.get_or_init(Default::default).clone());
+        let elsewhere = entry.is_some_and(|entry| entry.elsewhere.get());
         // Another label of the block runs under the trap too, and its state is not in `join`.
         if let Some(join) = &mut join
             && !env.only_label()
@@ -297,11 +347,15 @@ impl<'a> Flow<'a> {
             join.bindings.widen(env);
         }
         let handler = |flow: &mut Self| {
+            if let (true, Some(bindings)) = (elsewhere, &mut flow.bindings) {
+                bindings.namespace = IrisNamespace::Unknown;
+            }
             let checked = body.check(env, flow);
             env.deposit_traps(flow.take_traps());
             checked?;
             flow.tail_call(next, range)
         };
+        let output = output.unwrap_or_default();
         Self::run(env, range, args, None, output, join, handler, false, false)
     }
 
@@ -333,12 +387,19 @@ impl<'a> Flow<'a> {
         }
     }
 
+    // This path goes on at `label`, whose own check starts in the namespace of entry.
+    pub(crate) fn run_into(&self, label: &LabelEntry) {
+        if !self.in_entry() {
+            label.elsewhere.set(true);
+        }
+    }
+
     // Falling off the end of a body is a tail call of the label that follows it: that label
     // returns for this body, and reads what it assigned (so the deferred "never read" reports
     // can't be trusted). With nothing to run into, that's worth a word.
     pub(crate) fn tail_call(
         &mut self,
-        next: Option<&OnceCell<OutputCell>>,
+        next: Option<&LabelEntry>,
         range: bindings::Range,
     ) -> Result<(), TypeError> {
         if self.bindings.is_none() {
@@ -346,7 +407,8 @@ impl<'a> Flow<'a> {
         }
         match next {
             Some(next) => {
-                self.share_output(next);
+                self.share_output(&next.output);
+                self.run_into(next);
                 self.mark_incomplete();
             }
             None if self.bindings.as_ref().is_some_and(|it| it.unseen) => {}
@@ -492,7 +554,7 @@ impl<'a> Flow<'a> {
             None => (
                 Bindings {
                     bindings,
-                    unseen: false,
+                    ..Bindings::default()
                 },
                 Traps::default(),
             ),
@@ -715,11 +777,12 @@ impl<'a> Flow<'a> {
         match &condition_ty {
             PowerTy::Term { target, term } => {
                 let mut false_branch = self.split();
+                let env = self.shared.env;
                 if let Some(bindings) = &mut self.bindings {
-                    bindings.refine_on_prop(*target, term);
+                    bindings.refine_on_prop(*target, term, env);
                 }
                 if let Some(bindings) = &mut false_branch.bindings {
-                    bindings.refine_on_prop(*target, &term.clone().negate());
+                    bindings.refine_on_prop(*target, &term.clone().negate(), env);
                 }
                 false_branch
             }
@@ -752,12 +815,14 @@ impl<'a> Flow<'a> {
     fn merge_bindings(&mut self, that: Option<Bindings>) -> Result<(), QuasiTypeError> {
         let undeclared = self.undeclared();
         match &mut self.bindings {
-            Some(this) => this.merge(that, self.shared.env, &undeclared),
-            None => {
-                self.bindings = that;
-                Ok(())
+            Some(this) => {
+                if let Some([one, other]) = this.merge(that, self.shared.env, &undeclared)? {
+                    self.add_soft_diagnostic(TypeErrorKind::NamespacesJoin { one, other }.into());
+                }
             }
+            None => self.bindings = that,
         }
+        Ok(())
     }
 
     pub(crate) fn merge(&mut self, them: Self) -> Result<(), QuasiTypeError> {
@@ -821,6 +886,7 @@ impl<'a> Flow<'a> {
             self.bindings = None;
             return Ok(());
         }
+        self.leave_frame(range);
         // A lazily-established kind uses `%Any`: we only need every branch to agree on
         // *whether* a value comes back, not on one exact type.
         let established = (self.shared.output.borrow_mut())
@@ -851,6 +917,16 @@ impl<'a> Flow<'a> {
         checked.map_err(|err| err.into_error(|| range))
     }
 
+    // The frame ends at `range`, by a return or an error that nothing in the body catches. Measured:
+    // either way the caller goes on in the namespace of this moment unless `New $NAMESPACE` ran.
+    fn leave_frame(&self, range: bindings::Range) {
+        let leaves = |it: &Bindings| it.restored.as_ref().unwrap_or(&it.namespace).clone();
+        if let Some(IrisNamespace::Named(namespace)) = self.bindings.as_ref().map(leaves) {
+            let kind = TypeErrorKind::ReturnsElsewhere { namespace };
+            self.add_soft_diagnostic(kind.at(range).into());
+        }
+    }
+
     // Whether a path still runs here: a `Quit`, `Return` or `Throw` on every way in ends it.
     pub(crate) fn is_live(&self) -> bool {
         self.bindings.is_some()
@@ -870,6 +946,9 @@ impl<'a> Flow<'a> {
             && !in_try
         {
             self.add_soft_diagnostic(TypeErrorKind::TrapReenters { var: var.name() }.into());
+        }
+        if !in_try && !matches!(self.traps.active, Some((_, Some(_)))) {
+            self.leave_frame(self.current_range);
         }
         Ok(self.handle_void()?)
     }
@@ -923,6 +1002,7 @@ impl<'a> Flow<'a> {
         };
         join.bindings
             .merge(self.bindings.clone(), self.shared.env, &undeclared)
+            .map(drop)
     }
 
     // The handlers this body armed, each with its join, for `CodeEnv::deposit_traps`.
@@ -1025,6 +1105,60 @@ impl<'a> Flow<'a> {
         }
         self.new_all = true;
         Ok(())
+    }
+
+    // A switch to the namespace `name`. Measured: an empty one switches nowhere.
+    pub(crate) fn switch_namespace(&mut self, name: &PowerTy) -> Result<(), QuasiTypeError> {
+        use IrisNamespace::*;
+        let env = self.shared.env;
+        let namespace = match (name, name.as_const().map(Const::as_string)) {
+            (PowerTy::Namespace(_, saved), _) => saved.clone(),
+            (_, Some(name)) if name.is_empty() => return Ok(()),
+            (_, Some(name)) => IrisNamespace::named(name, env),
+            (_, None) => Unknown,
+        };
+        let bindings = self.bindings()?;
+        match (&bindings.namespace, &namespace) {
+            (EntryNamed(entry), Named(name)) if entry == name => {}
+            _ => (bindings.namespace, bindings.namespace_var) = (namespace, None),
+        }
+        // An error later in the command is raised in this namespace.
+        self.step_traps()
+    }
+
+    // `$NAMESPACE` read: the name of the namespace this path is in.
+    pub(crate) fn read_namespace(&mut self) -> PowerTy {
+        let var = (self.bindings.as_ref()).and_then(|bindings| bindings.namespace_var);
+        let var = var.unwrap_or_else(|| self.fresh());
+        match &mut self.bindings {
+            Some(bindings) => {
+                bindings.namespace_var = Some(var);
+                PowerTy::Namespace(var, bindings.namespace.clone())
+            }
+            None => Ty::Any.into(),
+        }
+    }
+
+    // `New $NAMESPACE`. Measured: the exit of the frame restores the namespace of this moment,
+    // not of a later `New $NAMESPACE` in the frame; a bare `New` restores nothing.
+    pub(crate) fn restore_namespace(&mut self) -> Result<(), QuasiTypeError> {
+        let bindings = self.bindings()?;
+        let namespace = bindings.namespace.clone();
+        bindings.restored.get_or_insert(namespace);
+        Ok(())
+    }
+
+    // Whether this path is in the namespace the body was entered in, the environment's.
+    pub(crate) fn in_entry(&self) -> bool {
+        use IrisNamespace::*;
+        let entry = |bindings: &Bindings| matches!(bindings.namespace, Entry | EntryNamed(_));
+        self.bindings.as_ref().is_none_or(entry)
+    }
+
+    // Whether `name`, a class or routine named in code, is the environment's: a `%` one is in
+    // every namespace (measured), another only where the body was entered.
+    pub(crate) fn resolves(&self, name: &str) -> bool {
+        name.starts_with('%') || self.in_entry()
     }
 
     pub(crate) fn invalidate_all(&mut self) -> Result<(), QuasiTypeError> {
@@ -1514,6 +1648,11 @@ pub struct Bindings {
     bindings: HashMap<String, Binding>,
     // Past a loop that was not checked, which may have set a name that is not bound here.
     unseen: bool,
+    namespace: IrisNamespace,
+    // What the exit of the frame restores, once a `New $NAMESPACE` ran.
+    restored: Option<IrisNamespace>,
+    // The variable that stands for the name of `namespace`, once `$NAMESPACE` was read in it.
+    namespace_var: Option<u32>,
 }
 
 impl Bindings {
@@ -1544,14 +1683,15 @@ impl Bindings {
     }
 
     // Merges another path's state in: a name bound on one side only is undeclared on the other.
+    // Returns the two namespaces, in one order, when the paths are known to be in different ones.
     fn merge(
         &mut self,
         that: Option<Bindings>,
         env: &WorkspaceEnv<'_>,
         undeclared: &Binding,
-    ) -> Result<(), QuasiTypeError> {
+    ) -> Result<Option<[IrisNamespace; 2]>, QuasiTypeError> {
         let Some(mut that) = that else {
-            return Ok(());
+            return Ok(None);
         };
         // Sorted, so which inconsistent declaration is reported first doesn't depend on hash order.
         let all_names: BTreeSet<String> = self
@@ -1569,12 +1709,38 @@ impl Bindings {
             self.bindings.insert(name, merged);
         }
         self.unseen |= that.unseen;
-        Ok(())
+        self.restored = match (&self.restored, &that.restored) {
+            (None, None) => None,
+            (Some(this), Some(that)) => Some(this.join(that).unwrap_or(IrisNamespace::Unknown)),
+            _ => Some(IrisNamespace::Unknown),
+        };
+        if self.namespace_var != that.namespace_var {
+            self.namespace_var = None;
+        }
+        let joined = self.namespace.join(&that.namespace);
+        let differ = joined.is_none().then(|| {
+            let mut differ = [self.namespace.clone(), that.namespace];
+            differ.sort();
+            differ
+        });
+        self.namespace = joined.unwrap_or(IrisNamespace::Unknown);
+        Ok(differ)
     }
 
-    fn refine_on_prop(&mut self, target: u32, term: &Term) {
+    fn refine_on_prop(&mut self, target: u32, term: &Term, env: &WorkspaceEnv<'_>) {
         for binding in self.bindings.values_mut() {
             binding.assigned = binding.assigned.clone().refine_on_prop(target, term);
+        }
+        if self.namespace_var == Some(target)
+            && let Some(name) = term.equal_to()
+        {
+            use IrisNamespace::*;
+            let named = IrisNamespace::named(name.as_string(), env);
+            self.namespace = match (std::mem::take(&mut self.namespace), named) {
+                (switched @ Named(_), _) => switched,
+                (Entry | EntryNamed(_), Named(name)) => EntryNamed(name),
+                (_, named) => named,
+            };
         }
     }
 }

@@ -977,7 +977,10 @@ impl Resolver for Checker<'_, '_> {
 }
 
 pub(in crate::check) fn check(code: &CodeEnv<'_>, flow: &mut Flow<'_>, statement: &SQL) -> Hosts {
-    super::analyze(&statement.clone().desugar(), Some(&Checker { code, flow }))
+    // Measured: a statement finds its tables in the namespace it runs in.
+    let check = flow.in_entry().then_some(Checker { code, flow });
+    let check = check.as_ref().map(|check| check as &dyn Resolver);
+    super::analyze(&statement.clone().desugar(), check)
 }
 
 // The nearest of the workspace's tables or stored procedures to a name that is not found: of the

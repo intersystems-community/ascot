@@ -278,6 +278,10 @@ pub trait IrisContext: Send + Sync {
     // The full text of `name.inc`, code included.
     fn get_inc(&self, name: &str) -> Result<Option<bindings::Source>, String>;
     fn get_rtn(&self, name: &str) -> Result<Option<bindings::RoutineInfo>, String>;
+    /// The name of the namespace the context describes, when it has one.
+    fn default_namespace(&self) -> Option<String> {
+        None
+    }
     /// Whether the classes come with their SQL names (`SqlTableName`, `SqlFieldName`, `SqlProc`,
     /// ...), which a declaration file from before 1.1 leaves out.
     fn sql_names_declared(&self) -> bool {
@@ -325,6 +329,10 @@ impl<T: IrisContext + ?Sized> IrisContext for std::sync::Arc<T> {
 
     fn get_rtn(&self, name: &str) -> Result<Option<bindings::RoutineInfo>, String> {
         (**self).get_rtn(name)
+    }
+
+    fn default_namespace(&self) -> Option<String> {
+        (**self).default_namespace()
     }
 
     fn sql_names_declared(&self) -> bool {
@@ -1142,6 +1150,15 @@ impl Chain {
 impl IrisContext for Chain {
     fn get_cls(&self, cls: &str) -> Result<Option<crate::bindings::ClassInfo>, String> {
         self.first(|source| source.get_cls(cls))
+    }
+
+    // Sources of different namespaces describe none.
+    fn default_namespace(&self) -> Option<String> {
+        let mut names = self.0.iter().map(|source| source.default_namespace());
+        let first = names.next()??;
+        names
+            .all(|name| name.as_ref() == Some(&first))
+            .then_some(first)
     }
 
     fn sql_names_declared(&self) -> bool {

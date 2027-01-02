@@ -2128,6 +2128,7 @@ impl ClassDocument {
                             next: None,
                             nested: false,
                             output: OnceCell::new(),
+                            elsewhere: Default::default(),
                         },
                     )),
                     TyProcedureOrAny::Any => None,
@@ -2268,6 +2269,8 @@ pub struct LabelEntry {
     // before it's when that one falls through, else its own when checked. A nested label only
     // `Do`ne, or reached by an error trap, returns for its caller, so nothing is assumed of it.
     pub output: OnceCell<OutputCell>,
+    // A path runs into it, by a `Goto` or from the label before it, after a namespace switch.
+    pub elsewhere: Cell<bool>,
 }
 
 // `labels` in source order, each flagged when it's a procedure block.
@@ -2286,6 +2289,7 @@ pub(crate) fn scoped_labels(uri: &str, labels: &[(&RoutineElementDetails, bool)]
                 nested: false,
                 next,
                 output: OnceCell::new(),
+                elsewhere: Default::default(),
             };
             (details.name.it.clone(), entry)
         })

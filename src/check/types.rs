@@ -14,6 +14,7 @@ use std::sync::Arc;
 use tygr::{Parse, Print};
 
 use crate::bindings::{self, CollectionKind, RefMode};
+use crate::check::flow::IrisNamespace;
 use crate::check::{WorkspaceEnv, errors::*};
 use crate::cos::{self, CallType, Formal, PropertyType, Type, TypeParamList};
 use crate::details::{ParameterDetails, WithRange};
@@ -196,17 +197,18 @@ impl Term {
         self.eval(val).is_none_or(|c| c.truthy())
     }
 
-    fn exact(&self) -> bool {
+    // The constant the term says the target equals.
+    pub(crate) fn equal_to(&self) -> Option<&Const> {
         match self {
             Term::Infix {
                 l,
                 o: TermOp::Eq,
                 r,
-            } => matches!(
-                (l.deref(), r.deref()),
-                (Term::Target, Term::Const(_)) | (Term::Const(_), Term::Target)
-            ),
-            _ => false,
+            } => match (l.deref(), r.deref()) {
+                (Term::Target, Term::Const(c)) | (Term::Const(c), Term::Target) => Some(c),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -324,6 +326,9 @@ pub enum PowerTy {
     OneOf(Vec<Const>),
     // A `%List` with no null element, as `$LISTBUILD(1, 2)` builds; a declared one never is.
     NullFreeList,
+    // The name of this namespace, as `$NAMESPACE` gave it, and the variable that stands for it: a
+    // string, which only a namespace switch and a comparison take for more.
+    Namespace(u32, IrisNamespace),
     Term {
         target: u32,
         term: Term,
@@ -420,6 +425,7 @@ impl PowerTy {
                 _ => "%DataType",
             })),
             PowerTy::NullFreeList => MaybeTy::Plain(Ty::from("%List")),
+            PowerTy::Namespace(..) => MaybeTy::Plain(Ty::from("%String")),
         }
     }
 
@@ -437,7 +443,7 @@ impl PowerTy {
                 cases.retain(|(val, _)| term.filter(&Const::String(val.to_string())));
                 // A target with a "0" case is a number, and 0 is the only number that is false.
                 let zero = *term == Term::Target.negate() && cases.iter().any(|c| c.0 == "0");
-                if zero || term.exact() && !cases.is_empty() {
+                if zero || term.equal_to().is_some() && !cases.is_empty() {
                     default = None
                 }
                 PowerTy::case(target, cases, default)
@@ -479,6 +485,7 @@ impl std::fmt::Display for PowerTy {
                 write!(f, ")")
             }
             PowerTy::NullFreeList => write!(f, "%List"),
+            PowerTy::Namespace(..) => write!(f, "%String"),
         }
     }
 }
