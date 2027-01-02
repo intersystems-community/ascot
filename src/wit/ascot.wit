@@ -604,6 +604,13 @@ interface common {
         hint,
     }
 
+    // LSP's `DiagnosticTag`; the JS binding hands out its number, 1 or 2. An editor fades the
+    // range of an `unnecessary` diagnostic and strikes through a `deprecated` one.
+    enum diagnostic-tag {
+        unnecessary,
+        deprecated,
+    }
+
     record diagnostic {
         message: string,
         range: range,
@@ -614,6 +621,7 @@ interface common {
         // The kind's documentation: the url of its page in the reference of the running version.
         // The JS binding hands it out as LSP's `{ href }`, and adds the `source`, `ascot`.
         code-description: string,
+        tags: list<diagnostic-tag>,
     }
 
     record inlay-hint {

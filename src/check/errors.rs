@@ -6,7 +6,9 @@
 //! editing this file.
 
 use crate::{
-    bindings::{DiagnosticRelatedInformation, DiagnosticSeverity, Location, Range, RefMode},
+    bindings::{
+        DiagnosticRelatedInformation, DiagnosticSeverity, DiagnosticTag, Location, Range, RefMode,
+    },
     check::{keywords, types::*},
 };
 
@@ -928,6 +930,23 @@ type_error_kinds! {
         condition: String,
         expansion: Expansion,
     },
+    /// The preprocessor leaves this code out: its `#if` or `#elseif` condition is `0`, its
+    /// `#ifdef` or `#ifndef` test fails, or an earlier branch of the same `#if` is taken. IRIS
+    /// does not compile the code, so nothing in it is checked. Delete the code if it is no longer
+    /// needed.
+    ///
+    /// ```objectscript compiles
+    /// ROUTINE Demo.SkippedBranch
+    /// Main()
+    ///     #if 0
+    ///     Write "tracing on", ! //! A5541
+    ///     #endif
+    ///     Quit
+    /// ```
+    #[code = "A5541"]
+    #[severity = Hint]
+    #[message = "Unused code: the preprocessor skips this branch"]
+    SkippedBranch,
     /// The code names a class, routine or include file that is not in the workspace, and the
     /// request to the IRIS instance for it failed. The instance is down or refuses the credentials,
     /// for example, so whether it holds the name is unknown. The name is taken to exist and nothing
@@ -3799,6 +3818,17 @@ type_error_kinds! {
 impl TypeErrorKind {
     pub(crate) fn at(self, range: Range) -> TypeError {
         TypeError::new(self, range, vec![])
+    }
+
+    pub fn tags(&self) -> Vec<DiagnosticTag> {
+        match self {
+            Self::SkippedBranch
+            | Self::Unreachable
+            | Self::UnreadAssignment { .. }
+            | Self::KeywordWithoutEffect { .. } => vec![DiagnosticTag::Unnecessary],
+            Self::Deprecated { .. } | Self::LegacyZUtil { .. } => vec![DiagnosticTag::Deprecated],
+            _ => vec![],
+        }
     }
 }
 

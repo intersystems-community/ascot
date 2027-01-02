@@ -168,6 +168,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | Code | Message |
 | --- | --- |
 | [A1765](A1765.md) | A $ETRAP that only jumps to a label is what `Set $ZTrap = "{label}"` does; $ZTRAP is scoped to this frame, where $ETRAP is inherited by callees |
+| [A5541](A5541.md) | Unused code: the preprocessor skips this branch |
 | [A5780](A5780.md) | ZQUIT unwinds here only because this procedure block has no private variables; with any, it fails with `<COMMAND>` |
 | [A5847](A5847.md) | {call} is not documented for IRIS; $ZUTIL was superseded by class methods and special variables |
 | [A7762](A7762.md) | '{name}' is never read before it is assigned; `Output` fits better than `ByRef` |
