@@ -848,7 +848,10 @@ impl std::str::FromStr for ClassDetails {
         }
         if unpackaged {
             // Class Definitions, Top Level Class Syntax: "package (required) is a valid package name".
-            let what = "A class name without a package".to_string();
+            let what = format!(
+                "A class name without a package, which IRIS defines as '{}',",
+                name.it
+            );
             undocumented.push(WithRange::new(what, name.range));
         }
         let mut comments = gap_comments(&cls.gap_start, 0);
