@@ -1894,7 +1894,9 @@ impl CheckCommandInner for cos::Command {
                                     check_xecute_params(env, flow, params)?;
                                 }
                             }
-                            flow.read_write_publics(true)
+                            flow.read_write_publics(true)?;
+                            // Measured: a switch the code makes outlasts it.
+                            flow.switch_namespace(&Ty::Any.into())
                         })?;
                     }
                     Ok(())

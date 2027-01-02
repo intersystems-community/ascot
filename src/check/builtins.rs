@@ -715,6 +715,9 @@ impl CheckExprInner for cos::FunctionCall {
                 let params = each_arg(params).map(|param| (&**param, env.range(param)));
                 check_xecute_params(env, flow, params)?;
                 flow.read_write_publics(false)?;
+                if flow.is_live() {
+                    flow.switch_namespace(&Ty::Any.into())?;
+                }
                 Ok(Ty::Any.into())
             }
             FunctionCall::Compile { args, .. } => check_compile(env, flow, args),
