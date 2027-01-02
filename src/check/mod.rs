@@ -3453,18 +3453,27 @@ fn parameter_receiver<'a>(
                 false => "User.",
             };
             let cls = ClassTy::from(format!("{package}{name}"));
-            if !flow.resolves(&cls.name) {
-                Ok(Ty::Any)
-            } else if env.class_exists(&cls.name) {
-                env.named_class(&cls.name, range);
-                Ok(Ty::OREF(ClsOrIns::Cls(cls)))
-            } else {
-                let cls = cls.name;
-                env.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
-                Ok(Ty::Any)
+            let ty = class_where_run(env, flow, ClsOrIns::Cls(cls), range);
+            if let Ty::OREF(cls) = &ty {
+                env.named_class(cls.name(), range);
             }
+            Ok(ty)
         }
         _ => flow.with_range(range, |flow| flow.value(&value, || base.print())),
+    }
+}
+
+// The type of `obj`, a class that code names where it runs: untyped when there is no such class,
+// reported at `range`, and in a namespace that is not the environment's.
+fn class_where_run(env: &CodeEnv, flow: &Flow, obj: ClsOrIns, range: bindings::Range) -> Ty {
+    if !flow.resolves(obj.name()) {
+        Ty::Any
+    } else if env.class_exists(obj.name()) {
+        Ty::OREF(obj)
+    } else {
+        let cls = obj.name().to_string();
+        env.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
+        Ty::Any
     }
 }
 
@@ -4325,15 +4334,7 @@ impl CheckExprInner for AtomicExpr {
                         ClsOrIns::Ins(cls)
                     }
                 };
-                if !flow.resolves(obj.name()) {
-                    Ok(Ty::Any.into())
-                } else if !env.class_exists(obj.name()) {
-                    let cls = obj.name().to_string();
-                    flow.add_soft_diagnostic(TypeErrorKind::CannotFindClass { cls }.into());
-                    Ok(Ty::Any.into())
-                } else {
-                    Ok(PowerTy::plain(Ty::OREF(obj)))
-                }
+                Ok(class_where_run(env, flow, obj, flow.range()).into())
             }
             AtomicExpr::Member { member, args } => {
                 defined(check_own_member(member.deref(), args.as_ref(), env, flow)?)
