@@ -584,7 +584,7 @@ impl CheckExprInner for cos::FunctionCall {
                     Some(base) => {
                         super::parameter_receiver(base, env.range(class.deref()), false, env, flow)?
                     }
-                    None => env.this_ty(flow),
+                    None => env.this_or_any(flow),
                 };
                 let name = parameter.deref().deref();
                 let string = check_read_args(env, flow, [Some(name)], "%String")?;
@@ -823,7 +823,8 @@ fn check_vector_arg<'a>(
         && let Some(AtomicExpr::Member { member, args: None }) = expr.as_atomic()
         && let cos::MemberRef::Normal { id } = member.deref().deref()
     {
-        super::require_multidimensional(env, flow, id)?;
+        let obj = super::prefix_receiver(&member.prefix, env, flow)?;
+        super::require_multidimensional(env, &obj, id)?;
     }
     check_lenient_arg(env, flow, arg)?;
     Ok(())
@@ -955,14 +956,14 @@ fn check_set_var_list<'a>(
                 }
             }
             Some(GetTarget::Member { member, args }) => {
+                let obj = super::prefix_receiver(&member.prefix, env, flow)?;
                 if args.is_none() {
-                    super::require_multidimensional(env, flow, member.deref())?;
+                    super::require_multidimensional(env, &obj, member.deref())?;
                 }
-                let obj = env.this_ty(flow);
                 super::check_set_member(env, flow, obj, member.deref(), args.as_ref())?;
             }
             Some(GetTarget::Sub { base, op }) => {
-                let obj = base.to_ty(env, flow)?;
+                let obj = ClsOrIns::Ins(base.to_ty(env, flow)?);
                 super::check_set_member(env, flow, obj, op.mem.deref(), op.args.as_ref())?;
             }
             Some(GetTarget::Indirection(indirection)) => {
@@ -1149,7 +1150,7 @@ fn named_member<'a>(
     receiver: &Ranged<Option<Expr>>,
     name: &Ranged<Expr>,
     class: bool,
-) -> Result<Option<(Ty, String)>, QuasiTypeError> {
+) -> Result<Option<(ClsOrIns, String)>, QuasiTypeError> {
     let as_class = |name: &str| ClsOrIns::Cls(ClassTy::from(name.to_string()));
     let obj = match (receiver.deref(), class) {
         (Some(expr), true) => {
@@ -1159,16 +1160,16 @@ fn named_member<'a>(
             cls.map(|cls| as_class(&cls))
         }
         (Some(expr), false) => match expr.to_ty(env, flow)? {
-            Ty::OREF(obj) if env.is_datatype(obj.name()) == Some(false) => Some(obj),
+            Ty::OREF(obj) if env.is_datatype(&obj.name) == Some(false) => {
+                Some(ClsOrIns::Ins(Ty::OREF(obj)))
+            }
             _ => None,
         },
-        (None, true) => env.this().ok().map(|this| as_class(this.name())),
+        (None, true) => env.this_class().ok().map(|this| as_class(&this.name)),
         (None, false) => env.this().ok(),
     };
     let _ = name.to_ty(env, flow)?;
-    Ok(obj
-        .zip(string_literal(name))
-        .map(|(obj, name)| (Ty::OREF(obj), name)))
+    Ok(obj.zip(string_literal(name)))
 }
 
 impl CheckExprInner for cos::BitLogicExpr {
@@ -1624,7 +1625,7 @@ fn check_is_object<'a>(
         let old_ty = flow.handle_get(local.clone())?.to_maybe_ty(env);
         // A value already known to be of an object class keeps that (more precise) class.
         let object_ty = match old_ty.maybe_defined() {
-            Some(ty @ Ty::OREF(cls)) if env.is_datatype(cls.name()) == Some(false) => ty.clone(),
+            Some(ty @ Ty::OREF(cls)) if env.is_datatype(&cls.name) == Some(false) => ty.clone(),
             _ => Ty::Any,
         };
         let var = flow.fresh();
@@ -1684,7 +1685,7 @@ pub(super) fn stored_or(
     default: Ty,
 ) -> Result<PowerTy, QuasiTypeError> {
     let datatype = default == Ty::EmptyStr
-        || matches!(default, Ty::OREF(cls) if env.is_datatype(cls.name()).unwrap_or(true));
+        || matches!(default, Ty::OREF(cls) if env.is_datatype(&cls.name).unwrap_or(true));
     Ok(if datatype { ty.into() } else { Ty::Any.into() })
 }
 

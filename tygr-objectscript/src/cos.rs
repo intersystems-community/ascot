@@ -507,7 +507,7 @@ pub enum StarModOp {
 pub enum GetTarget {
     Var(Variable),
     Member {
-        member: Prefix<StringEq!(".."), QuotableClassMemberName>,
+        member: Prefix<Receiver, QuotableClassMemberName>,
         args: Option<Ranged<MthArgList>>,
     },
     Indirection(Ranged<Indirection>),
@@ -586,7 +586,7 @@ pub struct CacheDirectCallback {
 pub enum SetTarget {
     Var(Variable),
     Member {
-        member: Prefix<StringEq!(".."), QuotableClassMemberName>,
+        member: Prefix<Receiver, QuotableClassMemberName>,
         args: Option<Ranged<MthArgList>>,
     },
     Indirection(Ranged<Indirection>),
@@ -881,6 +881,22 @@ fn name_member<Dots>(
 pub enum SignatureType {
     Class(ClassName),
     Parameter(StringEq!("..#"), ClassMemberName),
+}
+
+// What a member is named on where no value stands before it. A class is no value: measured on
+// IRIS 2026.2, `Set x = ##class(C)` and `##class(C)oref` alone are refused (#1020 "Expected
+// period"), `(##class(C)).M()` too (#1054).
+#[derive(Grammar)]
+#[tygr(inline)]
+pub enum Receiver {
+    This(StringEq!("..")),
+    Class {
+        cls: Ranged<Prefix<StringEqCI!("##class"), Paren<QuotableClassName>>>,
+        // `##class(C)oref.M()` casts `M` to `C`'s on `oref`, a variable or `$this` (documented as
+        // "Casting a Method"); a parenthesized `oref` is not.
+        oref: Option<CastReceiver>,
+        dot: StringEq!("."),
+    },
 }
 
 #[derive(Grammar)]
@@ -1378,10 +1394,10 @@ pub enum MethodOrFuncCallExpr {
         mem: Field,
         args: Ranged<MthArgList>,
     },
-    /// A `..member(args)` self-call — unlike `Method`, there's no separate receiver: `..member`
-    /// is itself a complete atom, with the call args attaching directly to it.
+    /// A `..member(args)` or `##class(C).member(args)` call — unlike `Method`, there's no separate
+    /// receiver: the member is itself a complete atom, with the call args attaching directly to it.
     SelfMethod {
-        member: Prefix<StringEq!(".."), Ranged<MemberRef>>,
+        member: Prefix<Receiver, Ranged<MemberRef>>,
         args: Ranged<MthArgList>,
     },
     /// A `##super(args)` call — same shape as `SelfMethod`, but calling the superclass's
@@ -6895,13 +6911,6 @@ pub enum AtomicExpr {
     },
     This(StringEqCI!("##this")),
     Super(Prefix<StringEqCI!("##super"), Ranged<MthArgList>>),
-    Class {
-        kw: StringEqCI!("##class"),
-        cls: Paren<QuotableClassName>,
-        // `##class(C)oref.M()` casts `M` to `C`'s on `oref`, a variable or `$this` (documented as
-        // "Casting a Method"); a parenthesized `oref` is not.
-        oref: Option<CastReceiver>,
-    },
     QuoteExpression {
         kw: StringEqCI!("##quoteExp"),
         cls: Paren<Expr>,
@@ -6916,7 +6925,7 @@ pub enum AtomicExpr {
         cls: MacroArgList,
     },
     Member {
-        member: Prefix<StringEq!(".."), Ranged<MemberRef>>,
+        member: Prefix<Receiver, Ranged<MemberRef>>,
         args: Option<Ranged<MthArgList>>,
     },
     BeginQuoteEndQuote(

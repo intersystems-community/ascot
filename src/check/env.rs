@@ -858,7 +858,7 @@ impl<'a> WorkspaceEnv<'a> {
                 .collect()
         };
         let type_class = match &ty {
-            Ty::OREF(obj) => Some(obj.name().to_string()),
+            Ty::OREF(obj) => Some(obj.name.clone()),
             _ => None,
         };
         // Object accessors need a reference type; assume one when the type can't be resolved.
@@ -945,7 +945,7 @@ impl<'a> WorkspaceEnv<'a> {
         {
             return vec![];
         }
-        let this = ClsOrIns::Ins(ClassTy::from(cls.to_string()));
+        let this = ClsOrIns::Ins(Ty::OREF(ClassTy::from(cls.to_string())));
         let mut args: Vec<FormalArg> = keys
             .iter()
             .map(|key| {
@@ -1033,32 +1033,31 @@ impl<'a> WorkspaceEnv<'a> {
     // before a property, bare `..X` a property only, never a method, even one without arguments.
     pub(crate) fn resolve_mem<N: Namespace>(
         &self,
-        ty: &Ty,
+        obj: &ClsOrIns,
         mem: String,
         range: bindings::Range,
     ) -> Result<Member<N::Ty>, TypeError> {
-        let Ty::OREF(obj) = ty else {
+        let Some(cls) = obj.class() else {
             // IRIS raises <INVALID OREF>.
-            if *ty == Ty::EmptyStr {
-                let err = QuasiTypeError::cannot_find_member(ty.to_string(), mem, vec![], false);
+            if *obj == ClsOrIns::Ins(Ty::EmptyStr) {
+                let err = QuasiTypeError::cannot_find_member(obj.to_string(), mem, vec![], false);
                 self.add_soft_error(err, range);
             }
             return Ok(Member::undeclared(N::Ty::default()));
         };
         // Measured on IRIS 2026.2: `string.#NAME` is `$Parameter(string, "NAME")`.
-        if N::NS == MemberNs::Parameter
-            && matches!(obj, ClsOrIns::Ins(cls) if self.is_datatype(&cls.name) == Some(true))
+        if N::NS == MemberNs::Parameter && obj.is_ins() && self.is_datatype(&cls.name) == Some(true)
         {
             self.add_soft_error(TypeErrorKind::ParameterOfString.into(), range);
             return Ok(Member::undeclared(N::Ty::default()));
         }
-        if let Some(found) = self.lookup_mem::<N>(ty, &mem, range)? {
+        if let Some(found) = self.lookup_mem::<N>(obj, &mem, range)? {
             return Ok(found);
         }
         // No class declares it: reported softly, and taken as present and untyped, so every such
         // access is reported and the rest of the body still checked.
         let err = {
-            let names = self.names::<N>(obj.name());
+            let names = self.names::<N>(&cls.name);
             let mut suggestions = crate::check::top_similar(
                 &mem,
                 names
@@ -1071,7 +1070,7 @@ impl<'a> WorkspaceEnv<'a> {
             if N::NS == MemberNs::Property {
                 // A `%Get` means the class may take any name, and a misspelled property is
                 // often one of its `%Get`-style accessors, offered regardless of score.
-                let methods = self.names::<Methods>(obj.name());
+                let methods = self.names::<Methods>(&cls.name);
                 has_get = methods.iter().any(|n| n == "%Get");
                 if has_get {
                     for name in methods {
@@ -1084,7 +1083,7 @@ impl<'a> WorkspaceEnv<'a> {
                 }
             }
             // `##class(X)` names X itself, not some subclass's instance: what it lacks is missing.
-            if obj.is_ins() && self.is_abstract(obj.name()) {
+            if obj.is_ins() && self.is_abstract(&cls.name) {
                 TypeErrorKind::CannotFindMemberOnAbstract {
                     cls: obj.to_string(),
                     mem,
@@ -1106,28 +1105,25 @@ impl<'a> WorkspaceEnv<'a> {
         Ok(Member::undeclared(N::Ty::default()))
     }
 
-    // `mem` of `ty` as some class declares it, `None` when none does; a member of an unresolved
+    // `mem` of `obj` as some class declares it, `None` when none does; a member of an unresolved
     // `Any`/`This`/`..#NAME` type (the last a mask bug) is taken as present and untyped.
     pub(crate) fn lookup_mem<N: Namespace>(
         &self,
-        ty: &Ty,
+        obj: &ClsOrIns,
         mem: &str,
         range: bindings::Range,
     ) -> Result<Option<Member<N::Ty>>, TypeError> {
-        let found = self.find_mem::<N>(ty, mem, range)?;
-        Ok(found.or_else(|| self.dispatched_mem::<N>(ty, mem, range)))
+        let found = self.find_mem::<N>(obj, mem, range)?;
+        Ok(found.or_else(|| self.dispatched_mem::<N>(obj, mem, range)))
     }
 
     // `lookup_mem` short of the dispatch: what a class declares.
     pub(crate) fn find_mem<N: Namespace>(
         &self,
-        ty: &Ty,
+        obj: &ClsOrIns,
         mem: &str,
         range: bindings::Range,
     ) -> Result<Option<Member<N::Ty>>, TypeError> {
-        let Ty::OREF(obj) = ty else {
-            return Ok((*ty != Ty::EmptyStr).then(|| Member::undeclared(N::Ty::default())));
-        };
         self.find::<N>(obj, mem, true, range)
             .map_err(|err| err.into_error(|| range))
     }
@@ -1135,13 +1131,10 @@ impl<'a> WorkspaceEnv<'a> {
     // Dynamic dispatch: what a class overriding the hook makes of a member name no class has.
     pub(crate) fn dispatched_mem<N: Namespace>(
         &self,
-        ty: &Ty,
+        obj: &ClsOrIns,
         mem: &str,
         range: bindings::Range,
     ) -> Option<Member<N::Ty>> {
-        let Ty::OREF(obj) = ty else {
-            return None;
-        };
         let hook = |hook: &str| Some(self.find::<Methods>(obj, hook, true, range).ok()??.ty);
         N::dispatched(obj, mem, hook).map(Member::undeclared)
     }
@@ -1201,7 +1194,10 @@ impl<'a> WorkspaceEnv<'a> {
         own: bool,
         range: bindings::Range,
     ) -> Result<Option<Member<N::Ty>>, QuasiTypeError> {
-        let (ClsOrIns::Ins(receiver) | ClsOrIns::Cls(receiver)) = obj;
+        let Some(receiver) = obj.class() else {
+            let unknown = *obj != ClsOrIns::Ins(Ty::EmptyStr);
+            return Ok(unknown.then(|| Member::undeclared(N::Ty::default())));
+        };
         // A missing superclass is reported where it is named; the receiver's class is for here.
         if own && self.resolve(&receiver.name).is_none() {
             let cls = receiver.name.clone();
@@ -1357,7 +1353,7 @@ impl<'a> WorkspaceEnv<'a> {
 
     // `ty` as written in class `context`: its class names resolved as `qualify_class_name` does.
     pub(crate) fn qualify_ty(&self, ty: &mut Ty, context: &str) {
-        if let Ty::OREF(ClsOrIns::Ins(c) | ClsOrIns::Cls(c)) = ty {
+        if let Ty::OREF(c) = ty {
             c.name = self.qualify_class_name(&c.name, Some(context));
             for (param, arg) in c.params.iter_mut() {
                 if crate::mask::generic_default(&c.name, param).is_some() {
@@ -1497,14 +1493,8 @@ impl<'a> WorkspaceEnv<'a> {
             // A class parameter no class bound is as unknown as `Any`.
             (_, Ty::Any | Ty::Param(_)) | (Ty::Any | Ty::Param(_) | Ty::EmptyStr, _) => true,
             // Anything coerces to a datatype via IRIS's implicit conversion.
-            (_, Ty::OREF(ClsOrIns::Ins(target)))
-                if self.is_datatype(&target.name).unwrap_or(true) =>
-            {
-                true
-            }
-            (Ty::OREF(ClsOrIns::Ins(source)), Ty::OREF(ClsOrIns::Ins(target))) => {
-                self.is_subclass(source, target)
-            }
+            (_, Ty::OREF(target)) if self.is_datatype(&target.name).unwrap_or(true) => true,
+            (Ty::OREF(source), Ty::OREF(target)) => self.is_subclass(source, target),
             _ => false,
         }
     }
@@ -1579,7 +1569,7 @@ impl<'a> WorkspaceEnv<'a> {
     // Every value of a datatype, when it has few: a declaration is taken as a promise, so a
     // `VALUELIST` lists them and a `%Boolean` is 0 or 1.
     pub(crate) fn domain(&self, ty: &Ty) -> Option<Vec<Const>> {
-        let Ty::OREF(ClsOrIns::Ins(cls)) = ty else {
+        let Ty::OREF(cls) = ty else {
             return None;
         };
         if let Some(values) = cls.value_list() {
@@ -1764,7 +1754,7 @@ impl<'a> WorkspaceEnv<'a> {
         }
         // Narrowing an abstract class to a subclass: the value is some subclass's already.
         let downcast = match (&source, target) {
-            (Ty::OREF(ClsOrIns::Ins(s)), Ty::OREF(ClsOrIns::Ins(t))) => {
+            (Ty::OREF(s), Ty::OREF(t)) => {
                 self.is_abstract(&s.name)
                     && self.is_class_or_subclass(target, &source) == Some(true)
                     && self.generics_fit(s, t)
@@ -1812,7 +1802,7 @@ impl<'a> WorkspaceEnv<'a> {
     // either is no class, or the answer lies past a class nobody can see.
     pub(crate) fn is_class_or_subclass(&self, has: &Ty, declares: &Ty) -> Option<bool> {
         match (has, declares) {
-            (Ty::OREF(ClsOrIns::Ins(has)), Ty::OREF(ClsOrIns::Ins(declares))) => {
+            (Ty::OREF(has), Ty::OREF(declares)) => {
                 let found = (self.ancestry(&has.name)).any(|(cls, _)| cls == declares.name);
                 (found || !self.may_extend(&has.name, &declares.name)).then_some(found)
             }
@@ -1822,9 +1812,7 @@ impl<'a> WorkspaceEnv<'a> {
 
     pub fn merge_ty(&self, x: Ty, y: Ty) -> Ty {
         match (x, y) {
-            (Ty::OREF(ClsOrIns::Ins(x)), Ty::OREF(ClsOrIns::Ins(y))) => {
-                Ty::from(self.merge_class(Cow::Owned(x), Cow::Owned(y)))
-            }
+            (Ty::OREF(x), Ty::OREF(y)) => Ty::from(self.merge_class(Cow::Owned(x), Cow::Owned(y))),
             (Ty::EmptyStr, ty) | (ty, Ty::EmptyStr) => ty,
             _ => Ty::Any,
         }
@@ -2354,7 +2342,7 @@ impl<'a> CodeEnv<'a> {
     /// Whether a collection's element class is a datatype; `None` while it is unresolved.
     pub(crate) fn collection_datatype(&self, element: &Ty) -> Option<bool> {
         match element {
-            Ty::OREF(ClsOrIns::Ins(cty)) => self.is_datatype(&self.qualify_class_name(&cty.name)),
+            Ty::OREF(cty) => self.is_datatype(&self.qualify_class_name(&cty.name)),
             _ => None,
         }
     }
@@ -2368,8 +2356,8 @@ impl<'a> CodeEnv<'a> {
             | PropertyTy::Dispatched(ty) => ty.clone(),
             PropertyTy::Collection { kind, element } => {
                 let mut ty = kind.class(self.collection_datatype(element));
-                if let (Ty::OREF(ClsOrIns::Ins(cls)), Ty::OREF(element)) = (&mut ty, element) {
-                    (cls.params).insert("ELEMENTTYPE".to_string(), quoted(element.name()));
+                if let (Ty::OREF(cls), Ty::OREF(element)) = (&mut ty, element) {
+                    (cls.params).insert("ELEMENTTYPE".to_string(), quoted(&element.name));
                 }
                 ty
             }
@@ -2574,13 +2562,15 @@ impl<'a> Deref for CodeEnv<'a> {
 }
 
 impl<'a> CodeEnv<'a> {
+    pub(crate) fn this_class(&self) -> Result<&'a ClassTy, QuasiTypeError> {
+        self.this
+            .ok_or(QuasiTypeError::from(TypeErrorKind::NotInClass))
+    }
+
     pub(crate) fn this(&self) -> Result<ClsOrIns, QuasiTypeError> {
-        let this = self
-            .this
-            .ok_or(QuasiTypeError::from(TypeErrorKind::NotInClass))?
-            .clone();
+        let this = self.this_class()?.clone();
         Ok(if self.is_instance {
-            ClsOrIns::Ins(this)
+            ClsOrIns::Ins(Ty::OREF(this))
         } else {
             ClsOrIns::Cls(this)
         })
@@ -2594,8 +2584,8 @@ impl<'a> CodeEnv<'a> {
             .ok()
     }
 
-    pub(crate) fn this_ty(&self, flow: &Flow<'_>) -> Ty {
-        self.this_or_warn(flow).map_or(Ty::Any, Ty::OREF)
+    pub(crate) fn this_or_any(&self, flow: &Flow<'_>) -> ClsOrIns {
+        self.this_or_warn(flow).unwrap_or(ClsOrIns::Ins(Ty::Any))
     }
 
     // `##super(...)`'s target: the enclosing method's own name, resolved against `this`'s
@@ -2613,7 +2603,7 @@ impl<'a> CodeEnv<'a> {
             Ok(Some(method)) => Ok(method.ty),
             Ok(None) => Err(TypeErrorKind::SuperWithoutMethod {
                 method: mem,
-                cls: this.name().to_string(),
+                cls: this.class().map(|cls| cls.name.clone()).unwrap_or_default(),
             }
             .at(range)),
             Err(err) => Err(err.into_error(|| range)),
@@ -2750,8 +2740,7 @@ mod tests {
             uri: None,
             origin: None,
         };
-        let Some((PropertyTy::Value(Ty::OREF(ClsOrIns::Ins(cls))), _)) =
-            Properties::<Read>::reported(children)
+        let Some((PropertyTy::Value(Ty::OREF(cls)), _)) = Properties::<Read>::reported(children)
         else {
             panic!("not an instance")
         };

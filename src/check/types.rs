@@ -508,7 +508,7 @@ pub enum Ty {
     Any,
     // The value `""`: the null OREF, the empty list and SQL NULL, so assignable to every type.
     EmptyStr,
-    OREF(ClsOrIns),
+    OREF(ClassTy),
     // Only from the mask, and resolved by `ClassNames::instantiate`.
     This,
     Param(String),
@@ -547,7 +547,7 @@ pub struct ClassTy {
 
 impl Ty {
     pub(crate) fn is_list(&self) -> bool {
-        matches!(self, Ty::OREF(ClsOrIns::Ins(cls)) if cls.name == "%Library.List")
+        matches!(self, Ty::OREF(cls) if cls.name == "%Library.List")
     }
 }
 
@@ -621,7 +621,7 @@ impl ClassTy {
 
 // `ty` with the parameters its declaration writes, if any.
 pub(crate) fn with_params(mut ty: Ty, params: Option<&TypeParamList>) -> Ty {
-    if let (Ty::OREF(ClsOrIns::Ins(cls)), Some(params)) = (&mut ty, params) {
+    if let (Ty::OREF(cls), Some(params)) = (&mut ty, params) {
         cls.params = params_of(params);
     }
     ty
@@ -630,7 +630,7 @@ pub(crate) fn with_params(mut ty: Ty, params: Option<&TypeParamList>) -> Ty {
 impl Ty {
     pub(crate) fn pattern(&self) -> Option<String> {
         match self {
-            Ty::OREF(ClsOrIns::Ins(cls) | ClsOrIns::Cls(cls)) => cls.param("PATTERN"),
+            Ty::OREF(cls) => cls.param("PATTERN"),
             _ => None,
         }
     }
@@ -652,16 +652,29 @@ impl std::fmt::Display for ClassTy {
     }
 }
 
+// What a member is looked up on: a class itself (`##class(C)`, `..` in a class method), which is
+// no value, or an instance, a value of type `T`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ClsOrIns {
-    Ins(ClassTy),
+pub enum ClsOrIns<T = Ty> {
+    Ins(T),
     Cls(ClassTy),
 }
 
-impl ClsOrIns {
-    pub fn name(&self) -> &str {
+impl<T> ClsOrIns<T> {
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> ClsOrIns<U> {
         match self {
-            ClsOrIns::Ins(name) | ClsOrIns::Cls(name) => &name.name,
+            ClsOrIns::Ins(ins) => ClsOrIns::Ins(f(ins)),
+            ClsOrIns::Cls(cls) => ClsOrIns::Cls(cls),
+        }
+    }
+}
+
+impl ClsOrIns {
+    // The receiver's class, `None` for a value that is no instance of a known one.
+    pub fn class(&self) -> Option<&ClassTy> {
+        match self {
+            ClsOrIns::Ins(Ty::OREF(cls)) | ClsOrIns::Cls(cls) => Some(cls),
+            ClsOrIns::Ins(_) => None,
         }
     }
 
@@ -715,15 +728,9 @@ impl Default for PropertyTy {
 impl std::fmt::Display for ClsOrIns {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ClsOrIns::Ins(cty) => write!(f, "{}", cty),
+            ClsOrIns::Ins(ty) => write!(f, "{}", ty),
             ClsOrIns::Cls(cty) => write!(f, "Class '{}'", cty),
         }
-    }
-}
-
-impl Ty {
-    pub fn ins(cty: ClassTy) -> Self {
-        Self::OREF(ClsOrIns::Ins(cty))
     }
 }
 
@@ -732,7 +739,7 @@ impl std::fmt::Display for Ty {
         match self {
             Ty::Any => write!(f, "Any"),
             Ty::EmptyStr => write!(f, "\"\""),
-            Ty::OREF(cls_or_ins) => cls_or_ins.fmt(f),
+            Ty::OREF(cty) => cty.fmt(f),
             Ty::This => write!(f, "This"),
             Ty::Param(name) => write!(f, "..#{name}"),
         }
@@ -756,7 +763,7 @@ impl From<String> for Ty {
 // holds wherever the class is named.
 impl From<ClassTy> for Ty {
     fn from(cls: ClassTy) -> Self {
-        crate::mask::class_type(&cls.name).unwrap_or(Self::OREF(ClsOrIns::Ins(cls)))
+        crate::mask::class_type(&cls.name).unwrap_or(Self::OREF(cls))
     }
 }
 
@@ -956,7 +963,7 @@ pub(crate) fn relationship_object(t: Option<String>) -> Ty {
         .map(|t| ("ELEMENTTYPE".to_string(), quoted(&t)))
         .into_iter()
         .collect();
-    Ty::OREF(ClsOrIns::Ins(cls))
+    Ty::OREF(cls)
 }
 
 // Every class name a type holds, for qualifying what a class wrote relative to itself: a member's
@@ -975,7 +982,7 @@ pub(crate) trait ClassNames {
         given: &dyn Fn(&str) -> Option<String>,
     ) {
         self.class_names(&mut |ty| match ty {
-            Ty::This => *ty = Ty::ins(receiver.clone()),
+            Ty::This => *ty = Ty::OREF(receiver.clone()),
             Ty::Param(param) => {
                 let arg = receiver
                     .param(param)
@@ -1141,11 +1148,9 @@ mod tests {
             .insert("ELEMENTTYPE".to_string(), quoted("Demo.Child"));
         let mut element = Ty::from("..#ELEMENTTYPE");
         element.instantiate(&receiver, "%Library.RelationshipObject", &|_| None);
-        assert!(matches!(element, Ty::OREF(ClsOrIns::Ins(c)) if c.name == "Demo.Child"));
+        assert!(matches!(element, Ty::OREF(c) if c.name == "Demo.Child"));
         let mut this = Ty::from("This");
         this.instantiate(&receiver, "%Library.RelationshipObject", &|_| None);
-        assert!(
-            matches!(this, Ty::OREF(ClsOrIns::Ins(c)) if c.name == "%Library.RelationshipObject")
-        );
+        assert!(matches!(this, Ty::OREF(c) if c.name == "%Library.RelationshipObject"));
     }
 }

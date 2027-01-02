@@ -1357,7 +1357,9 @@ fn inert(entry: &EntryRefAndArgs) -> bool {
     };
     let args = match entry {
         EntryRefAndArgs::Legacy { proc, args } if plain_ref(proc) => args.as_ref(),
-        EntryRefAndArgs::Expression(cos::MethodOrFuncCallExpr::SelfMethod { args, .. }) => {
+        EntryRefAndArgs::Expression(cos::MethodOrFuncCallExpr::SelfMethod { member, args })
+            if matches!(member.prefix, cos::Receiver::This(_)) =>
+        {
             Some(&**args)
         }
         _ => return false,

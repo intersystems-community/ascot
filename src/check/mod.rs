@@ -942,12 +942,14 @@ impl CheckCommandInner for cos::EntryRefAndArgs {
         let ret = match self {
             EntryRefAndArgs::Expression(expr_call) => match expr_call {
                 cos::MethodOrFuncCallExpr::Method { obj, mem, args } => {
-                    let ty = base_property(obj, env, flow)?;
-                    diverges = matches!(&ty, PropertyTy::Value(ty) if never_returns(ty, &mem.id()));
-                    check_member_ref(ty, mem.deref(), Some(args), env, flow)?
+                    let obj = base_property(obj, env, flow)?;
+                    diverges = never_returns(&obj, &mem.id());
+                    check_member_ref(obj, mem.deref(), Some(args), env, flow)?
                 }
                 cos::MethodOrFuncCallExpr::SelfMethod { member, args } => {
-                    check_own_member(member.deref(), Some(args), env, flow)?
+                    let obj = prefix_receiver(&member.prefix, env, flow)?.map(PropertyTy::Value);
+                    diverges = never_returns(&obj, &member.id());
+                    check_member_ref(obj, member, Some(args), env, flow)?
                 }
                 cos::MethodOrFuncCallExpr::Super(sup) => {
                     check_super_call(env, flow, &sup.prefixed)?
@@ -983,9 +985,9 @@ impl CheckCommandInner for cos::EntryRefAndArgs {
 }
 
 // Methods that always throw, so the path ends after `Do`ing them.
-fn never_returns(ty: &Ty, member: &str) -> bool {
+fn never_returns(obj: &ClsOrIns<PropertyTy>, member: &str) -> bool {
     const NEVER_RETURNS: &[(&str, &str)] = &[("%SYSTEM.Process", "ThrowError")];
-    let Ty::OREF(ClsOrIns::Cls(cls) | ClsOrIns::Ins(cls)) = ty else {
+    let (ClsOrIns::Cls(cls) | ClsOrIns::Ins(PropertyTy::Value(Ty::OREF(cls)))) = obj else {
         return false;
     };
     NEVER_RETURNS.iter().any(|(class, method)| {
@@ -1030,7 +1032,7 @@ fn check_override(
         env.base.add_soft_diagnostic(kind.at(range).into());
     };
     let concrete = |ty: &Ty| match ty {
-        Ty::This => Ty::ins(ClassTy::from(cls.class.name.clone())),
+        Ty::This => Ty::OREF(ClassTy::from(cls.class.name.clone())),
         ty => ty.clone(),
     };
     // A value of `from` serves as one of `to`.
@@ -1112,7 +1114,7 @@ fn check_override(
 }
 
 fn warn_if_discarding_status_or_boolean(flow: &Flow, ty: Option<&Ty>) {
-    if let Some(Ty::OREF(ClsOrIns::Ins(cty))) = ty
+    if let Some(Ty::OREF(cty)) = ty
         && (cty.name.eq_ignore_ascii_case("%Library.Status")
             || cty.name.eq_ignore_ascii_case("%Library.Boolean"))
     {
@@ -2597,7 +2599,8 @@ impl CheckCommandInner for cos::MergeArgument {
         match self {
             cos::MergeArgument::Pair { target, source, .. } => {
                 if let SetTarget::Member { member, args: None } = target {
-                    require_multidimensional(env, flow, member.deref())?;
+                    let obj = prefix_receiver(&member.prefix, env, flow)?;
+                    require_multidimensional(env, &obj, member.deref())?;
                 }
                 let ty = source.to_ranged_power_ty(env, flow)?;
                 // The target carries no range of its own; anchor on the source instead.
@@ -2727,7 +2730,6 @@ impl TypeUnclear for AtomicExpr {
             | AtomicExpr::String(..)
             | AtomicExpr::SpecialVariable { .. }
             | AtomicExpr::This(..)
-            | AtomicExpr::Class { .. }
             | AtomicExpr::QuoteExpression { .. }
             | AtomicExpr::QuoteString { .. }
             | AtomicExpr::BeginQuoteEndQuote(..) => false,
@@ -2736,7 +2738,10 @@ impl TypeUnclear for AtomicExpr {
             | AtomicExpr::Super(..)
             | AtomicExpr::CompileTime { .. }
             | AtomicExpr::Indirection(..) => true,
-            AtomicExpr::Member { args, .. } => args.is_some(),
+            AtomicExpr::Member { member, args } => match member.prefix {
+                cos::Receiver::This(_) => args.is_some(),
+                cos::Receiver::Class { .. } => args.is_none() || member.id() != "%New",
+            },
         }
     }
 }
@@ -2799,12 +2804,12 @@ fn check_target<'a>(
 ) -> Result<Option<Assigned>, QuasiTypeError> {
     match target {
         SetTarget::Sub { obj, op } => {
-            let obj = obj.to_ty(env, flow)?;
+            let obj = ClsOrIns::Ins(obj.to_ty(env, flow)?);
             let declared = check_set_member(env, flow, obj, op.mem.deref(), op.args.as_ref())?;
             return Ok(declared.map(|ty| Right((op.mem.name(), ty))));
         }
         SetTarget::Member { member, args } => {
-            let obj = env.this_ty(flow);
+            let obj = prefix_receiver(&member.prefix, env, flow)?;
             let declared = check_set_member(env, flow, obj, member.deref(), args.as_ref())?;
             return Ok(declared.map(|ty| Right((member.name(), ty))));
         }
@@ -3341,6 +3346,39 @@ fn receiver<'a, T: Print>(
     flow.with_range(env.range(base), |flow| flow.value(&ty, || base.print()))
 }
 
+// What a member's prefix names: `..` the current class or object, `##class(C)` the class `C`,
+// and `##class(C)oref` an instance of `C` for the call, which runs `C`'s method on `oref`.
+fn prefix_receiver<'a>(
+    receiver: &cos::Receiver,
+    env: &CodeEnv<'a>,
+    flow: &mut Flow<'a>,
+) -> Result<ClsOrIns, QuasiTypeError> {
+    match receiver {
+        cos::Receiver::This(_) => Ok(env.this_or_any(flow)),
+        cos::Receiver::Class { cls, oref, .. } => {
+            if let Some(oref) = oref {
+                check_cast_receiver(env, flow, oref)?;
+            }
+            let class = ClassTy::from(env.qualify_class_name(&cls.prefixed.deref().print()));
+            Ok(match named_receiver(env, class, env.range(cls)) {
+                ClsOrIns::Cls(cls) if oref.is_some() => ClsOrIns::Ins(Ty::OREF(cls)),
+                obj => obj,
+            })
+        }
+    }
+}
+
+// The class `cls`, named at `range`, as a receiver: a missing one is reported and taken as `Any`.
+fn named_receiver(env: &CodeEnv<'_>, cls: ClassTy, range: bindings::Range) -> ClsOrIns {
+    if env.named_class(&cls.name, range).is_some() {
+        ClsOrIns::Cls(cls)
+    } else {
+        let cls = cls.name;
+        env.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
+        ClsOrIns::Ins(Ty::Any)
+    }
+}
+
 impl<T: Print> CheckExprInner for ExprOps<T> {
     fn to_power_ty<'a>(
         &self,
@@ -3350,18 +3388,21 @@ impl<T: Print> CheckExprInner for ExprOps<T> {
         match self {
             ExprOps::Base(base) => base.to_power_ty(env, flow),
             ExprOps::Then { base, op } => {
-                if let Some(cls) = system_class(env, self) {
-                    let (start, end) = (env.range(base).start, env.range(&op.mem).end);
-                    env.named_class(cls.name(), bindings::Range { start, end });
-                    return Ok(Ty::OREF(cls).into());
+                let (start, end) = (env.range(base).start, env.range(&op.mem).end);
+                if let Some(obj) = system_class(env, self, bindings::Range { start, end }) {
+                    let ClsOrIns::Ins(ty) = obj else {
+                        flow.add_soft_diagnostic(TypeErrorKind::ClassIsNoValue.into());
+                        return Ok(Ty::Any.into());
+                    };
+                    return Ok(ty.into());
                 }
-                let ty = if op.mem.is_parameter() {
+                let obj = if op.mem.is_parameter() {
                     let (base, range) = (base.deref().deref(), env.range(base));
-                    PropertyTy::Value(parameter_receiver(base, range, true, env, flow)?)
+                    parameter_receiver(base, range, true, env, flow)?.map(PropertyTy::Value)
                 } else {
                     base_property(base, env, flow)?
                 };
-                let result = check_member_ref(ty, &op.mem, op.args.as_ref(), env, flow)?;
+                let result = check_member_ref(obj, &op.mem, op.args.as_ref(), env, flow)?;
                 match narrow_is_a(base, op, env, flow)? {
                     Some(narrowing) => Ok(narrowing),
                     None => defined(result),
@@ -3418,7 +3459,7 @@ fn parameter_receiver<'a>(
     note: bool,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-) -> Result<Ty, QuasiTypeError> {
+) -> Result<ClsOrIns, QuasiTypeError> {
     let value = base.to_power_ty(env, flow)?;
     match value.as_const() {
         Some(types::Const::String(name)) => {
@@ -3430,16 +3471,11 @@ fn parameter_receiver<'a>(
                 false => "User.",
             };
             let cls = ClassTy::from(format!("{package}{name}"));
-            if env.class_exists(&cls.name) {
-                env.named_class(&cls.name, range);
-                Ok(Ty::OREF(ClsOrIns::Cls(cls)))
-            } else {
-                let cls = cls.name;
-                env.add_soft_error(TypeErrorKind::CannotFindClass { cls }.into(), range);
-                Ok(Ty::Any)
-            }
+            Ok(named_receiver(env, cls, range))
         }
-        _ => flow.with_range(range, |flow| flow.value(&value, || base.print())),
+        _ => flow
+            .with_range(range, |flow| flow.value(&value, || base.print()))
+            .map(ClsOrIns::Ins),
     }
 }
 
@@ -3449,30 +3485,29 @@ fn base_property<'a, T: Print>(
     base: &Ranged<ExprOps<T>>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-) -> Result<PropertyTy, QuasiTypeError> {
-    if let Some(cls) = system_class(env, base.deref()) {
-        env.named_class(cls.name(), env.range(base));
-        return Ok(PropertyTy::Value(Ty::OREF(cls)));
+) -> Result<ClsOrIns<PropertyTy>, QuasiTypeError> {
+    if let Some(obj) = system_class(env, base.deref(), env.range(base)) {
+        return Ok(obj.map(PropertyTy::Value));
     }
     let (obj, mem) = match base.deref() {
         ExprOps::Then { base: inner, op } if op.args.is_none() && !op.mem.is_parameter() => {
-            (receiver(inner, env, flow)?, op.mem.deref())
+            (ClsOrIns::Ins(receiver(inner, env, flow)?), op.mem.deref())
         }
         ExprOps::Base(atom)
             if let ParenedExpr::Normal(atom) = atom.deref()
                 && let AtomicExpr::Member { member, args: None } = atom.deref().deref() =>
         {
-            (env.this_ty(flow), member.deref())
+            (prefix_receiver(&member.prefix, env, flow)?, member.deref())
         }
-        _ => return receiver(base, env, flow).map(PropertyTy::Value),
+        _ => return Ok(ClsOrIns::Ins(PropertyTy::Value(receiver(base, env, flow)?))),
     };
-    read_member(env, &obj, mem.is_parameter(), mem.id(), env.range(mem))
+    read_member(env, &obj, mem.is_parameter(), mem.id(), env.range(mem)).map(ClsOrIns::Ins)
 }
 
 // What `obj.name` or `obj.#name` holds, named at `range`.
 fn read_member(
     env: &CodeEnv<'_>,
-    obj: &Ty,
+    obj: &ClsOrIns,
     is_parameter: bool,
     name: String,
     range: bindings::Range,
@@ -3488,7 +3523,7 @@ fn read_member(
 // What `..#name` holds or, with `RunParameters`, `obj.#name` and `$Parameter(obj, "name")`.
 fn read_parameter<N: Namespace<Ty = ParameterDetails>>(
     env: &CodeEnv<'_>,
-    obj: &Ty,
+    obj: &ClsOrIns,
     name: String,
     range: bindings::Range,
 ) -> Result<Ty, QuasiTypeError> {
@@ -3503,18 +3538,18 @@ fn check_own_member<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<Option<Ty>, QuasiTypeError> {
-    let this = env.this_ty(flow);
+    let this = env.this_or_any(flow);
     if mem.is_parameter() && args.is_none() {
         let parameter = read_member(env, &this, true, mem.id(), env.range(mem))?;
         Ok(Some(env.value_ty(&parameter)))
     } else {
-        check_member_ref(PropertyTy::Value(this), mem, args, env, flow)
+        check_member_ref(this.map(PropertyTy::Value), mem, args, env, flow)
     }
 }
 
 // `base.mem` or `base.#mem`, read or called.
 fn check_member_ref<'a>(
-    base: PropertyTy,
+    base: ClsOrIns<PropertyTy>,
     mem: &Ranged<MemberRef>,
     args: Option<&Ranged<MthArgList>>,
     env: &CodeEnv<'a>,
@@ -3524,22 +3559,23 @@ fn check_member_ref<'a>(
     match (mem.deref(), args) {
         (MemberRef::Normal { id }, _) => check_member_of(base, id, args, env, flow),
         (MemberRef::Parameter { .. }, None) => {
-            read_parameter::<RunParameters>(env, &env.value_ty(&base), name, range).map(Some)
+            let obj = base.map(|base| env.value_ty(&base));
+            read_parameter::<RunParameters>(env, &obj, name, range).map(Some)
         }
         (MemberRef::Parameter { .. }, Some(_)) => {
-            parameter_is_constant(env, &env.value_ty(&base), name, range)
+            parameter_is_constant(env, &base.map(|base| env.value_ty(&base)), name, range)
         }
     }
 }
 
 fn check_member_of<'a>(
-    base: PropertyTy,
+    base: ClsOrIns<PropertyTy>,
     mem: &cos::QuotableClassMemberName,
     args: Option<&Ranged<MthArgList>>,
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
 ) -> Result<Option<Ty>, QuasiTypeError> {
-    if let PropertyTy::Collection { kind, element } = &base
+    if let ClsOrIns::Ins(PropertyTy::Collection { kind, element }) = &base
         && let Some(args) = args
     {
         let datatype = env.collection_datatype(element);
@@ -3548,8 +3584,9 @@ fn check_member_of<'a>(
             return check_call(env, flow, proc, args.items(env), env.range(mem));
         }
     }
-    let (ty, args) = (env.value_ty(&base), args.map(|args| args.items(env)));
-    check_member(ty, mem.name(), env.range(mem), args, env, flow)
+    let obj = base.map(|base| env.value_ty(&base));
+    let args = args.map(|args| args.items(env));
+    check_member(obj, mem.name(), env.range(mem), args, env, flow)
 }
 
 // The `%Collection.AbstractList`/`AbstractArray` methods whose signatures involve the element
@@ -3608,7 +3645,7 @@ fn collection_method(
 // properties, so each argument-less `.X` is a part of the name. `$SYSTEM.A.B.M()` is the instance
 // of `%SYSTEM.A.B.M` when that is a class, a kernel accessor (`$system.Context.SQL()`), else a
 // method call, which like anything past the class is left to the ordinary member resolution.
-fn system_class<T>(env: &CodeEnv<'_>, expr: &ExprOps<T>) -> Option<ClsOrIns> {
+fn system_class<T>(env: &CodeEnv<'_>, expr: &ExprOps<T>, at: bindings::Range) -> Option<ClsOrIns> {
     let mut ops = vec![];
     let mut base = expr;
     while let ExprOps::Then { base: inner, op } = base {
@@ -3626,11 +3663,10 @@ fn system_class<T>(env: &CodeEnv<'_>, expr: &ExprOps<T>) -> Option<ClsOrIns> {
     for op in parts.iter().rev().chain([last]) {
         name = format!("{name}.{}", op.mem.id());
     }
+    let named = env.named_class(&name, at);
     match last.args {
         None => Some(ClsOrIns::Cls(ClassTy::from(name))),
-        Some(_) => env
-            .class_exists(&name)
-            .then(|| ClsOrIns::Ins(ClassTy::from(name))),
+        Some(_) => named.map(|_| ClsOrIns::Ins(Ty::OREF(ClassTy::from(name)))),
     }
 }
 
@@ -3647,9 +3683,9 @@ fn is_system_var<T>(base: &ExprOps<T>) -> bool {
     )
 }
 
-// `ty.name`, named at `range`, read or called with `args`.
+// `obj.name`, named at `range`, read or called with `args`.
 fn check_member<'a, 'b>(
-    ty: Ty,
+    obj: ClsOrIns,
     name: String,
     range: bindings::Range,
     args: Option<impl Iterator<Item = &'b Ranged<Option<cos::MthArg>>> + Clone>,
@@ -3658,30 +3694,30 @@ fn check_member<'a, 'b>(
 ) -> Result<Option<Ty>, QuasiTypeError> {
     match args {
         None => {
-            let member = read_member(env, &ty, false, name, range)?;
+            let member = read_member(env, &obj, false, name, range)?;
             Ok(Some(env.value_ty(&member)))
         }
         // A method anywhere in the chain before a property anywhere, as IRIS resolves it, and the
         // `%DispatchMethod` hook once neither has the name.
         Some(args) => {
-            let method = match env.find_mem::<Methods>(&ty, &name, range)? {
+            let method = match env.find_mem::<Methods>(&obj, &name, range)? {
                 Some(method) => Some(method),
                 // `..Prop(subs)`: a property, which IRIS requires to be multidimensional, its node
                 // typed like the property.
-                None => match env.lookup_mem::<Properties<Called>>(&ty, &name, range)? {
+                None => match env.lookup_mem::<Properties<Called>>(&obj, &name, range)? {
                     Some(property) => {
                         let property = referenced(env, range, Ok(property))?;
                         let node = property.node_ty(name, args.clone().any(|a| a.is_some()))?;
                         builtins::check_args_any(env, flow, args)?;
                         return Ok(Some(node));
                     }
-                    None => env.dispatched_mem::<Methods>(&ty, &name, range),
+                    None => env.dispatched_mem::<Methods>(&obj, &name, range),
                 },
             };
             let method = match method {
                 Some(method) => Ok(method),
                 // Neither: reported as a missing method.
-                None => env.resolve_mem::<Methods>(&ty, name.clone(), range),
+                None => env.resolve_mem::<Methods>(&obj, name.clone(), range),
             };
             let method = referenced(env, range, method)?;
             check_call(env, flow, method, args, range)
@@ -3696,14 +3732,13 @@ fn defined(ty: Option<Ty>) -> Result<PowerTy, QuasiTypeError> {
 
 // `..P` where IRIS wants a variable (`$GET`, `MERGE`, `SET $LISTBUILD(...) =`): a MultiDimensional
 // property is one; any other compiles and throws `<OBJECT DISPATCH>` on reaching it.
-fn require_multidimensional<'a>(
-    env: &CodeEnv<'a>,
-    flow: &mut Flow<'a>,
+fn require_multidimensional(
+    env: &CodeEnv<'_>,
+    obj: &ClsOrIns,
     member: &cos::QuotableClassMemberName,
 ) -> Result<(), QuasiTypeError> {
     let name = member.name();
-    let property =
-        env.lookup_mem::<Properties<Read>>(&env.this_ty(flow), &name, env.range(member))?;
+    let property = env.lookup_mem::<Properties<Read>>(obj, &name, env.range(member))?;
     match property.map(|property| property.ty.node_ty(name.clone(), true)) {
         Some(Err(_)) => Err(TypeErrorKind::PropertyAsVariable { name }
             .at(env.range(member))
@@ -3721,11 +3756,11 @@ impl CheckExprInner for cos::GetTarget {
         match self {
             cos::GetTarget::Var(var) => var.to_power_ty(env, flow),
             cos::GetTarget::Member { member, args } => {
+                let obj = prefix_receiver(&member.prefix, env, flow)?;
                 if args.is_none() {
-                    require_multidimensional(env, flow, member.deref())?;
+                    require_multidimensional(env, &obj, member.deref())?;
                 }
-                let (obj, range) = (env.this_ty(flow), env.range(member));
-                let args = args.as_ref().map(|args| args.items(env));
+                let (range, args) = (env.range(member), args.as_ref().map(|args| args.items(env)));
                 defined(check_member(obj, member.name(), range, args, env, flow)?)
             }
             cos::GetTarget::Indirection(ind) => Ok(ind.to_power_ty(env, flow)?),
@@ -3765,11 +3800,11 @@ fn referenced<T>(
 // `..#NAME(..)`: a parameter is a constant, recorded as a reference all the same.
 fn parameter_is_constant<T>(
     env: &CodeEnv<'_>,
-    ty: &Ty,
+    obj: &ClsOrIns,
     name: String,
     range: bindings::Range,
 ) -> Result<T, QuasiTypeError> {
-    let parameter = env.resolve_mem::<Parameters>(ty, name.clone(), range);
+    let parameter = env.resolve_mem::<Parameters>(obj, name.clone(), range);
     referenced(env, range, parameter)?;
     Err(TypeErrorKind::ParameterIsConstant { name }.into())
 }
@@ -3778,7 +3813,7 @@ fn parameter_is_constant<T>(
 fn check_set_member<'a>(
     env: &CodeEnv<'a>,
     flow: &mut Flow<'a>,
-    obj: Ty,
+    obj: ClsOrIns,
     mem: &cos::QuotableClassMemberName,
     subs: Option<&Ranged<MthArgList>>,
 ) -> Result<Option<Ty>, QuasiTypeError> {
@@ -3796,7 +3831,7 @@ fn check_set_member<'a>(
 // subscript is given, the check of the node `Set obj.name(subs) = v`.
 fn assigned_member(
     env: &CodeEnv<'_>,
-    obj: &Ty,
+    obj: &ClsOrIns,
     name: String,
     range: bindings::Range,
     subscripted: Option<bool>,
@@ -4233,13 +4268,6 @@ impl<T: Print> CheckExprInner for ParenedExpr<T> {
     ) -> Result<PowerTy, QuasiTypeError> {
         match self {
             ParenedExpr::Normal(normal) => {
-                // The only place a `##class(X)` literal's own span is visible before it gets
-                // lost to auto-deref (`AtomicExpr::to_power_ty` itself never sees a range) —
-                // peek here to record the go-to-definition reference alongside it.
-                if let AtomicExpr::Class { cls, .. } = normal.deref().deref() {
-                    let name = env.qualify_class_name(&cls.deref().print());
-                    env.named_class(&name, env.range(normal.deref()));
-                }
                 // Same trick, for a bare local-variable read's hover type — `subs: None` only,
                 // since a subscripted read's `PowerTy` only reflects "is anything under this
                 // variable assigned", not that element's actual type.
@@ -4282,31 +4310,13 @@ impl CheckExprInner for AtomicExpr {
                 var.deref().to_power_ty(env, flow)
             }
             AtomicExpr::This(..) => Ok(check_this(env, flow).into()),
-            // `##class(X)` denotes the class itself, not an instance of it — unlike every
-            // other string-to-`Ty` conversion here, which always produces an instance. A class
-            // that doesn't exist is reported here, at the `##class(...)`, not at whatever member
-            // is then accessed on it; only an IRIS connection can say so for sure.
-            AtomicExpr::Class { cls, oref, .. } => {
-                let name = env.qualify_class_name(&cls.deref().print());
-                let cls = ClassTy::from(name);
-                // `##class(C)oref.M()` runs `C`'s `M` on `oref`: an instance of `C` for the call.
-                let obj = match oref {
-                    None => ClsOrIns::Cls(cls),
-                    Some(receiver) => {
-                        check_cast_receiver(env, flow, receiver)?;
-                        ClsOrIns::Ins(cls)
-                    }
-                };
-                if !env.class_exists(obj.name()) {
-                    let cls = obj.name().to_string();
-                    flow.add_soft_diagnostic(TypeErrorKind::CannotFindClass { cls }.into());
-                    return Ok(Ty::Any.into());
+            AtomicExpr::Member { member, args } => defined(match &member.prefix {
+                cos::Receiver::This(_) => check_own_member(member, args.as_ref(), env, flow)?,
+                class => {
+                    let obj = prefix_receiver(class, env, flow)?.map(PropertyTy::Value);
+                    check_member_ref(obj, member, args.as_ref(), env, flow)?
                 }
-                Ok(PowerTy::plain(Ty::OREF(obj)))
-            }
-            AtomicExpr::Member { member, args } => {
-                defined(check_own_member(member.deref(), args.as_ref(), env, flow)?)
-            }
+            }),
             AtomicExpr::BeginQuoteEndQuote(..) => Ok(PowerTy::from("%String")),
             AtomicExpr::Indirection(x) => Ok(x.to_power_ty(env, flow)?),
             AtomicExpr::FunctionCall(call) => call.to_power_ty(env, flow),
@@ -4673,8 +4683,7 @@ fn check_instance_member(
         Some(ClsOrIns::Cls(_)) => {
             Err(TypeErrorKind::AccessInstanceOnlyMemberFromClassContext { name: mem }.into())
         }
-        Some(ClsOrIns::Ins(cty)) => {
-            let obj = Ty::OREF(ClsOrIns::Ins(cty));
+        Some(obj) => {
             let member = read_member(env, &obj, false, mem, mem_range)?;
             Ok(Right(env.value_ty(&member).into()))
         }
@@ -5062,7 +5071,7 @@ pub(crate) fn check_cls(
         env.pinned.set(last_plain.is_some_and(|last| i < last));
         (env.base.deprecated).set(cls.keywords.deprecated || member.deprecated);
         if let MemberKindSpecificDetails::Index(index) = &member.kind {
-            let this = Ty::OREF(ClsOrIns::Ins(ClassTy::from(cls.name.it.clone())));
+            let this = ClsOrIns::Ins(Ty::OREF(ClassTy::from(cls.name.it.clone())));
             let plain_keys = index
                 .on
                 .iter()
@@ -5127,7 +5136,7 @@ pub(crate) fn check_cls(
                 };
                 diagnostics.push(kind.at(written.range).into());
             }
-            let class = |name: &str| Ty::OREF(ClsOrIns::Ins(ClassTy::from(name.to_string())));
+            let class = |name: &str| Ty::OREF(ClassTy::from(name.to_string()));
             if let MemberKindSpecificDetails::Projection = &member.kind
                 && (env.base)
                     .is_class_or_subclass(&class(&name), &class("%Projection.AbstractProjection"))
@@ -5328,7 +5337,7 @@ fn check_property_or_parameter_declaration(
             }
             // For `list Of X(...)` / `array Of X(...)` the parameters are the element's.
             let element = collection.as_ref().map(|(_, element)| element);
-            if let Some(Ty::OREF(ClsOrIns::Ins(cty))) = element.or(ty.as_ref())
+            if let Some(Ty::OREF(cty)) = element.or(ty.as_ref())
                 && !cty.params.is_empty()
             {
                 let candidates =
@@ -5490,7 +5499,7 @@ fn check_signature_type_params(
         })
         .chain(out.map(|(ty, range)| (ty, "the return value".to_string(), range)));
     for (ty, of, range) in written {
-        let Ty::OREF(ClsOrIns::Ins(cty)) = ty else {
+        let Ty::OREF(cty) = ty else {
             continue;
         };
         if cty.params.is_empty() {
@@ -5555,8 +5564,8 @@ fn declares_param<'c>(
             if !env.base.class_exists(&cty.name) {
                 continue;
             }
-            let ty = Ty::OREF(ClsOrIns::Ins(cty));
-            match env.base.lookup_mem::<Parameters>(&ty, name, range) {
+            let obj = ClsOrIns::Ins(Ty::OREF(cty));
+            match env.base.lookup_mem::<Parameters>(&obj, name, range) {
                 Ok(Some(_)) => found = true,
                 Ok(None) => absent.push(cls.as_str()),
                 Err(_) => {}
