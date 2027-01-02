@@ -2659,7 +2659,8 @@ pub struct Valued<Name, Value> {
     after: KeywordEnd,
 }
 
-// Spelled as IRIS accepts them: `ClassType` in lowercase only, the rest in any case.
+// Spelled as IRIS accepts them: `ClassType` and `Language` in lowercase only, the rest in any
+// case.
 
 #[derive(Grammar)]
 #[tygr(inline)]
@@ -3184,15 +3185,15 @@ pub enum CodeMode {
 
 #[derive(Grammar, Clone)]
 pub enum MethodLanguage {
-    Python(StringEqCI!("Python")),
-    JavaScript(StringEqCI!("JavaScript")),
-    ObjectScript(StringEqCI!("ObjectScript")),
-    // The legacy name IRIS still compiles as ObjectScript.
+    Python(StringEq!("python")),
+    JavaScript(StringEq!("javascript")),
+    ObjectScript(StringEq!("objectscript")),
+    // The legacy name IRIS still compiles as ObjectScript, in any case.
     Cache(StringEqCI!("Cache")),
-    TSQL(StringEqCI!("TSQL")),
-    ISPL(StringEqCI!("ISPL")),
+    TSQL(StringEq!("tsql")),
+    ISPL(StringEq!("ispl")),
     // Not among the document's values; IRIS's own `%MV` classes compile with it.
-    MVBasic(StringEqCI!("MVBasic")),
+    MVBasic(StringEq!("mvbasic")),
 }
 
 #[derive(Print)]

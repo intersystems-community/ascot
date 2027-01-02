@@ -1419,9 +1419,10 @@ type_error_kinds! {
     /// An entry in a member's `[ ... ]` keyword list is not a keyword of that kind of member as
     /// written. It is misspelled, it belongs to another kind of member, or it has a value the
     /// keyword does not take. The class's `ClassType` is reported here too when its value is not a
-    /// lowercase class type. IRIS refuses to compile the class (`ERROR #5559`, or `ERROR #7852` for
-    /// `ClassType`). Fix the spelling or the value, or move the keyword to the member it belongs
-    /// to.
+    /// lowercase class type, and so is a method's or the class's `Language` when its value is not
+    /// in lowercase, as in `Language = TSQL` (the legacy `cache` is taken in any case). IRIS refuses
+    /// to compile the class (`ERROR #5559`, `ERROR #7852` for `ClassType`, `ERROR #5486` for
+    /// `Language`). Fix the spelling or the value, or move the keyword to the member it belongs to.
     ///
     /// ```objectscript
     /// Class Demo.UnrecognizedKeyword Extends %RegisteredObject
