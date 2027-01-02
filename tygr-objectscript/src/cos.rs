@@ -887,6 +887,7 @@ pub enum SignatureType {
 // IRIS 2026.2, `Set x = ##class(C)` and `##class(C)oref` alone are refused (#1020 "Expected
 // period"), `(##class(C)).M()` too (#1054).
 #[derive(Grammar)]
+#[tygr(inline)]
 pub enum Receiver {
     This(StringEq!("..")),
     Class {
