@@ -37,6 +37,7 @@ Every diagnostic ascot reports, from the checker's own definitions (`ascot diagn
 | [A4963](A4963.md) | Quit inside a loop or Try block takes no value; this one carries {actual} |
 | [A4983](A4983.md) | Variable '{name}' is already declared |
 | [A5086](A5086.md) | Label '{label}' is not listed among the applicable tables; the statement gets SQLCODE -23 when it runs |
+| [A5089](A5089.md) | A projection's class must extend %Projection.AbstractProjection, and '{cls}' does not, which IRIS refuses (ERROR #5089) |
 | [A5090](A5090.md) | The macro '{name}' expands recursively without end |
 | [A5254](A5254.md) | Cannot inherit from final class '{cls}' |
 | [A5268](A5268.md) | {function} takes no by-reference argument |

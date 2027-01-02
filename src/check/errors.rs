@@ -465,6 +465,32 @@ type_error_kinds! {
     #[severity = Warning]
     #[message = "The IRIS documentation says \"Relationships can only be defined for persistent classes\", and '{cls}' is not persistent"]
     RelationshipClassNoClassType { cls: String },
+    /// The class after `As` in a projection is not a projection class. `Projection Name As Class`
+    /// runs the class's `CreateProjection` and `RemoveProjection` when the class that declares it
+    /// is compiled or deleted, so the class must extend `%Projection.AbstractProjection`. IRIS
+    /// refuses to compile the class: `ERROR #5089: Projection class defined for
+    /// Demo.ProjectionClassNotProjection:Build is not a subclass of
+    /// %Projection.AbstractProjection.` Name a projection class.
+    ///
+    /// ```objectscript
+    /// Class Demo.Builder Extends %RegisteredObject
+    /// {
+    ///
+    /// }
+    /// ```
+    ///
+    /// ```objectscript
+    /// Class Demo.ProjectionClassNotProjection
+    /// {
+    ///
+    /// Projection Build As Demo.Builder; //! A5089
+    ///
+    /// }
+    /// ```
+    #[code = "A5089"]
+    #[severity = Error]
+    #[message = "A projection's class must extend %Projection.AbstractProjection, and '{cls}' does not, which IRIS refuses (ERROR #5089)"]
+    ProjectionClassNotProjection { cls: String },
     /// The class redeclares a method, property or class parameter that a superclass declares
     /// `[ Final ]`. IRIS refuses to compile the class (`ERROR #5272`). Remove the redeclaration, or
     /// drop `Final` from the superclass's member.
