@@ -1229,19 +1229,6 @@ impl CheckCommandInner for cos::Block {
     ) -> Result<(), QuasiTypeError> {
         match self {
             cos::Block::Command(block) => {
-                // Measured: the line ends these commands, so a later `ElseIf` continues none (#1026).
-                for command in &block.items {
-                    if let cos::Command::If(cos::IfCommand { branches, .. }) = command.deref()
-                        && let Some(cos::IfBranches { thn, eifs, .. }) = branches
-                        && let cos::Block::Curry(_) = thn.deref()
-                        && let line = env.range(thn).end.line
-                        && let Some(eif) = eifs
-                            .iter()
-                            .find(|eif| env.range(&eif.kw).start.line != line)
-                    {
-                        env.soft_diagnostic(TypeErrorKind::ElseIfWithoutIf.at(env.range(&eif.kw)));
-                    }
-                }
                 let mut commands = block.items.iter();
                 let walked = commands.try_for_each(|command| command.check(env, flow));
                 Ok(flow.dead_end(walked).map(drop)?)
@@ -1362,12 +1349,6 @@ impl CheckCommandInner for cos::Command {
                         "ERROR #1026",
                         env.range(thn),
                     );
-                }
-                if let Some(cos::IfBranches { thn, eifs, .. }) = branches
-                    && let cos::Block::Command(_) = thn.deref()
-                    && let Some(eif) = eifs.first()
-                {
-                    env.soft_diagnostic(TypeErrorKind::ElseIfWithoutIf.at(env.range(&eif.kw)));
                 }
                 check_if(env, flow, cnds.as_ref(), branches)
             }
