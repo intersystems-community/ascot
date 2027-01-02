@@ -661,25 +661,6 @@ fn keyword_issues_in<K: Grammar>(
         .collect()
 }
 
-// Measured on IRIS 2026.2: a class or method `Language` other than `cache` compiles in lower case
-// only (ERROR #5486); of a repeated `Language`, only the first is looked at.
-fn language_issue<K: Grammar>(
-    keywords: Option<&KeywordList<FailableKeyword<K>>>,
-    olc: &OLC,
-) -> Option<WithRange<KeywordIssue>> {
-    let mut entries = keywords.into_iter().flat_map(KeywordList::items);
-    let (entry, start) = entries.find_map(|ranged| {
-        let entry = (***ranged).as_ref().left()?.print();
-        let keyword = entry.split_once('=')?.0.trim_end();
-        (keyword.eq_ignore_ascii_case("Language")).then_some((entry, ranged.start))
-    })?;
-    let value = entry.split_once('=')?.1.trim_start();
-    let refused = !value.eq_ignore_ascii_case("cache") && value != value.to_lowercase();
-    let range = olc.span(start, start + entry.len());
-    let keyword = "Language".to_string();
-    refused.then(|| WithRange::new(KeywordIssue { entry, keyword }, range))
-}
-
 fn is_deprecated<K: Grammar + HasMemberKeyword>(
     keywords: Option<&KeywordList<FailableKeyword<K>>>,
 ) -> bool {
@@ -718,11 +699,7 @@ fn header(member: &cos::Member, olc: &OLC) -> Header {
     match member {
         cos::Member::ForeignKey(m) => of(&m.name, m.keywords.as_ref(), olc),
         cos::Member::Index(m) => of(&m.name, m.keywords.as_ref(), olc),
-        cos::Member::Method(m) => {
-            let mut header = of(&m.name, m.keywords.as_ref(), olc);
-            (header.2).extend(language_issue(m.keywords.as_ref(), olc));
-            header
-        }
+        cos::Member::Method(m) => of(&m.name, m.keywords.as_ref(), olc),
         cos::Member::Parameter(m) => of(&m.name, m.keywords.as_ref(), olc),
         cos::Member::Projection(m) => of(&m.name, m.keywords.as_ref(), olc),
         cos::Member::Property(m) => of(m.name(), m.keywords().as_ref(), olc),
@@ -856,8 +833,7 @@ impl std::str::FromStr for ClassDetails {
         let keyword_classes = (keyword_classes.into_iter())
             .map(|class| with_range_name(class, &olc))
             .collect();
-        let mut keyword_issues = keyword_issues_in(cls.keyword_list.as_ref(), &olc);
-        keyword_issues.extend(language_issue(cls.keyword_list.as_ref(), &olc));
+        let keyword_issues = keyword_issues_in(cls.keyword_list.as_ref(), &olc);
         let lists = [
             ("Extends", extends_list),
             ("Import", import_list),
